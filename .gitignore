@@ -1,0 +1,12 @@
+.ai/
+AGENTS.md
+CLAUDE.md
+.aideignore
+.claudeignore
+.venv/
+.local/
+var/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.env
