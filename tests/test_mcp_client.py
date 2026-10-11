@@ -1,0 +1,82 @@
+"""Real SDK HTTP roundtrip, independent of an external rules process."""
+from contextlib import asynccontextmanager
+import json
+import socket
+import threading
+from time import monotonic, sleep
+
+import pytest
+import uvicorn
+from fastapi import FastAPI
+from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, TextContent
+from starlette.routing import Route
+
+from rpg_characters.config import Settings
+from rpg_characters.core.rules import McpTransport, RulesClient, RulesError
+
+
+@pytest.fixture
+def upstream():
+    server = MCPServer('rules-test')
+    observed = []
+
+    def structured(payload):
+        return CallToolResult(content=[TextContent(text=json.dumps(payload))], structured_content=payload)
+
+    @server.tool()
+    def get_entity(type: str, slug_or_name: str, edition: str, lang: str):
+        observed.append((type, slug_or_name, edition, lang))
+        if slug_or_name == 'missing':
+            return CallToolResult(content=[TextContent(text='Missing')],
+                                  structured_content={'error': {'code': 'not_found'}}, is_error=True)
+        return structured({'data': {'edition_id': edition, 'id': type+'/'+slug_or_name},
+                'lang': lang, 'license': 'CC BY 4.0', 'attribution': 'Test source'})
+
+    @server.tool()
+    def list_entity_types(edition: str, lang: str):
+        return structured({'data': [{'edition_id': edition, 'key': 'spell'}],
+                'lang': lang, 'license': 'CC BY 4.0', 'attribution': 'Test source'})
+
+    mcp_app = server.streamable_http_app(json_response=True, stateless_http=True)
+    @asynccontextmanager
+    async def lifespan(app):
+        async with mcp_app.router.lifespan_context(mcp_app):
+            yield
+    app = FastAPI(lifespan=lifespan)
+    app.router.routes.append(Route('/mcp', endpoint=mcp_app, methods=['GET', 'POST', 'DELETE']))
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    runner = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False))
+    thread = threading.Thread(target=runner.run, kwargs={'sockets': [sock]}, daemon=True)
+    thread.start()
+    deadline = monotonic()+5
+    while not runner.started and monotonic() < deadline:
+        sleep(.02)
+    try:
+        assert runner.started
+        yield 'http://127.0.0.1:'+str(port), observed
+    finally:
+        runner.should_exit = True
+        thread.join(timeout=5)
+        sock.close()
+        assert not thread.is_alive()
+
+
+def test_sdk_transport_exact_edition_language_and_errors(upstream, tmp_path):
+    origin, observed = upstream
+    settings = Settings(tmp_path, development=True, rules_origin=origin, rules_transport='mcp')
+    client = RulesClient(settings)
+    try:
+        result = client.get('dnd5e-srd-5.2.1', 'fr', typ='spell', slug='fireball')
+        assert result['lang'] == 'fr'
+        assert result['data']['id'] == 'spell/fireball'
+        assert observed == [('spell', 'fireball', 'dnd5e-srd-5.2.1', 'fr')]
+        result = client.get('other-edition')
+        assert result['data'][0]['edition_id'] == 'other-edition'
+        with pytest.raises(RulesError) as exc:
+            client.get('dnd5e-srd-5.2.1', typ='spell', slug='missing')
+        assert exc.value.code == 'not_found'
+    finally:
+        client.close()
