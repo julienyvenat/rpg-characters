@@ -17,7 +17,7 @@ from rpg_characters.core.rules import McpTransport, RulesClient, RulesError
 
 
 @pytest.fixture
-def upstream():
+def upstream(snapshot):
     server = MCPServer('rules-test')
     observed = []
 
@@ -32,6 +32,11 @@ def upstream():
                                   structured_content={'error': {'code': 'not_found'}}, is_error=True)
         return structured({'data': {'edition_id': edition, 'id': type+'/'+slug_or_name},
                 'lang': lang, 'license': 'CC BY 4.0', 'attribution': 'Test source'})
+
+    @server.tool()
+    def get_character_mechanics(edition: str, lang: str):
+        assert edition == snapshot['data']['edition_id']
+        return structured(snapshot | {'lang': lang})
 
     @server.tool()
     def list_entity_types(edition: str, lang: str):
@@ -78,5 +83,18 @@ def test_sdk_transport_exact_edition_language_and_errors(upstream, tmp_path):
         with pytest.raises(RulesError) as exc:
             client.get('dnd5e-srd-5.2.1', typ='spell', slug='missing')
         assert exc.value.code == 'not_found'
+    finally:
+        client.close()
+
+
+def test_sdk_transports_large_pinned_mechanics(upstream, tmp_path, snapshot):
+    from rpg_characters.core.mechanics import get_mechanics
+    origin, observed = upstream
+    client = RulesClient(Settings(tmp_path, development=True, rules_origin=origin, rules_transport='mcp'))
+    try:
+        assert get_mechanics(client) == snapshot
+        french = get_mechanics(client, lang='fr')
+        assert french['lang'] == 'fr'
+        assert french['data']['sha256'] == snapshot['data']['sha256']
     finally:
         client.close()

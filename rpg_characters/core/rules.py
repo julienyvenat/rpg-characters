@@ -24,10 +24,10 @@ class RulesError(Exception):
         super().__init__(code)
 
 
-def encode(payload):
+def encode(payload, limit=MAX_BYTES):
     try:
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-        if len(raw) > MAX_BYTES:
+        if len(raw) > limit:
             raise ValueError()
         return raw
     except (ValueError, TypeError, RecursionError):
@@ -60,7 +60,10 @@ class RestTransport:
         self.transport = transport
 
     def fetch(self, edition, lang, kind, typ, slug, request_id):
-        path = f'/api/v1/editions/{edition}/entity-types' if kind == 'types' else f'/api/v1/editions/{edition}/entities/{typ}/{slug}'
+        path = (f'/api/v1/editions/{edition}/character-mechanics' if kind == 'mechanics' else
+                f'/api/v1/editions/{edition}/entity-types' if kind == 'types' else
+                f'/api/v1/editions/{edition}/entities/{typ}/{slug}')
+        limit = 2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES
         try:
             with httpx.Client(transport=self.transport, timeout=5, follow_redirects=False, trust_env=False) as client:
                 with client.stream('GET', self.origin + path, params={'lang': lang},
@@ -71,7 +74,7 @@ class RestTransport:
                     data = bytearray()
                     for chunk in response.iter_bytes():
                         data.extend(chunk)
-                        if len(data) > MAX_BYTES:
+                        if len(data) > limit:
                             raise RulesError()
                     return json.loads(data)
         except RulesError:
@@ -90,13 +93,13 @@ class McpTransport:
             from mcp import ClientSession
             from mcp.client.streamable_http import streamable_http_client
             args = {'edition': edition, 'lang': lang}
-            name = 'list_entity_types'
+            name = 'get_character_mechanics' if kind == 'mechanics' else 'list_entity_types'
             if kind == 'entity':
                 name = 'get_entity'
                 args.update(type=typ, slug_or_name=slug)
             async with httpx2.AsyncClient(timeout=5, follow_redirects=False, trust_env=False,
                                          headers={'X-Request-ID': request_id}) as client:
-                async with streamable_http_client(self.origin + '/mcp', http_client=client, max_sse_event_size=MAX_BYTES) as (read, write):
+                async with streamable_http_client(self.origin + '/mcp', http_client=client, max_sse_event_size=2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         result = await session.call_tool(name, args)
@@ -107,7 +110,7 @@ class McpTransport:
             if result.is_error:
                 code = payload.get('error', {}).get('code') if isinstance(payload, dict) else None
                 raise RulesError('not_found' if code == 'not_found' else 'service_unavailable')
-            encode(payload)
+            encode(payload, 2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES)
             return payload
         except RulesError:
             raise
