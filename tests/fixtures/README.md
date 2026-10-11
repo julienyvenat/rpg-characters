@@ -7,3 +7,11 @@ sous [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 [Source officielle](https://www.dndbeyond.com/srd).
 Les paramètres déclaratifs sont ceux de l'adaptateur mécanique rpg-rules,
 revus dans le commit a96a9a9. Aucun texte de règle n'est interprété au runtime.
+
+La fixture `srd-mechanics-1.1.0.json.gz` reproduit le catalogue de création
+rules13, commit `71eff11`, sous la même licence et attribution.
+Empreinte : `308d1457986fc538180353f1976e9d91396ea136fa73dce5d36d6e9d65e0e45f`.
+Elle conserve les labels/pages bilingues ; les tests projettent la langue.
+Les validations génériques ont été adoptées depuis `rpg_rules/core/choices.py`
+dans `core/creation_selections.py`, puis adaptées aux variantes d'inventaire.
+Aucun import runtime de rpg-rules n'est nécessaire.

@@ -1,29 +1,79 @@
 # Création guidée (ticket 04)
 
-`core.creation.CreationGuide(snapshot, lang)` consomme uniquement le catalogue
-épinglé et vérifié, sans réseau ni persistance. `options()` fournit les étapes,
-références et libellés de classe/espèce/historique, tailles autorisées, compétences
-de classe, paramètres de tableau standard et d'achat de points, provenance et
-blocages connus. Les libellés sont ceux de la langue du snapshot (en/fr).
+`core.creation.CreationGuide(snapshot, lang)` vérifie des choix SRD au niveau 1,
+mono-classe, sur le catalogue adopté explicitement en version **1.1.0**.
+Aucun texte de règle ni dépôt rules adjacent n'est chargé au runtime.
 
-`validate_choices(data)` valide des choix de niveau 1 : références typées,
-taille d'espèce, nombre et options de compétences de classe, attribution exacte
-du tableau standard ou dépenses dans le budget, augmentations +2/+1 ou trois
-+1 parmi les caractéristiques de l'historique. Les caractéristiques de base
-et augmentations restent séparées pour vérifier le budget avant les bonus.
-La sortie décrit les scores ajustés et les compétences/don de l'historique ;
-elle constitue un résultat d'étape, pas une fiche persistable ou un DTO DndSheet.
+```python
+from rpg_characters.core.creation import CreationGuide
+from rpg_characters.core.creation_rolls import AbilityRolls
+from rpg_characters.core.mechanics import CREATION_VERSION, get_mechanics
 
-Les erreurs exposent uniquement code stable, chemin connu et message FR/EN.
-Aucune valeur saisie ou clé inconnue n'est renvoyée. Types stricts, listes et
-dictionnaires bornés ; booléens et champs supplémentaires refusés.
+snapshot = get_mechanics(client, lang="fr", version=CREATION_VERSION)
+guide = CreationGuide(snapshot, "fr", rolls=AbilityRolls(engine), owner=authenticated_sub)
+options = guide.options()
+# Si le joueur choisit les jets : génération et sauvegarde côté serveur.
+roll = guide.generate_rolls()
+# Le joueur affecte roll["scores"] aux six caractéristiques et envoie roll_id.
+result = guide.finalize(choices)
+```
 
-Le catalogue 1.0.0 déclare `complete_character_creation_validation: false`.
-Les langues, paramètres de jets serveur, choix d'équipement de départ,
-accessibilité et nombre des sorts, choix d'outils, effets des dons et traits
-d'origine supplémentaires ne sont pas assez structurés pour finaliser une
-création. Aucun texte de règle n'est interprété pour combler ces lacunes.
-`rolled` échoue explicitement ; `finalize(data)` vérifie les étapes disponibles
-puis refuse systématiquement la finalisation. Les résultats portent toujours
-`complete_character_creation: false`. La capacité complète exige une nouvelle
-version rules revue puis une adoption explicite de son hash dans characters.
+`owner` provient du contexte d'authentification du serveur. Il ne fait pas
+partie du corps `choices`. Les jets utilisent `secrets`, persistent dans
+`AbilityRoll`, expirent après 24 heures et restent liés au joueur et au hash
+du catalogue. Une instance recréée du service retrouve le jet dans la même
+base. Les dés fournis par le joueur sont refusés ; seule une permutation des
+six totaux sauvegardés est admise. L'intégration aux routes et la persistance
+de personnages appartiennent au ticket 05 ; ce ticket fournit les services.
+
+`options()` expose les cinq étapes, `creation`, les paramètres de tableau
+standard et achat de points, les libellés du snapshot, le périmètre et la
+provenance. Chaque groupe de choix du catalogue contient les identifiants
+admis, le nombre, les dépendances et les pages sources. Les choix ne sont pas
+reconstruits depuis les libellés traduits.
+
+`CompleteCreationChoices` définit le corps strict :
+
+- `class_ref`, `species_ref`, `background_ref`, `size`, `class_skills` ;
+- `ability_method`, `base_abilities`, `background_increases`, `roll_id` optionnel ;
+- `languages` : deux langues standard distinctes, en plus du Commun accordé ;
+- `species_choices`, `background_choices`, `class_choices` : dictionnaires de
+  groupes vers listes d'identifiants, y compris les choix uniques ;
+- `feats` : instances `{ref, choices, spells}`, avec listes et groupes du
+  catalogue ; le don d'historique et le don humain doivent être présents ;
+- `spells` : tous les groupes de classe, sauf `always_prepared` accordé par le
+  serveur ; grimoire obligatoire pour le magicien ;
+- `equipment_alternatives` : clés `class` et `background`, alternatives A/B/C
+  autorisées par chaque source ; `equipment_choices` fournit les groupes
+  requis du lot, par source ;
+- `purchases` optionnel : `{ref, units}` en unités de vente du catalogue.
+
+Le validateur contrôle les nombres et doublons, les listes de sorts, le
+nombre de tours de magie dépendant de l'ordre, le sous-ensemble du grimoire,
+l'expertise parmi les compétences réellement maîtrisées, les prérequis du
+pacte du tome et les exclusions de sorts déjà préparés. Il vérifie aussi les
+dons répétés, la liste d'Initiation à la magie imposée par l'historique, les
+langues déjà accordées, les outils liés au lot, les variantes d'objets et
+le budget d'achat en cuivre. Les variantes de symboles sacrés issues de deux
+sources sont conservées séparément ; une unité d'achat de flèches contient
+20 flèches. Le grimoire accordé est conservé dans `feature_items`.
+
+`validate_choices(data)` renvoie les scores après augmentations, maîtrises,
+langues, choix et avantages structurés, sorts, inventaire et monnaie restante,
+ainsi que le corps validé et sa provenance. `finalize(data)` vérifie exactement
+le même corps et ajoute `validation.finalized: true`. Cette sortie est un
+résultat de création destiné au ticket 05, pas un DTO `DndSheet` accepté par
+l'ancien calculateur. Les erreurs comportent un code stable, un chemin connu
+et un message FR/EN ; aucune valeur rejetée ou clé inconnue n'est renvoyée.
+Les types, listes et dictionnaires sont stricts et bornés.
+
+La validation porte `creation_choices_validated: true` et son périmètre
+explicite. `complete_character_creation` et `combat_effects_validated` restent
+false : les effets arbitraires des dons, sorts, ressources et combats ne sont
+pas exécutés par ce service. Le drapeau global du catalogue n'est pas modifié.
+
+La version 1.0.0 reste épinglée pour `DndAdapter` et pour les appels historiques
+à `get_mechanics` sans version. Les caches des deux versions sont séparés ;
+une réponse d'une autre version est refusée. Un guide construit explicitement
+avec 1.0.0 conserve les étapes partielles historiques et refuse `finalize`.
+Aucune fiche existante n'est migrée automatiquement.

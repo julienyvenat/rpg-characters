@@ -51,7 +51,7 @@ def validate(payload, edition, lang, kind, entity_id):
 
 class Transport(Protocol):
     def fetch(self, edition: str, lang: str, kind: str, typ: str | None,
-              slug: str | None, request_id: str) -> dict: ...
+              slug: str | None, request_id: str, version: str | None = None) -> dict: ...
 
 
 class RestTransport:
@@ -59,14 +59,14 @@ class RestTransport:
         self.origin = trusted_origin(settings.rules_origin, settings.development)
         self.transport = transport
 
-    def fetch(self, edition, lang, kind, typ, slug, request_id):
+    def fetch(self, edition, lang, kind, typ, slug, request_id, version=None):
         path = (f'/api/v1/editions/{edition}/character-mechanics' if kind == 'mechanics' else
                 f'/api/v1/editions/{edition}/entity-types' if kind == 'types' else
                 f'/api/v1/editions/{edition}/entities/{typ}/{slug}')
         limit = 2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES
         try:
             with httpx.Client(transport=self.transport, timeout=5, follow_redirects=False, trust_env=False) as client:
-                with client.stream('GET', self.origin + path, params={'lang': lang},
+                with client.stream('GET', self.origin + path, params={'lang': lang, **({'version': version} if kind == 'mechanics' and version else {})},
                                    headers={'X-Request-ID': request_id, 'Accept': 'application/json'}) as response:
                     if response.status_code == 404:
                         raise RulesError('not_found')
@@ -87,12 +87,14 @@ class McpTransport:
     def __init__(self, settings: Settings):
         self.origin = trusted_origin(settings.rules_origin, settings.development)
 
-    def fetch(self, edition, lang, kind, typ, slug, request_id):
+    def fetch(self, edition, lang, kind, typ, slug, request_id, version=None):
         async def run():
             import httpx2
             from mcp import ClientSession
             from mcp.client.streamable_http import streamable_http_client
             args = {'edition': edition, 'lang': lang}
+            if kind == 'mechanics' and version:
+                args['version'] = version
             name = 'get_character_mechanics' if kind == 'mechanics' else 'list_entity_types'
             if kind == 'entity':
                 name = 'get_entity'

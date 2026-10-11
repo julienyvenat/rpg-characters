@@ -12,6 +12,9 @@ from .rules import RulesError, RulesClient, encode
 EDITION = 'dnd5e-srd-5.2.1'
 VERSION = '1.0.0'
 SHA256 = '9675b3eeb41f657c199a0bd12895b9371a57658d1d44d4cab669a0e455892335'
+CREATION_VERSION = '1.1.0'
+CREATION_SHA256 = '308d1457986fc538180353f1976e9d91396ea136fa73dce5d36d6e9d65e0e45f'
+REVIEWED_VERSIONS = {VERSION: SHA256, CREATION_VERSION: CREATION_SHA256}
 MAX_BYTES = 2 * 1024 * 1024
 HASH_FIELDS = ('schema_version', 'edition_id', 'version', 'source_hashes', 'capabilities', 'mechanics')
 
@@ -20,8 +23,8 @@ class Catalog(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     schema_version: Literal['1']
     edition_id: Literal['dnd5e-srd-5.2.1']
-    version: Literal['1.0.0']
-    sha256: Literal['9675b3eeb41f657c199a0bd12895b9371a57658d1d44d4cab669a0e455892335']
+    version: str
+    sha256: str
     source_hashes: dict[Literal['en', 'fr'], str]
     capabilities: dict[str, bool]
     mechanics: dict
@@ -43,10 +46,14 @@ class PinnedMechanics(SQLModel, table=True):
     checksum: str
 
 
-def validate_snapshot(value, edition=EDITION, lang='en'):
+def validate_snapshot(value, edition=EDITION, lang='en', *, version=None):
     try:
         payload = Envelope.model_validate(value).model_dump()
         if payload['lang'] != lang or payload['data']['edition_id'] != edition:
+            raise ValueError()
+        if REVIEWED_VERSIONS.get(payload['data']['version']) != payload['data']['sha256']:
+            raise ValueError()
+        if version is not None and payload['data']['version'] != version:
             raise ValueError()
         raw = encode(payload, MAX_BYTES)
         digest = hashlib.sha256(encode({k: payload['data'][k] for k in HASH_FIELDS}, MAX_BYTES)).hexdigest()
@@ -57,11 +64,11 @@ def validate_snapshot(value, edition=EDITION, lang='en'):
         raise RulesError('unsupported_mechanics') from None
 
 
-def get_mechanics(client: RulesClient, edition=EDITION, lang='en', *, request_id=None, refresh=False):
+def get_mechanics(client: RulesClient, edition=EDITION, lang='en', *, request_id=None, refresh=False, version=VERSION):
     """Only the explicitly reviewed adapter version is accepted; no automatic upgrade."""
-    if edition != EDITION or lang not in ('en', 'fr'):
+    if edition != EDITION or lang not in ('en', 'fr') or version not in REVIEWED_VERSIONS:
         raise ValueError('Unsupported adapter')
-    key = hashlib.sha256(encode([client.settings.rules_origin, edition, VERSION, SHA256, lang])).hexdigest()
+    key = hashlib.sha256(encode([client.settings.rules_origin, edition, version, REVIEWED_VERSIONS[version], lang])).hexdigest()
     SQLModel.metadata.create_all(client.engine, tables=[PinnedMechanics.__table__])
     with Session(client.engine) as session:
         record = session.get(PinnedMechanics, key)
@@ -69,14 +76,14 @@ def get_mechanics(client: RulesClient, edition=EDITION, lang='en', *, request_id
             raw = record.payload.encode()
             if len(raw) <= MAX_BYTES and hashlib.sha256(raw).hexdigest() == record.checksum:
                 try:
-                    return validate_snapshot(json.loads(raw), edition, lang)
+                    return validate_snapshot(json.loads(raw), edition, lang, version=version)
                 except (ValueError, RulesError):
                     pass
     try:
         rid = str(UUID(request_id))
     except (ValueError, TypeError, AttributeError):
         rid = str(uuid4())
-    payload = validate_snapshot(client.transport.fetch(edition, lang, 'mechanics', None, None, rid), edition, lang)
+    payload = validate_snapshot(client.transport.fetch(edition, lang, 'mechanics', None, None, rid, version), edition, lang, version=version)
     raw = encode(payload, MAX_BYTES)
     with Session(client.engine) as session:
         session.merge(PinnedMechanics(key=key, payload=raw.decode(), checksum=hashlib.sha256(raw).hexdigest()))

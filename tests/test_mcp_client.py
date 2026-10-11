@@ -17,7 +17,7 @@ from rpg_characters.core.rules import McpTransport, RulesClient, RulesError
 
 
 @pytest.fixture
-def upstream(snapshot):
+def upstream(snapshot, creation_snapshot):
     server = MCPServer('rules-test')
     observed = []
 
@@ -34,9 +34,12 @@ def upstream(snapshot):
                 'lang': lang, 'license': 'CC BY 4.0', 'attribution': 'Test source'})
 
     @server.tool()
-    def get_character_mechanics(edition: str, lang: str):
+    def get_character_mechanics(edition: str, lang: str, version: str):
         assert edition == snapshot['data']['edition_id']
-        return structured(snapshot | {'lang': lang})
+        observed.append(('mechanics', edition, lang, version))
+        assert version in ('1.0.0', '1.1.0')
+        chosen = snapshot if version == '1.0.0' else creation_snapshot
+        return structured(chosen | {'lang': lang})
 
     @server.tool()
     def list_entity_types(edition: str, lang: str):
@@ -96,5 +99,16 @@ def test_sdk_transports_large_pinned_mechanics(upstream, tmp_path, snapshot):
         french = get_mechanics(client, lang='fr')
         assert french['lang'] == 'fr'
         assert french['data']['sha256'] == snapshot['data']['sha256']
+    finally:
+        client.close()
+
+
+def test_sdk_explicit_creation_version(upstream, tmp_path, creation_snapshot):
+    from rpg_characters.core.mechanics import get_mechanics, CREATION_VERSION
+    origin, observed = upstream
+    client = RulesClient(Settings(tmp_path, development=True, rules_origin=origin, rules_transport='mcp'))
+    try:
+        assert get_mechanics(client, version=CREATION_VERSION) == creation_snapshot
+        assert observed == [('mechanics', creation_snapshot['data']['edition_id'], 'en', CREATION_VERSION)]
     finally:
         client.close()

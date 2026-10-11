@@ -83,7 +83,7 @@ class DndAdapter:
         return {'$schema': 'https://json-schema.org/draft/2020-12/schema', **DndSheet.model_json_schema()}
 
     def compute(self, value, snapshot):
-        envelope = validate_snapshot(snapshot, EDITION, snapshot.get('lang', 'en'))
+        envelope = validate_snapshot(snapshot, EDITION, snapshot.get('lang', 'en'), version=VERSION)
         catalog = envelope['data']
         for capability in ('single_class_progression_1_20', 'ability_modifiers', 'armor_class',
                            'initiative', 'spell_attack_dc', 'hit_points_fixed', 'carrying_capacity'):
