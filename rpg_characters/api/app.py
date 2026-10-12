@@ -14,10 +14,10 @@ from rpg_characters.core.observability import LOGGER, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
 
 
-def create_app(settings=None, *, rules_transport=None):
+def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None):
     settings = settings or Settings.from_env()
     configure_logging()
-    identity = IdentityVerifier(settings)
+    identity = IdentityVerifier(settings, transport=identity_transport)
     rules = RulesClient(settings, rules_transport)
 
     @asynccontextmanager
@@ -85,4 +85,6 @@ def create_app(settings=None, *, rules_transport=None):
     def entity(request: Request, edition: str, typ: str, slug: str, lang: Literal['en', 'fr'] = 'en',
                principal: dict = Depends(read_principal)):
         return rules.get(edition, lang, typ=typ, slug=slug, request_id=request.state.request_id)
+    from rpg_characters.core.sso import SSOSettings, register_sso
+    register_sso(app, sso_settings or SSOSettings.from_env('characters', settings), identity, transport=sso_transport)
     return app

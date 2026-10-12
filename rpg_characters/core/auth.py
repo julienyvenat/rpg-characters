@@ -14,8 +14,9 @@ from .identity import InvalidIdentity, require_scope, verify_token
 
 
 class IdentityVerifier:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, transport=None):
         self.settings = settings
+        self.transport = transport
         self.keys = None
         self.expires = 0.0
         self.last_fetch = float("-inf")
@@ -23,7 +24,9 @@ class IdentityVerifier:
         if settings.jwks_file and not settings.development:
             raise ValueError("File JWKS requires development mode")
         url = urlparse(settings.jwks_url)
-        if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment:
+        if (not url.hostname or url.username or url.password or url.fragment or
+                url.scheme != "https" and not (settings.development and url.scheme == "http" and
+                    url.hostname in ("localhost", "127.0.0.1", "::1"))):
             raise ValueError("Invalid JWKS URL")
 
     def fetch(self):
@@ -31,7 +34,7 @@ class IdentityVerifier:
             with self.settings.jwks_file.open("rb") as file:
                 content = file.read(65537)
         else:
-            with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+            with httpx.Client(timeout=5, follow_redirects=False, trust_env=False, transport=self.transport) as client:
                 with client.stream("GET", self.settings.jwks_url) as response:
                     response.raise_for_status()
                     data = bytearray()
@@ -70,6 +73,8 @@ class IdentityVerifier:
 def authenticated_principal(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))) -> dict:
     authorization = request.headers.get("Authorization", "")
     scheme, _, token = authorization.partition(" ")
+    if not authorization and hasattr(request.app.state, 'sso'):
+        return request.app.state.sso.principal(request.cookies.get(request.app.state.sso.settings.cookie))
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(401, headers={"WWW-Authenticate":"Bearer"})
     try:
