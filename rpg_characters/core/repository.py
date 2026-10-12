@@ -174,8 +174,6 @@ class CharacterRepository(StateHistory):
         with Session(self.engine) as session:
             character = self._owned(session, character_id, principal, 'characters:write')
             adapter = self._adapter(catalog, principal['sub'], character)
-            if character.state != {} or character.data.get('steps') != []:
-                raise UnsupportedMechanics('choices_after_progression_or_state')
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                           Revision.operation_id == operation)).first()
             if previous:
@@ -183,6 +181,8 @@ class CharacterRepository(StateHistory):
                     raise VersionConflict('Conflicting operation')
                 self._revision(previous, character, adapter)
                 return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
+            if character.state != {} or character.data.get('steps') != []:
+                raise UnsupportedMechanics('choices_after_progression_or_state')
             if character.version != value.expected_version:
                 raise VersionConflict('Stale version')
             data, derived = adapter.create(value.choices.model_dump())

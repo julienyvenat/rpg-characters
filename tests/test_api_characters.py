@@ -257,3 +257,59 @@ def test_simultaneous_creation_and_roll_receipts_return_one_result(api):
     with Session(store.engine) as session:
         assert len(session.exec(select(Character)).all()) == 1
         assert len(session.exec(select(Revision)).all()) == 1
+
+
+def test_choice_receipt_replays_after_state_initialization_with_fresh_permissions(api):
+    client, token, store, access, snapshot = api
+    char, value = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    request = {'expected_version': 1, 'operation_id': str(uuid4()), 'choices': value['choices']}
+    first = client.patch(path + '/choices', headers=headers(token), json=request)
+    assert first.status_code == 200
+    initialized = client.post(path + '/state', headers=headers(token), json={
+        'kind': 'initialize', 'operation_id': str(uuid4()), 'expected_version': 2})
+    assert initialized.status_code == 200
+    replay = client.patch(path + '/choices', headers=headers(token), json=request)
+    assert replay.status_code == 200 and replay.json() == first.json()
+    current = client.get(path, headers=headers(token)).json()
+    assert current['version'] == 3 and current['state'] == initialized.json()['state']
+    assert client.patch(path + '/choices', headers=headers(token), json={
+        **request, 'expected_version': 3, 'operation_id': str(uuid4())}).status_code == 422
+    conflict = deepcopy(request)
+    conflict['choices']['base_abilities']['strength'] += 1
+    assert client.patch(path + '/choices', headers=headers(token), json=conflict).status_code == 409
+    access.active = False
+    assert client.patch(path + '/choices', headers=headers(token), json=request).status_code == 403
+
+
+@pytest.mark.parametrize('media_type', [None, 'application/problem+json', 'application/vnd.rpg+json',
+                                      'APPLICATION/JSON', 'application/json; charset=utf-8'])
+def test_json_depth_limit_precedes_dependency_calls_for_every_media_type(api, media_type):
+    client, token, store, access, snapshot = api
+    char, _ = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1] + '/state'
+    raw = '{"kind":"initialize","expected_version":1,"operation_id":"' + str(uuid4()) + '\",\"unexpected\":' + '[' * 100 + '0' + ']' * 100 + '}'
+    access.calls.clear()
+    request_headers = headers(token)
+    if media_type is not None:
+        request_headers['Content-Type'] = media_type
+    response = client.post(path, content=raw, headers=request_headers)
+    assert response.status_code == 422
+    assert access.calls == []
+    assert response.headers['X-Request-ID'] == response.json()['request_id']
+
+
+def test_choice_receipt_replays_after_level_up_without_undoing_progression(api):
+    client, token, store, access, snapshot = api
+    char, value = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    request = {'expected_version': 1, 'operation_id': str(uuid4()), 'choices': value['choices']}
+    first = client.patch(path + '/choices', headers=headers(token), json=request)
+    assert first.status_code == 200
+    advanced = client.post(path + '/level-up', headers=headers(token),
+                           json=advance_request(snapshot, first.json(), 2))
+    assert advanced.status_code == 200
+    replay = client.patch(path + '/choices', headers=headers(token), json=request)
+    assert replay.status_code == 200 and replay.json() == first.json()
+    current = client.get(path, headers=headers(token)).json()
+    assert current['version'] == 3 and current['derived']['total_level'] == 2

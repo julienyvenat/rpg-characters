@@ -60,23 +60,23 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
                     response.headers['Cache-Control'] = 'no-store'
                     return response
             request._body = bytes(raw)
-            if 'application/json' in request.headers.get('Content-Type', ''):
-                try:
-                    value = json.loads(raw)
-                    pending = [(value, 0)]
-                    while pending:
-                        current, depth = pending.pop()
-                        if depth > 32:
-                            raise RecursionError()
-                        children = current.values() if isinstance(current, dict) else current if isinstance(current, list) else []
-                        pending.extend((child, depth + 1) for child in children)
-                except RecursionError:
-                    response = error(request, 422)
-                    response.headers['X-Request-ID'] = request_id
-                    response.headers['Cache-Control'] = 'no-store'
-                    return response
-                except (ValueError, UnicodeError):
-                    pass
+            # FastAPI accepts JSON without a media type and application/*+json.
+            try:
+                value = json.loads(raw)
+                pending = [(value, 0)]
+                while pending:
+                    current, depth = pending.pop()
+                    if depth > 32:
+                        raise RecursionError()
+                    children = current.values() if isinstance(current, dict) else current if isinstance(current, list) else []
+                    pending.extend((child, depth + 1) for child in children)
+            except RecursionError:
+                response = error(request, 422)
+                response.headers['X-Request-ID'] = request_id
+                response.headers['Cache-Control'] = 'no-store'
+                return response
+            except (ValueError, UnicodeError):
+                pass
         try:
             response = await call_next(request)
         except Exception:
