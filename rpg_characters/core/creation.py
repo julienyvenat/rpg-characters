@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError
 
 from .character import ABILITIES, Abilities, StrictModel
-from .mechanics import CREATION_VERSION, validate_snapshot
+from .mechanics import validate_snapshot
 from .creation_selections import (
     validate_selection, validate_abilities, validate_origin_choices,
     validate_class_choices, validate_spell_choices,
@@ -207,7 +207,7 @@ class CreationGuide(LegacyCreationGuide):
         self.creation = self.rules.get('creation')
         self.rolls = rolls
         self.owner = owner
-        if self.catalog['version'] == CREATION_VERSION:
+        if self.creation:
             capabilities = ('creation_languages', 'ability_score_generation',
                             'starting_equipment_choices', 'spell_selection_level_one',
                             'origin_choices_level_one', 'class_choices_level_one')

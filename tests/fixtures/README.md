@@ -15,3 +15,9 @@ Elle conserve les labels/pages bilingues ; les tests projettent la langue.
 Les validations génériques ont été adoptées depuis `rpg_rules/core/choices.py`
 dans `core/creation_selections.py`, puis adaptées aux variantes d'inventaire.
 Aucun import runtime de rpg-rules n'est nécessaire.
+
+La fixture `srd-mechanics-1.2.0.json.gz` adopte rules14, registre/core `68a9472`,
+sous les mêmes licence et attribution. Empreinte :
+`949fc17e475d821ac2d51e86c2465c4caeeffc92c7f40bec1fa8588b9d390390`.
+Les helpers purs de progression sont adoptés sans dépendance runtime à rules ;
+les entrées d'état restent exclusivement celles des révisions serveur validées.

@@ -17,7 +17,7 @@ from rpg_characters.core.rules import McpTransport, RulesClient, RulesError
 
 
 @pytest.fixture
-def upstream(snapshot, creation_snapshot):
+def upstream(snapshot, creation_snapshot, progression_snapshot):
     server = MCPServer('rules-test')
     observed = []
 
@@ -37,8 +37,8 @@ def upstream(snapshot, creation_snapshot):
     def get_character_mechanics(edition: str, lang: str, version: str):
         assert edition == snapshot['data']['edition_id']
         observed.append(('mechanics', edition, lang, version))
-        assert version in ('1.0.0', '1.1.0')
-        chosen = snapshot if version == '1.0.0' else creation_snapshot
+        assert version in ('1.0.0', '1.1.0', '1.2.0')
+        chosen = {'1.0.0': snapshot, '1.1.0': creation_snapshot, '1.2.0': progression_snapshot}[version]
         return structured(chosen | {'lang': lang})
 
     @server.tool()
@@ -110,5 +110,16 @@ def test_sdk_explicit_creation_version(upstream, tmp_path, creation_snapshot):
     try:
         assert get_mechanics(client, version=CREATION_VERSION) == creation_snapshot
         assert observed == [('mechanics', creation_snapshot['data']['edition_id'], 'en', CREATION_VERSION)]
+    finally:
+        client.close()
+
+
+def test_sdk_explicit_progression_version(upstream, tmp_path, progression_snapshot):
+    from rpg_characters.core.mechanics import get_mechanics, PROGRESSION_VERSION
+    origin, observed = upstream
+    client = RulesClient(Settings(tmp_path, development=True, rules_origin=origin, rules_transport='mcp'))
+    try:
+        assert get_mechanics(client, version=PROGRESSION_VERSION) == progression_snapshot
+        assert observed == [('mechanics', progression_snapshot['data']['edition_id'], 'en', PROGRESSION_VERSION)]
     finally:
         client.close()

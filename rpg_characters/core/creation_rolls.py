@@ -36,9 +36,16 @@ class AbilityRolls:
                 'scores': [sum(sorted(row, reverse=True)[:rule['keep_highest']]) for row in dice]}
 
     def resolve(self, roll_id, owner, catalog):
+        return self._resolve(roll_id, owner, catalog, require_current=True)
+
+    def resolve_archived(self, roll_id, owner, catalog):
+        """Revalidate an already stored creation revision, retaining old server dice."""
+        return self._resolve(roll_id, owner, catalog, require_current=False)
+
+    def _resolve(self, roll_id, owner, catalog, *, require_current):
         with Session(self.engine) as session:
             record = session.get(AbilityRoll, roll_id)
-            if (not record or not owner or record.owner != owner or record.expires <= time()
+            if (not record or not owner or record.owner != owner or (require_current and record.expires <= time())
                     or record.mechanics_sha256 != catalog['sha256']):
                 raise ValueError('Invalid server roll')
             return json.loads(record.dice)
