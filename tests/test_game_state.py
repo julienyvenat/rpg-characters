@@ -241,3 +241,56 @@ def test_untrained_armor_and_exhaustion_condition_are_refused(state_store):
     with pytest.raises(UnsupportedMechanics):
         store.operate(ACTOR, char, request(3, 'add_condition', ref='condition/exhaustion'), catalog)
     assert store.get_state(ACTOR, char, catalog) == before
+
+
+def test_read_snapshot_remains_consistent_when_a_writer_commits_before_replay(state_store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+    store, char, catalog = state_store
+    before = initialize(store, char, catalog)
+    loaded, resume = Event(), Event()
+    original = store._trusted
+    def pause_reader(*args):
+        result = original(*args)
+        if current_thread().name.startswith('snapshot_reader'):
+            loaded.set()
+            assert resume.wait(timeout=5)
+        return result
+    monkeypatch.setattr(store, '_trusted', pause_reader)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='snapshot_reader') as pool:
+        future = pool.submit(store.get_state, ACTOR, char, catalog)
+        try:
+            assert loaded.wait(timeout=5)
+            updated = store.operate(ACTOR, char, request(2, 'damage', amount=1), catalog)
+        finally:
+            resume.set()
+        assert future.result(timeout=5) == before
+    assert store.get_state(ACTOR, char, catalog) == updated
+
+
+def test_interleaved_writer_before_replay_yields_version_conflict(state_store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+    store, char, catalog = state_store
+    initialize(store, char, catalog)
+    loaded, resume = Event(), Event()
+    original = store._trusted
+    def pause_writer(*args):
+        result = original(*args)
+        if current_thread().name.startswith('stale_writer'):
+            loaded.set()
+            assert resume.wait(timeout=5)
+        return result
+    monkeypatch.setattr(store, '_trusted', pause_writer)
+    operation = request(2, 'damage', amount=1)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='stale_writer') as pool:
+        future = pool.submit(store.operate, ACTOR, char, operation, catalog)
+        try:
+            assert loaded.wait(timeout=5)
+            updated = store.operate(ACTOR, char, operation, catalog)
+        finally:
+            resume.set()
+        with pytest.raises(VersionConflict):
+            future.result(timeout=5)
+    assert store.operate(ACTOR, char, operation, catalog) == updated
+    assert len(store.list(ACTOR, char)) == 3

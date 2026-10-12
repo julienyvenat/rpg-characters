@@ -53,7 +53,10 @@ class StateHistory(ProgressionHistory):
 
     def _replay(self, session, character, adapter, *, through=None):
         """Recompute every accepted operation; a checksum alone is not approval."""
-        query = select(StateEvent).where(StateEvent.character_id == character.id).order_by(StateEvent.version)
+        # Character was loaded before these reads. Append-only events up to that
+        # version describe its snapshot even if another writer has since committed.
+        query = select(StateEvent).where(StateEvent.character_id == character.id,
+                                         StateEvent.version <= character.version).order_by(StateEvent.version)
         events = session.exec(query).all()
         state = {}
         last_version = None
@@ -116,6 +119,7 @@ class StateHistory(ProgressionHistory):
             adapter = self._trusted(character, catalog)
             self._replay(session, character, adapter)
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.version <= character.version,
                                                           Revision.operation_id == operation)).first()
             if previous:
                 if previous.kind != 'state:' + request.kind or previous.request_sha256 != request_hash:
