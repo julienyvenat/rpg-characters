@@ -67,6 +67,8 @@ class ProgressionHistory(SheetHistory):
         with Session(self.engine) as session:
             character = self._owned(session, character_id, principal, 'characters:write')
             adapter = self._adapter(catalog, principal['sub'], character)
+            if character.state != {}:
+                raise UnsupportedMechanics('state_progression_or_rollback')
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                           Revision.operation_id == operation)).first()
             if previous:
@@ -77,8 +79,6 @@ class ProgressionHistory(SheetHistory):
             if character.version != request.expected_version:
                 raise VersionConflict('Stale version')
             if kind == 'level_up':
-                if character.state != {}:
-                    raise UnsupportedMechanics('state_validation')
                 data, derived = adapter.advance(character.data, request.change)
                 target = None
             else:
