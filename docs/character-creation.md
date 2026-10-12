@@ -24,7 +24,7 @@ partie du corps `choices`. Les jets utilisent `secrets`, persistent dans
 du catalogue. Une instance recréée du service retrouve le jet dans la même
 base. Les dés fournis par le joueur sont refusés ; seule une permutation des
 six totaux sauvegardés est admise. L'intégration aux routes et la persistance
-de personnages appartiennent au ticket 05 ; ce ticket fournit les services.
+de personnages appartiennent au ticket 07 ; ce ticket fournit les services.
 
 `options()` expose les cinq étapes, `creation`, les paramètres de tableau
 standard et achat de points, les libellés du snapshot, le périmètre et la
@@ -62,7 +62,7 @@ sources sont conservées séparément ; une unité d'achat de flèches contient
 langues, choix et avantages structurés, sorts, inventaire et monnaie restante,
 ainsi que le corps validé et sa provenance. `finalize(data)` vérifie exactement
 le même corps et ajoute `validation.finalized: true`. Cette sortie est un
-résultat de création destiné au ticket 05, pas un DTO `DndSheet` accepté par
+résultat de création destiné au ticket 07, pas un DTO `DndSheet` accepté par
 l'ancien calculateur. Les erreurs comportent un code stable, un chemin connu
 et un message FR/EN ; aucune valeur rejetée ou clé inconnue n'est renvoyée.
 Les types, listes et dictionnaires sont stricts et bornés.
