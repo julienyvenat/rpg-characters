@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import json
+import os
 from time import perf_counter
 from typing import Literal
 from uuid import UUID, uuid4
@@ -24,7 +25,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     @asynccontextmanager
     async def lifespan(app):
         try:
-            yield
+            async with app.state.mcp_app.router.lifespan_context(app.state.mcp_app):
+                yield
         finally:
             rules.close()
             app.state.characters.engine.dispose()
@@ -148,4 +150,17 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
 
     from rpg_characters.api.characters import register_characters
     register_characters(app, settings, rules, access=access_gateway)
+    from mcp.server.transport_security import TransportSecuritySettings
+    from starlette.routing import Route
+    from rpg_characters.mcp.server import create_mcp
+    mcp = create_mcp(app)
+    allowed_hosts = ['localhost', 'localhost:*', '127.0.0.1', '127.0.0.1:*', '[::1]', '[::1]:*']
+    allowed_hosts.extend(value.strip() for value in os.environ.get('CHARACTERS_ALLOWED_HOSTS', '').split(',') if value.strip())
+    allowed_origins = ['http://localhost:*', 'http://127.0.0.1:*']
+    allowed_origins.extend(value.strip() for value in os.environ.get('CHARACTERS_ALLOWED_ORIGINS', '').split(',') if value.strip())
+    mcp_app = mcp.streamable_http_app(json_response=True, stateless_http=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                           allowed_hosts=allowed_hosts, allowed_origins=allowed_origins))
+    app.state.mcp, app.state.mcp_app = mcp, mcp_app
+    app.router.routes.append(Route('/mcp', endpoint=mcp_app, methods=['GET', 'POST', 'DELETE']))
     return app
