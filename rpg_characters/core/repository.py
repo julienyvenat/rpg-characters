@@ -1,0 +1,199 @@
+"""Authorization before serialization/pagination, and atomic HTTP creations."""
+from copy import deepcopy
+import json
+import secrets
+from time import time
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from pydantic import Field
+from sqlalchemy import Column, JSON, UniqueConstraint, update, false
+from sqlmodel import Field as SQLField, SQLModel, Session, select
+
+from .character import Character, StrictModel, UnsupportedMechanics
+from .creation import CompleteCreationChoices
+from .history import Mutation, Revision, VersionConflict
+from .identity import require_scope
+from .mechanics import EDITION
+from .state_history import StateHistory
+
+
+class NewMutation(StrictModel):
+    expected_version: int = Field(ge=0, le=0)
+    operation_id: str = Field(min_length=36, max_length=36)
+
+
+class CreateCharacter(NewMutation):
+    name: str = Field(min_length=1, max_length=200)
+    universe_ref: str = Field(pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
+    choices: CompleteCreationChoices
+
+
+class UpdateChoices(Mutation):
+    choices: CompleteCreationChoices
+
+
+class CreationReceipt(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('actor_sub', 'operation_id'),)
+    id: str = SQLField(primary_key=True)
+    actor_sub: str
+    operation_id: str
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+
+
+class CharacterRepository(StateHistory):
+    def __init__(self, engine, access):
+        super().__init__(engine)
+        self.access = access
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__])
+
+    @staticmethod
+    def full(character):
+        return deepcopy(character.model_dump(mode='json'))
+
+    @staticmethod
+    def public(character):
+        origin = character.data.get('creation', character.data)
+        return {'id': character.id, 'name': character.name,
+                'description_public': character.description_public,
+                'level': character.derived.get('total_level', origin.get('level')),
+                'class_ref': origin.get('class_ref'), 'species_ref': origin.get('species_ref')}
+
+    def permission(self, character, principal, request_id):
+        require_scope(principal, 'characters:read')
+        if character.campaign_ref is None:
+            return 'full' if principal['token_use'] == 'user' and character.owner_sub == principal['sub'] else None
+        claimed = principal['campaigns'].get(character.campaign_ref)
+        if claimed not in ('player', 'gm'):
+            return None
+        current = self.access.check(principal, character.campaign_ref, request_id)
+        if current != claimed:
+            return None
+        if principal['token_use'] == 'service':
+            return 'full' if current == 'gm' else None
+        return 'full' if current == 'gm' or character.owner_sub == principal['sub'] else 'public'
+
+    def visible(self, principal, character_id, request_id, *, full=False):
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if full and permission != 'full':
+                raise PermissionError('Forbidden')
+            return self.full(character) if permission == 'full' else self.public(character)
+
+    def page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
+        require_scope(principal, 'characters:read')
+        with Session(self.engine) as session:
+            query = select(Character).order_by(Character.id)
+            if universe_ref is not None:
+                query = query.where(Character.universe_ref == universe_ref)
+            if campaign_ref is not None:
+                query = query.where(Character.campaign_ref == campaign_ref)
+            # Restrict candidates in SQL, then fresh membership before total and pagination.
+            campaigns = list(principal['campaigns'])
+            own = Character.owner_sub == principal['sub'] if principal['token_use'] == 'user' else false()
+            query = query.where(own | Character.campaign_ref.in_(campaigns))
+            authorized = []
+            for row in session.exec(query):
+                permission = self.permission(row, principal, request_id)
+                if permission:
+                    authorized.append(self.full(row) if permission == 'full' else self.public(row))
+            return {'items': authorized[offset:offset + limit], 'total': len(authorized),
+                    'limit': limit, 'offset': offset}
+
+    def authorize_mutation(self, principal, request_id, *, character_id=None, scope='characters:write'):
+        require_scope(principal, scope)
+        if principal['token_use'] != 'user':
+            raise PermissionError('Forbidden')
+        self._actor(principal, scope)
+        if self.access.check(principal, None, request_id) != 'active':
+            raise PermissionError('Forbidden')
+        if character_id is not None:
+            with Session(self.engine) as session:
+                character = self._owned(session, character_id, principal, scope)
+                # _owned deliberately refuses campaign mutations until shared authorization exists.
+                return character.adapter_version
+
+    def create_http(self, principal, value, catalog):
+        operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
+        request_hash = self._digest({'kind': 'creation', **value.model_dump()})
+        actor = self._actor(principal, 'characters:write')
+        with Session(self.engine) as session:
+            previous = session.exec(select(CreationReceipt).where(CreationReceipt.actor_sub == actor,
+                                                                  CreationReceipt.operation_id == operation)).first()
+            if previous:
+                if previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                return deepcopy(previous.result)
+            adapter = self._adapter(catalog, actor)
+            data, derived = adapter.create(value.choices.model_dump())
+            character = Character(id='character/' + str(uuid4()), owner_sub=actor,
+                                  name=value.name, universe_ref=value.universe_ref, data=data,
+                                  derived=derived, adapter_version=adapter.catalog['version'],
+                                  mechanics_sha256=adapter.catalog['sha256'])
+            session.add(character)
+            self._append(session, character, actor, operation, 'creation', request_hash)
+            result = self.full(character)
+            session.add(CreationReceipt(id=str(uuid4()), actor_sub=actor, operation_id=operation,
+                                       request_sha256=request_hash, result=result))
+            session.commit()
+            return result
+
+    def generate_rolls_http(self, principal, value, catalog):
+        from .creation_rolls import AbilityRoll
+        operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
+        actor = self._actor(principal, 'characters:write')
+        request_hash = self._digest({'kind': 'ability_rolls', 'catalog': catalog['data']['sha256'], **value.model_dump()})
+        with Session(self.engine) as session:
+            previous = session.exec(select(CreationReceipt).where(CreationReceipt.actor_sub == actor,
+                                                                  CreationReceipt.operation_id == operation)).first()
+            if previous:
+                if previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                return deepcopy(previous.result)
+            rule = catalog['data']['mechanics']['rules']['creation']['abilities']['rolled']
+            dice = [[secrets.randbelow(rule['die_sides']) + 1 for _ in range(rule['dice_per_set'])]
+                    for _ in range(rule['sets'])]
+            roll_id = secrets.token_urlsafe(32)
+            result = {'roll_id': roll_id, 'dice': dice,
+                      'scores': [sum(sorted(row, reverse=True)[:rule['keep_highest']]) for row in dice]}
+            session.add(AbilityRoll(id=roll_id, owner=actor, mechanics_sha256=catalog['data']['sha256'],
+                                    dice=json.dumps(dice), expires=time() + 86400))
+            session.add(CreationReceipt(id=str(uuid4()), actor_sub=actor, operation_id=operation,
+                                       request_sha256=request_hash, result=result))
+            session.commit()
+            return result
+
+    def update_choices(self, principal, character_id, value, catalog):
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'choices', **value.model_dump()})
+        with Session(self.engine) as session:
+            character = self._owned(session, character_id, principal, 'characters:write')
+            adapter = self._adapter(catalog, principal['sub'], character)
+            if character.state != {} or character.data.get('steps') != []:
+                raise UnsupportedMechanics('choices_after_progression_or_state')
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.operation_id == operation)).first()
+            if previous:
+                if previous.request_sha256 != request_hash or previous.kind != 'choices':
+                    raise VersionConflict('Conflicting operation')
+                self._revision(previous, character, adapter)
+                return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            data, derived = adapter.create(value.choices.model_dump())
+            changed = session.execute(update(Character).where(Character.id == character_id,
+                                      Character.version == value.expected_version).values(
+                                          data=data, derived=derived, version=value.expected_version + 1,
+                                          updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, principal['sub'], operation, 'choices', request_hash)
+            result = self._payload(character) | {'id': character_id, 'version': character.version}
+            session.commit()
+            return result

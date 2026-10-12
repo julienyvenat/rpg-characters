@@ -1,0 +1,164 @@
+"""REST facade over the same validated history/state core; no client overrides."""
+import secrets
+from threading import Lock
+from typing import Literal
+from uuid import UUID
+
+from fastapi import Depends, HTTPException, Query, Request
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from rpg_characters.core.access import AccessGateway
+from rpg_characters.core.auth import authenticated_principal, read_principal
+from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
+from rpg_characters.core.history import Revision, Rollback
+from rpg_characters.core.mechanics import EDITION, PROGRESSION_VERSION, get_mechanics, PinnedMechanics
+from rpg_characters.core.progression_history import LevelUp
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation
+from rpg_characters.core.sso import csrf
+
+
+def register_characters(app, settings, rules, *, access=None):
+    access = access or AccessGateway(settings)
+    # Establish the catalog cache schema before concurrent requests reach lazy reads.
+    SQLModel.metadata.create_all(rules.engine, tables=[PinnedMechanics.__table__])
+    engine = create_engine('sqlite:///' + str(settings.data_dir / 'characters.sqlite'),
+                           connect_args={'check_same_thread': False})
+    repository = CharacterRepository(engine, access)
+    app.state.characters = repository
+
+    catalog_lock = Lock()
+
+    def snapshot(request, lang, version=PROGRESSION_VERSION):
+        with catalog_lock:
+            return get_mechanics(rules, EDITION, lang, version=version,
+                                 request_id=request.state.request_id)
+
+    def mutation(request: Request, principal=Depends(authenticated_principal)):
+        if not request.headers.get('Authorization'):
+            sso = request.app.state.sso
+            cookie = request.cookies.get(sso.settings.cookie, '')
+            if (request.headers.get('Origin') != sso.settings.ui_origin or not cookie
+                    or not secrets.compare_digest(csrf(cookie), request.headers.get('X-CSRF-Token', ''))):
+                raise HTTPException(403)
+        return principal
+
+    def authorize(request, principal, ident=None, scope='characters:write'):
+        return repository.authorize_mutation(principal, request.state.request_id,
+                    character_id='character/' + str(ident) if ident else None, scope=scope)
+
+    @app.get('/api/v1/systems')
+    def systems(request: Request, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        catalog = snapshot(request, lang)
+        return {'items': [{'edition_id': EDITION, 'version': PROGRESSION_VERSION,
+                           'capabilities': catalog['data']['capabilities'],
+                           'license': catalog['license'], 'attribution': catalog['attribution']}],
+                'total': 1, 'limit': 50, 'offset': 0}
+
+    @app.get('/api/v1/systems/{edition}/schema')
+    def schema(request: Request, edition: str, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        if edition != EDITION:
+            raise LookupError('Not found')
+        catalog = snapshot(request, lang)
+        return {'edition_id': EDITION, 'version': PROGRESSION_VERSION,
+                'schema': {'$schema': 'https://json-schema.org/draft/2020-12/schema',
+                           **CompleteCreationChoices.model_json_schema()},
+                'license': catalog['license'], 'attribution': catalog['attribution']}
+
+    @app.get('/api/v1/systems/{edition}/creation-options')
+    def options(request: Request, edition: str, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        if edition != EDITION:
+            raise LookupError('Not found')
+        return CreationGuide(snapshot(request, lang), lang).options()
+
+    @app.post('/api/v1/systems/{edition}/ability-rolls')
+    def rolls(request: Request, edition: str, value: NewMutation, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        if edition != EDITION:
+            raise LookupError('Not found')
+        authorize(request, principal)
+        catalog = snapshot(request, lang)
+        try:
+            return repository.generate_rolls_http(principal, value, catalog)
+        except IntegrityError:
+            authorize(request, principal)
+            return repository.generate_rolls_http(principal, value, catalog)
+
+    @app.post('/api/v1/characters', status_code=201)
+    def create(request: Request, value: CreateCharacter, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        authorize(request, principal)
+        access.universe(value.universe_ref, value.edition_id, request.state.request_id)
+        catalog = snapshot(request, lang)
+        try:
+            return repository.create_http(principal, value, catalog)
+        except IntegrityError:
+            # A concurrent identical creation may have committed its unique receipt.
+            authorize(request, principal)
+            access.universe(value.universe_ref, value.edition_id, request.state.request_id)
+            return repository.create_http(principal, value, catalog)
+
+    @app.get('/api/v1/characters')
+    def characters(request: Request, lang: Literal['en', 'fr'] = 'en',
+                   limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                   universe_ref: str | None = Query(None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128),
+                   campaign_ref: str | None = Query(None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128),
+                   principal=Depends(read_principal)):
+        return repository.page(principal, request.state.request_id, limit=limit, offset=offset,
+                               universe_ref=universe_ref, campaign_ref=campaign_ref)
+
+    @app.get('/api/v1/characters/{ident}')
+    def character(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        return repository.visible(principal, 'character/' + str(ident), request.state.request_id)
+
+    @app.patch('/api/v1/characters/{ident}/choices')
+    def choices(request: Request, ident: UUID, value: UpdateChoices, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        version = authorize(request, principal, ident)
+        return repository.update_choices(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/level-up')
+    def level_up(request: Request, ident: UUID, value: LevelUp, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        version = authorize(request, principal, ident)
+        return repository.level_up(principal, 'character/' + str(ident), value.model_dump(), snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/rollback')
+    def rollback(request: Request, ident: UUID, value: Rollback, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        version = authorize(request, principal, ident)
+        return repository.rollback(principal, 'character/' + str(ident), value.model_dump(), snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/state')
+    def state(request: Request, ident: UUID, value: dict, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        if value.get('kind') in ('equip', 'add_item', 'remove_item'):
+            raise HTTPException(422)
+        scope = 'characters:write' if value.get('kind') == 'initialize' else 'characters:state'
+        version = authorize(request, principal, ident, scope)
+        return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/inventory/operations')
+    def inventory_operation(request: Request, ident: UUID, value: dict, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        # Grants/effects require live campaign and codex validators; only equip is supported here.
+        if value.get('kind') != 'equip':
+            raise HTTPException(422)
+        version = authorize(request, principal, ident)
+        return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.get('/api/v1/characters/{ident}/inventory')
+    def inventory(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):
+        value = repository.visible(principal, 'character/' + str(ident), request.state.request_id, full=True)
+        items = value['state'].get('inventory', value['data'].get('creation', {}).get('equipment', {}).get('items', []))
+        return {'items': items[offset:offset + limit], 'total': len(items), 'limit': limit, 'offset': offset}
+
+    @app.get('/api/v1/characters/{ident}/history')
+    def history(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+                limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):
+        character_id = 'character/' + str(ident)
+        repository.visible(principal, character_id, request.state.request_id, full=True)
+        with Session(engine) as session:
+            rows = session.exec(select(Revision).where(Revision.character_id == character_id)
+                                .order_by(Revision.version)).all()
+            return {'items': [row.model_dump(mode='json') for row in rows[offset:offset + limit]],
+                    'total': len(rows), 'limit': limit, 'offset': offset}
+
+    @app.get('/api/v1/characters/{ident}/export')
+    def export(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        value = repository.visible(principal, 'character/' + str(ident), request.state.request_id, full=True)
+        return {'schema_version': '1', 'character': value}

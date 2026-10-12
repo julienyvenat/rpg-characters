@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import json
 from time import perf_counter
 from typing import Literal
 from uuid import UUID, uuid4
@@ -14,7 +15,7 @@ from rpg_characters.core.observability import LOGGER, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
 
 
-def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None):
+def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None):
     settings = settings or Settings.from_env()
     configure_logging()
     identity = IdentityVerifier(settings, transport=identity_transport)
@@ -26,6 +27,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             yield
         finally:
             rules.close()
+            app.state.characters.engine.dispose()
 
     app = FastAPI(title='rpg-characters', version='0.1.0', docs_url='/api/docs',
                   redoc_url=None, openapi_url='/api/openapi.json', lifespan=lifespan)
@@ -34,7 +36,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
 
     def error(request, status, headers=None):
         codes = {401: 'unauthorized', 403: 'forbidden', 404: 'not_found',
-                 422: 'validation_error', 500: 'internal_error', 503: 'service_unavailable'}
+                 409: 'version_conflict', 413: 'payload_too_large', 422: 'validation_error', 500: 'internal_error', 503: 'service_unavailable'}
         lang = request.query_params.get('lang', 'en')
         message = 'Échec de la requête' if lang == 'fr' else 'Request failed'
         return JSONResponse({'error': {'code': codes.get(status, 'bad_request'), 'message': message, 'details': []},
@@ -48,6 +50,33 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             request_id = str(uuid4())
         request.state.request_id = request_id
         start = perf_counter()
+        if request.method in ('POST', 'PATCH', 'PUT'):
+            raw = bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw) > 256 * 1024:
+                    response = error(request, 413)
+                    response.headers['X-Request-ID'] = request_id
+                    response.headers['Cache-Control'] = 'no-store'
+                    return response
+            request._body = bytes(raw)
+            if 'application/json' in request.headers.get('Content-Type', ''):
+                try:
+                    value = json.loads(raw)
+                    pending = [(value, 0)]
+                    while pending:
+                        current, depth = pending.pop()
+                        if depth > 32:
+                            raise RecursionError()
+                        children = current.values() if isinstance(current, dict) else current if isinstance(current, list) else []
+                        pending.extend((child, depth + 1) for child in children)
+                except RecursionError:
+                    response = error(request, 422)
+                    response.headers['X-Request-ID'] = request_id
+                    response.headers['Cache-Control'] = 'no-store'
+                    return response
+                except (ValueError, UnicodeError):
+                    pass
         try:
             response = await call_next(request)
         except Exception:
@@ -70,7 +99,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
 
     @app.exception_handler(RulesError)
     async def dependency(request, exc):
-        return error(request, 404 if exc.code == 'not_found' else 503)
+        return error(request, 404 if exc.code == 'not_found' else 422 if exc.code == 'unsupported_mechanics' else 503)
 
     @app.get('/healthz', include_in_schema=False)
     def healthz():
@@ -87,4 +116,36 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
         return rules.get(edition, lang, typ=typ, slug=slug, request_id=request.state.request_id)
     from rpg_characters.core.sso import SSOSettings, register_sso
     register_sso(app, sso_settings or SSOSettings.from_env('characters', settings), identity, transport=sso_transport)
+    from rpg_characters.core.access import DependencyUnavailable
+    from rpg_characters.core.creation import CreationValidationError
+    from rpg_characters.core.character import UnsupportedMechanics
+    from rpg_characters.core.history import VersionConflict
+    from sqlalchemy.exc import IntegrityError
+    from pydantic import ValidationError
+
+    @app.exception_handler(PermissionError)
+    async def forbidden(request, exc):
+        return error(request, 403)
+
+    @app.exception_handler(LookupError)
+    async def missing(request, exc):
+        return error(request, 404)
+
+    @app.exception_handler(DependencyUnavailable)
+    async def unavailable(request, exc):
+        return error(request, 503)
+
+    @app.exception_handler(VersionConflict)
+    @app.exception_handler(IntegrityError)
+    async def conflict(request, exc):
+        return error(request, 409)
+
+    @app.exception_handler(CreationValidationError)
+    @app.exception_handler(UnsupportedMechanics)
+    @app.exception_handler(ValidationError)
+    async def invalid_choices(request, exc):
+        return error(request, 422)
+
+    from rpg_characters.api.characters import register_characters
+    register_characters(app, settings, rules, access=access_gateway)
     return app
