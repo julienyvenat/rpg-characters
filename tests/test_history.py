@@ -123,3 +123,28 @@ def test_concurrent_rollback_has_one_winner(store, snapshot, monkeypatch):
     assert sorted(outcomes, key=str) == [2, 'conflict']
     assert store.get(principal(), char)['version'] == 2
     assert len(store.list(principal(), char)) == 2
+
+
+def test_french_catalogue_import_and_rollback(store, snapshot):
+    french = deepcopy(snapshot)
+    french['lang'] = 'fr'
+    char = store.import_sheet(principal(), sheet(), french, name='A', universe_ref='codex:universe/test')
+    result = store.rollback(principal(), char, {'expected_version': 1,
+                            'operation_id': str(uuid4()), 'target_version': 1}, french)
+    assert result['version'] == 2
+
+
+def test_corrupt_replay_is_refused(store, snapshot):
+    char = store.import_sheet(principal(), sheet(), snapshot, name='A', universe_ref='codex:universe/test')
+    request = {'expected_version': 1, 'operation_id': str(uuid4()), 'target_version': 1}
+    store.rollback(principal(), char, request, snapshot)
+    with Session(store.engine) as session:
+        row = session.exec(select(Revision).where(Revision.version == 2)).one()
+        source = deepcopy(row.snapshot)
+        source['derived']['hp_max'] = -5
+        row.snapshot = source
+        session.add(row)
+        session.commit()
+    with pytest.raises(ValueError):
+        store.rollback(principal(), char, request, snapshot)
+    assert store.get(principal(), char)['version'] == 2

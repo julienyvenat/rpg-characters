@@ -107,7 +107,7 @@ class SheetHistory:
                 or len(universe_ref) > 128):
             raise ValueError('Invalid universe')
         sheet = DndSheet.model_validate(value).model_dump()
-        snapshot = validate_snapshot(catalog)
+        snapshot = validate_snapshot(catalog, lang=catalog.get('lang', 'en'))
         derived = DndAdapter().compute(sheet, snapshot)
         character = Character(id='character/' + str(uuid4()), owner_sub=actor,
                               universe_ref=universe_ref, name=name, data=sheet, derived=derived)
@@ -142,6 +142,11 @@ class SheetHistory:
             if previous:
                 if previous.request_sha256 != request_hash:
                     raise VersionConflict('Conflicting operation')
+                if (self._digest(previous.snapshot) != previous.snapshot_sha256
+                        or set(previous.snapshot) != {'data', 'derived', 'state', 'edition_id',
+                                                      'adapter_version', 'mechanics_sha256'}):
+                    raise ValueError('Corrupt revision')
+                DndSheet.model_validate(previous.snapshot['data'])
                 return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
             if character.version != request.expected_version:
                 raise VersionConflict('Stale version')
@@ -158,7 +163,7 @@ class SheetHistory:
                     or source['adapter_version'] != character.adapter_version
                     or source['mechanics_sha256'] != character.mechanics_sha256):
                 raise UnsupportedMechanics('revision_migration_or_state')
-            snapshot = validate_snapshot(catalog, version=character.adapter_version)
+            snapshot = validate_snapshot(catalog, lang=catalog.get('lang', 'en'), version=character.adapter_version)
             if snapshot['data']['sha256'] != character.mechanics_sha256:
                 raise ValueError('Wrong catalogue')
             data = DndSheet.model_validate(source['data']).model_dump()
