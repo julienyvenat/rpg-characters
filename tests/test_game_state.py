@@ -108,7 +108,10 @@ def test_unstructured_rules_are_refused_without_mutation(state_store, kind):
     store, char, catalog = state_store
     current = initialize(store, char, catalog)
     with pytest.raises(UnsupportedMechanics):
-        store.operate(ACTOR, char, request(current['version'], kind), catalog)
+        params = {'spend_resource': {'ref': 'class/fighter/second_wind'},
+                  'spend_hit_die': {'die': 10, 'rest_operation_id': str(uuid4())},
+                  'exhaustion': {'delta': 1}}.get(kind, {})
+        store.operate(ACTOR, char, request(current['version'], kind, **params), catalog)
     assert store.get_state(ACTOR, char, catalog) == current
     assert len(store.list(ACTOR, char)) == 2
 
@@ -171,7 +174,7 @@ def test_state_replay_rejects_corruption_even_with_a_recomputed_checksum(state_s
         store.get_state(ACTOR, char, catalog)
 
 
-def test_progression_cannot_discard_live_state(state_store):
+def test_legacy_progression_cannot_discard_live_state(state_store):
     store, char, catalog = state_store
     current = initialize(store, char, catalog)
     with pytest.raises(UnsupportedMechanics):

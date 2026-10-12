@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 from .creation import CreationGuide, CreationValidationError
-from .mechanics import PROGRESSION_VERSION, validate_snapshot
+from .mechanics import PROGRESSION_VERSION, GAME_VERSION, validate_snapshot
 from .rules import RulesError
 from .progression import progression_summary
 from .progression_transition import progression_initial_state, validate_level_transition
@@ -18,8 +18,10 @@ class _ArchivedRolls:
 
 
 class ProgressionAdapter:
-    def __init__(self, snapshot, *, rolls, owner):
-        self.snapshot = validate_snapshot(snapshot, lang=snapshot.get('lang', 'en'), version=PROGRESSION_VERSION)
+    def __init__(self, snapshot, *, rolls, owner, version=PROGRESSION_VERSION):
+        if version not in (PROGRESSION_VERSION, GAME_VERSION):
+            raise RulesError('unsupported_mechanics')
+        self.snapshot = validate_snapshot(snapshot, lang=snapshot.get('lang', 'en'), version=version)
         self.catalog = self.snapshot['data']
         self.rules = self.catalog['mechanics']['rules']
         self.entities = self.catalog['mechanics']['entities']

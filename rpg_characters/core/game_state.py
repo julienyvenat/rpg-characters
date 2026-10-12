@@ -1,11 +1,14 @@
 """Bounded game counters over pinned progression; no combat effect execution."""
 from copy import deepcopy
 from typing import Literal, Annotated
+from uuid import UUID
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, model_validator, model_serializer
 
 from .character import StrictModel, UnsupportedMechanics
 from .history import Mutation
+from .mechanics import GAME_VERSION
+from .game_rules import active_resources, resource_recovery, validate_rest, heal_hit_die, exhaustion_effects
 
 Count = Annotated[int, Field(ge=0, le=1000000)]
 Positive = Annotated[int, Field(ge=1, le=1000000)]
@@ -18,20 +21,44 @@ class GameItem(StrictModel):
     equipped: bool = False
 
 
+class SpentCounters(StrictModel):
+    hp_damage: Count = 0
+    hit_dice: dict[str, Count] = Field(default_factory=dict, max_length=4)
+    spell_slots: list[Count] = Field(default_factory=lambda: [0]*9, min_length=9, max_length=9)
+    pact_slots: Count = 0
+    class_resources: dict[Reference, Count] = Field(default_factory=dict, max_length=128)
+
+    @model_validator(mode='after')
+    def known_dice(self):
+        if not set(self.hit_dice) <= {'6', '8', '10', '12'}:
+            raise ValueError('Unknown spent hit die pool')
+        return self
+
+
 class GameState(StrictModel):
-    schema_version: Literal['1'] = '1'
+    schema_version: Literal['1', '2'] = '1'
+    spent: SpentCounters | None = None
     hp_current: Count
     hp_temporary: Count = 0
     hit_dice: dict[str, Count] = Field(max_length=20)
     spell_slots: list[Count] = Field(min_length=9, max_length=9)
     pact_slots: Count = 0
     conditions: list[Reference] = Field(default_factory=list, max_length=50)
-    exhaustion: Literal[0] = 0
-    class_resources: dict = Field(default_factory=dict, max_length=0)
+    exhaustion: Count = 0
+    class_resources: dict[Reference, Count] = Field(default_factory=dict, max_length=128)
     inventory: list[GameItem] = Field(default_factory=list, max_length=200)
+
+    @model_serializer(mode='wrap')
+    def preserve_legacy_format(self, handler):
+        value = handler(self)
+        if self.schema_version == '1':
+            value.pop('spent', None)
+        return value
 
     @model_validator(mode='after')
     def distinct(self):
+        if (self.schema_version == '2') != (self.spent is not None):
+            raise ValueError('Invalid versioned spent counters')
         if type(self.exhaustion) is not int:
             raise ValueError('Invalid exhaustion')
         for refs in (self.conditions, [item.ref for item in self.inventory]):
@@ -72,15 +99,6 @@ class EquipOperation(Mutation):
     equipped: bool
 
 
-class UnsupportedOperation(Mutation):
-    kind: Literal['short_rest', 'long_rest', 'spend_resource', 'spend_hit_die', 'exhaustion']
-
-
-Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
-                                  InventoryOperation | EquipOperation | UnsupportedOperation,
-                                  Field(discriminator='kind')])
-
-
 class StateAdapter:
     """Only operates on data rebuilt by ProgressionAdapter, never client maxima."""
     def __init__(self, progression_adapter, data, derived):
@@ -89,6 +107,8 @@ class StateAdapter:
         self.derived = derived
         self.rules = progression_adapter.rules
         self.entities = progression_adapter.entities
+        self.catalog = progression_adapter.catalog
+        self.game = self.rules.get('game_state')
 
     def item(self, ref):
         base, _, variant = ref.partition('#')
@@ -101,12 +121,25 @@ class StateAdapter:
 
     def initial(self):
         origin = self.data['creation']['equipment']['items']
-        return self.validate({
+        state = {
             'hp_current': self.derived['hit_points'], 'hit_dice': deepcopy(self.derived['hit_dice']),
             'spell_slots': deepcopy(self.derived['spell_slots']),
             'pact_slots': (self.derived['pact_magic'] or {}).get('count', 0),
             'inventory': [dict(item, equipped=False) for item in origin],
-        })
+            'class_resources': self.resources(),
+        }
+        if self.catalog.get('version') == GAME_VERSION:
+            state.update(schema_version='2', spent=SpentCounters(
+                hit_dice={die: 0 for die in self.derived['hit_dice']},
+                class_resources={ref: 0 for ref in state['class_resources']}).model_dump())
+        return self.validate(state)
+
+    def resources(self):
+        if self.game is None:
+            return {}
+        return active_resources(self.catalog,
+                                {ref: cls['level'] for ref, cls in self.derived['classes'].items()},
+                                self.data['progression']['abilities'])
 
     def armor_training(self):
         progression = self.data['progression']
@@ -129,6 +162,28 @@ class StateAdapter:
                 or any(count > maximum for count, maximum in zip(state.spell_slots, self.derived['spell_slots']))
                 or state.pact_slots > (self.derived['pact_magic'] or {}).get('count', 0)):
             raise ValueError('State exceeds derived maximum')
+        maxima = self.resources()
+        if set(state.class_resources) != set(maxima) or any(state.class_resources[ref] > count for ref, count in maxima.items()):
+            raise ValueError('Invalid resource counters')
+        if self.game is None:
+            if state.exhaustion != 0:
+                raise UnsupportedMechanics('exhaustion_rules')
+        else:
+            effect = exhaustion_effects(self.catalog, state.exhaustion)
+            if effect['dead'] and state.hp_current != 0:
+                raise ValueError('Dead character has hit points')
+        if state.schema_version == '2':
+            if self.game is None:
+                raise UnsupportedMechanics('spent_counter_rules')
+            spent = state.spent
+            if not set(spent.class_resources) <= set(self.game['resources']):
+                raise ValueError('Unknown spent resource')
+            expected = self.remaining(state.model_dump())
+            for key in ('hp_current', 'hit_dice', 'spell_slots', 'pact_slots', 'class_resources'):
+                if getattr(state, key) != expected[key]:
+                    raise ValueError('Remaining counters do not match spent counters')
+            if effect['dead'] and spent.hp_damage < self.derived['hit_points']:
+                raise ValueError('Missing death hit point deficit')
         for ref in state.conditions:
             if ref == 'condition/exhaustion':
                 raise UnsupportedMechanics('exhaustion_rules')
@@ -151,18 +206,201 @@ class StateAdapter:
             raise ValueError('Only one armor and shield may be equipped')
         return state.model_dump()
 
-    def apply(self, value, request):
+    def remaining(self, state):
+        """Debt survives missing/shrunken pools; only audited recovery clears it."""
+        if state['schema_version'] != '2':
+            return state
+        spent = state['spent']
+        state['hp_current'] = max(0, self.derived['hit_points'] - spent['hp_damage'])
+        state['hit_dice'] = {die: max(0, maximum-spent['hit_dice'].get(die, 0))
+                             for die, maximum in self.derived['hit_dice'].items()}
+        state['spell_slots'] = [max(0, maximum-debt) for maximum, debt in
+                                zip(self.derived['spell_slots'], spent['spell_slots'])]
+        state['pact_slots'] = max(0, (self.derived['pact_magic'] or {}).get('count', 0)-spent['pact_slots'])
+        state['class_resources'] = {ref: max(0, maximum-spent['class_resources'].get(ref, 0))
+                                    for ref, maximum in self.resources().items()}
+        return state
+
+    def resource_preconditions(self, state, rule, evidence):
+        contextual = set(rule['preconditions']) - {'not_heavy_armor'}
+        context = None
+        if contextual:
+            if not isinstance(evidence, dict) or set(evidence) != {'resource_context'}:
+                raise UnsupportedMechanics('resource_action_context')
+            context = evidence['resource_context']
+            if not isinstance(context, dict) or set(context) != {'turn_ref', 'action_type', 'spell_ref'}:
+                raise UnsupportedMechanics('resource_action_context')
+            if context['action_type'] not in (None, 'magic', 'other'):
+                raise ValueError('Unknown action context')
+            for key in ('turn_ref', 'spell_ref'):
+                if context[key] is not None and (type(context[key]) is not str or not 1 <= len(context[key]) <= 128):
+                    raise ValueError('Invalid resource context reference')
+        for condition in rule['preconditions']:
+            if condition == 'not_heavy_armor':
+                if any(item['equipped'] and self.item(item['ref']).get('armor_category') == 'heavy'
+                       for item in state['inventory']):
+                    raise ValueError('Heavy armor prevents this resource use')
+            elif condition == 'once_per_turn':
+                turn = context['turn_ref']
+                if not turn or not turn.startswith('turn/'):
+                    raise UnsupportedMechanics('resource_turn_context')
+                try:
+                    if str(UUID(turn[5:])) != turn[5:]:
+                        raise ValueError('Invalid turn reference')
+                except ValueError as exc:
+                    raise ValueError('Invalid turn reference') from exc
+            elif condition == 'not_magic_action':
+                if context['action_type'] != 'other':
+                    raise UnsupportedMechanics('resource_action_context')
+            elif condition == 'hunters_mark_only':
+                if context['spell_ref'] != 'spell/hunters-mark':
+                    raise ValueError('Invalid Favored Enemy spell')
+            elif condition == 'selected_arcanum_only':
+                spell_level = rule['feature_id'].rsplit('_', 1)[-1]
+                cls = self.data['progression']['classes'][rule['class_ref']]
+                if context['spell_ref'] not in cls.get('arcanum', {}).get(spell_level, []):
+                    raise ValueError('Invalid selected Arcanum spell')
+            else:
+                raise UnsupportedMechanics('resource_action_context')
+
+    def reconcile(self, value, previous):
+        """Preserve spent resources and damage while adopting validated maxima."""
+        state = previous.validate(value)
+        if state['schema_version'] == '2':
+            state = self.remaining(state)
+        else:
+            state['hp_current'] = max(0, self.derived['hit_points'] -
+                                      (previous.derived['hit_points'] - state['hp_current']))
+            state['hit_dice'] = {
+                die: max(0, maximum - (previous.derived['hit_dice'].get(die, 0) - state['hit_dice'].get(die, 0)))
+                for die, maximum in self.derived['hit_dice'].items()
+            }
+            state['spell_slots'] = [max(0, maximum - (old_maximum - current))
+                                    for maximum, old_maximum, current in
+                                    zip(self.derived['spell_slots'], previous.derived['spell_slots'], state['spell_slots'])]
+            state['pact_slots'] = max(0, (self.derived['pact_magic'] or {}).get('count', 0) -
+                                      ((previous.derived['pact_magic'] or {}).get('count', 0) - state['pact_slots']))
+            # Inventory, conditions and temporary HP are live state, never copied
+            # back from an older sheet revision. Newly invalid equipment is removed
+            # from the worn configuration without changing its owned quantity.
+            old_resources = previous.resources()
+            state['class_resources'] = {
+                ref: max(0, maximum - (old_resources.get(ref, 0) - state['class_resources'].get(ref, 0)))
+                for ref, maximum in self.resources().items()
+            }
+        if self.game and exhaustion_effects(self.catalog, state['exhaustion'])['dead']:
+            state['hp_current'] = 0
+            if state['schema_version'] == '2':
+                state['spent']['hp_damage'] = max(state['spent']['hp_damage'], self.derived['hit_points'])
+        training = self.armor_training()
+        for item in state['inventory']:
+            data = self.item(item['ref'])
+            if item['equipped'] and data['category'] == 'armor' and data['armor_category'] not in training:
+                item['equipped'] = False
+        return self.validate(state)
+
+    def apply(self, value, request, *, evidence=None):
         state = self.validate(value)
         kind = request.kind
-        if kind in ('short_rest', 'long_rest', 'spend_resource', 'spend_hit_die', 'exhaustion'):
-            # 1.2.0 provides rest choice replacement, not recovery/preconditions.
+        spent = state.get('spent')
+        special = kind in ('short_rest', 'long_rest', 'spend_resource', 'spend_hit_die', 'exhaustion')
+        if special and self.game is None:
             raise UnsupportedMechanics('game_state_recovery_or_resource_rules')
-        if kind == 'damage':
+        if self.game and exhaustion_effects(self.catalog, state['exhaustion'])['dead']:
+            if kind in ('heal', 'temporary_hp', 'short_rest', 'long_rest', 'spend_hit_die', 'exhaustion'):
+                raise UnsupportedMechanics('resurrection_effect')
+        if kind == 'spend_resource':
+            rule = self.game['resources'].get(request.ref)
+            if rule is None or request.ref not in state['class_resources']:
+                raise ValueError('Unknown resource')
+            self.resource_preconditions(state, rule, evidence)
+            if rule['cost']['kind'] == 'fixed' and request.amount != rule['cost']['minimum']:
+                raise ValueError('Invalid resource cost')
+            if state['class_resources'][request.ref] < request.amount:
+                raise ValueError('Insufficient resource')
+            state['class_resources'][request.ref] -= request.amount
+            if spent is not None:
+                spent['class_resources'][request.ref] = spent['class_resources'].get(request.ref, 0) + request.amount
+        elif kind == 'exhaustion':
+            if request.delta == 0:
+                raise ValueError('Empty exhaustion change')
+            state['exhaustion'] += request.delta
+            effect = exhaustion_effects(self.catalog, state['exhaustion'])
+            if effect['dead']:
+                state['hp_current'] = 0
+                if spent is not None:
+                    spent['hp_damage'] = max(spent['hp_damage'], self.derived['hit_points'])
+        elif kind == 'spend_hit_die':
+            if not isinstance(evidence, dict) or set(evidence) != {'server_roll', 'rest_operation_id'}:
+                raise UnsupportedMechanics('hit_die_server_evidence')
+            if evidence['rest_operation_id'] != request.rest_operation_id or str(request.die) not in state['hit_dice']:
+                raise ValueError('Invalid hit die source')
+            if state['hit_dice'][str(request.die)] < 1:
+                raise ValueError('Unavailable hit die')
+            old_hp = state['hp_current']
+            state['hp_current'] = heal_hit_die(self.catalog, request.die, evidence['server_roll'],
+                                             self.data['progression']['abilities']['constitution'],
+                                             state['hp_current'], self.derived['hit_points'])
+            state['hit_dice'][str(request.die)] -= 1
+            if spent is not None:
+                die = str(request.die)
+                spent['hit_dice'][die] = spent['hit_dice'].get(die, 0) + 1
+                spent['hp_damage'] = max(0, spent['hp_damage'] - (state['hp_current'] - old_hp))
+        elif kind in ('short_rest', 'long_rest'):
+            if not isinstance(evidence, dict) or set(evidence) != {'rest_id', 'trusted'}:
+                raise UnsupportedMechanics('rest_server_evidence')
+            rest_kind = 'short' if kind == 'short_rest' else 'long'
+            validate_rest(self.catalog, rest_kind, evidence['trusted'])
+            recovery = self.game['rests'][rest_kind]['recovery']
+            if recovery['hp'] == 'maximum':
+                state['hp_current'] = self.derived['hit_points']
+                if spent is not None:
+                    spent['hp_damage'] = 0
+            if recovery['hit_dice'] == 'all':
+                state['hit_dice'] = deepcopy(self.derived['hit_dice'])
+                if spent is not None:
+                    for die in self.derived['hit_dice']:
+                        spent['hit_dice'][die] = 0
+            if recovery['hp_temp'] == 'expire':
+                state['hp_temporary'] = 0
+            if recovery['spell_slots'] == 'all':
+                state['spell_slots'] = deepcopy(self.derived['spell_slots'])
+                if spent is not None:
+                    for index, maximum in enumerate(self.derived['spell_slots']):
+                        if maximum > 0:
+                            spent['spell_slots'][index] = 0
+            if recovery['pact_slots'] == 'all':
+                state['pact_slots'] = (self.derived['pact_magic'] or {}).get('count', 0)
+                if spent is not None and state['pact_slots'] > 0:
+                    spent['pact_slots'] = 0
+            reduction = recovery['exhaustion']
+            for override in self.game['exhaustion']['short_rest_overrides']:
+                if rest_kind == 'short' and self.derived['classes'].get(override['class_ref'], {}).get('level', 0) >= override['minimum_class_level']:
+                    reduction = max(reduction, override['reduction'])
+            state['exhaustion'] = max(0, state['exhaustion'] - reduction)
+            maxima = self.resources()
+            for ref, current in state['class_resources'].items():
+                rule = self.game['resources'][ref]
+                level = self.derived['classes'][rule['class_ref']]['level']
+                recovered = resource_recovery(self.catalog, ref, level, rest_kind, current, maxima[ref])
+                state['class_resources'][ref] = recovered
+                if spent is not None:
+                    recharge = rule['recharge'].get(rest_kind)
+                    if recharge and level >= recharge.get('minimum_class_level', 1):
+                        spent['class_resources'][ref] = (0 if recharge['amount'] == 'all' else
+                            max(0, spent['class_resources'].get(ref, 0) - recharge['amount']))
+        elif kind == 'damage':
             absorbed = min(request.amount, state['hp_temporary'])
             state['hp_temporary'] -= absorbed
+            old_hp = state['hp_current']
             state['hp_current'] = max(0, state['hp_current'] - (request.amount - absorbed))
+            if spent is not None:
+                spent['hp_damage'] += old_hp - state['hp_current']
         elif kind == 'heal':
+            old_hp = state['hp_current']
             state['hp_current'] = min(self.derived['hit_points'], state['hp_current'] + request.amount)
+            if spent is not None:
+                spent['hp_damage'] = max(0, spent['hp_damage'] - (state['hp_current'] - old_hp))
         elif kind == 'temporary_hp':
             state['hp_temporary'] = max(state['hp_temporary'], request.amount)
         elif kind == 'spend_slot':
@@ -170,10 +408,14 @@ class StateAdapter:
                 if request.level != (self.derived['pact_magic'] or {}).get('level') or state['pact_slots'] < 1:
                     raise ValueError('Unavailable pact slot')
                 state['pact_slots'] -= 1
+                if spent is not None:
+                    spent['pact_slots'] += 1
             else:
                 if state['spell_slots'][request.level - 1] < 1:
                     raise ValueError('Unavailable spell slot')
                 state['spell_slots'][request.level - 1] -= 1
+                if spent is not None:
+                    spent['spell_slots'][request.level - 1] += 1
         elif kind in ('add_condition', 'remove_condition'):
             if kind == 'add_condition':
                 if request.ref in state['conditions']:
@@ -206,4 +448,31 @@ class StateAdapter:
                         state['inventory'].remove(slot)
         else:
             raise ValueError('Invalid state operation')
-        return self.validate(state)
+        return self.validate(self.remaining(state))
+
+
+class ResourceOperation(Mutation):
+    kind: Literal['spend_resource']
+    ref: Reference
+    amount: Positive = 1
+
+
+class ExhaustionOperation(Mutation):
+    kind: Literal['exhaustion']
+    delta: int = Field(ge=-6, le=6)
+
+
+class RestOperation(Mutation):
+    kind: Literal['short_rest', 'long_rest']
+
+
+class HitDieOperation(Mutation):
+    kind: Literal['spend_hit_die']
+    die: int = Field(ge=6, le=12)
+    rest_operation_id: str = Field(min_length=36, max_length=36)
+
+
+Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
+                                  InventoryOperation | EquipOperation | ResourceOperation |
+                                  ExhaustionOperation | RestOperation | HitDieOperation,
+                                  Field(discriminator='kind')])

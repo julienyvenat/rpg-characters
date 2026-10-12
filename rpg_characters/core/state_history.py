@@ -5,17 +5,22 @@ remain refused until ticket07 supplies trusted membership authorization.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
+import secrets
 
 from pydantic import ValidationError
 from sqlalchemy import Column, JSON, UniqueConstraint, update
 from sqlmodel import SQLModel, Field as SQLField, Session, select
 
-from .character import Character
+from .character import Character, UnsupportedMechanics
 from .creation import CreationValidationError
 from .game_state import Operation, StateAdapter
-from .history import Revision, VersionConflict
-from .progression_history import ProgressionHistory
+from .history import Revision, VersionConflict, Rollback
+from .progression_history import ProgressionHistory, LevelUp
+from .progression_adapter import ProgressionAdapter
+from .mechanics import GAME_VERSION, PROGRESSION_VERSION
+from .rules import RulesError
+from .game_rules import validate_rest
 
 
 class StateEvent(SQLModel, table=True):
@@ -32,10 +37,88 @@ class StateEvent(SQLModel, table=True):
     created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class StateEvidence(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('character_id', 'operation_id'),
+                      UniqueConstraint('character_id', 'version'))
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(foreign_key='character.id', index=True)
+    operation_id: str
+    version: int
+    payload: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    checksum: str
+
+
+class CompletedRest(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('character_id', 'rest_id'),)
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(foreign_key='character.id', index=True)
+    rest_id: str
+    operation_id: str
+    version: int
+    kind: str
+    started_at: float
+    ended_at: float
+
+
+
+class ResourceTurn(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('character_id', 'resource_ref', 'turn_ref'),)
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(foreign_key='character.id', index=True)
+    resource_ref: str
+    turn_ref: str
+    operation_id: str
+    version: int
+
+
+
 class StateHistory(ProgressionHistory):
-    def __init__(self, engine):
+    def __init__(self, engine, *, state_authorizer=None):
+        if state_authorizer is not None and not callable(state_authorizer):
+            raise ValueError('Invalid state authorization provider')
+        self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__])
+
+    def _adapter(self, catalog, owner, character=None):
+        version = catalog.get('data', {}).get('version')
+        if version not in (PROGRESSION_VERSION, GAME_VERSION):
+            raise RulesError('unsupported_mechanics')
+        adapter = ProgressionAdapter(catalog, rolls=self.rolls, owner=owner, version=version)
+        if character is not None and (character.adapter_version != version
+                                      or character.edition_id != adapter.catalog['edition_id']
+                                      or character.mechanics_sha256 != adapter.catalog['sha256']):
+            raise UnsupportedMechanics('revision_migration')
+        return adapter
+
+    def _state_owned(self, session, character_id, principal, scope):
+        if self.state_authorizer is None:
+            character = self._owned(session, character_id, principal, scope)
+            return character, principal['sub'], 'player'
+        if (not isinstance(principal, dict) or scope not in principal.get('scope', [])
+                or principal.get('token_use') not in ('user', 'service')
+                or not isinstance(principal.get('sub'), str)):
+            raise PermissionError('Forbidden')
+        actor = principal['sub']
+        prefix = 'user/' if principal['token_use'] == 'user' else 'service/'
+        if not actor.startswith(prefix):
+            raise PermissionError('Forbidden')
+        character = session.get(Character, character_id)
+        if character is None:
+            raise LookupError('Not found')
+        # The provider refreshes account/membership and returns a server-derived
+        # source. It is a callable dependency, never a body/JWT claim override.
+        source = self.state_authorizer(principal, character, scope)
+        if source == 'player':
+            if principal['token_use'] != 'user' or character.owner_sub != actor:
+                raise LookupError('Not found')
+        elif source in ('human_gm', 'agent'):
+            use = 'user' if source == 'human_gm' else 'service'
+            if principal['token_use'] != use or character.campaign_ref is None or scope == 'characters:write':
+                raise PermissionError('Forbidden')
+        else:
+            raise LookupError('Not found')
+        return character, actor, source
 
     def _trusted(self, character, catalog):
         adapter = self._adapter(catalog, character.owner_sub, character)
@@ -46,65 +129,287 @@ class StateHistory(ProgressionHistory):
 
     def get_state(self, principal, character_id, catalog):
         with Session(self.engine) as session:
-            character = self._owned(session, character_id, principal, 'characters:read')
+            character, _, _ = self._state_owned(session, character_id, principal, 'characters:read')
             adapter = self._trusted(character, catalog)
             self._replay(session, character, adapter)
             return self._payload(character) | {'id': character.id, 'version': character.version}
 
-    def _replay(self, session, character, adapter, *, through=None):
-        """Recompute every accepted operation; a checksum alone is not approval."""
-        # Character was loaded before these reads. Append-only events up to that
-        # version describe its snapshot even if another writer has since committed.
-        query = select(StateEvent).where(StateEvent.character_id == character.id,
-                                         StateEvent.version <= character.version).order_by(StateEvent.version)
-        events = session.exec(query).all()
-        state = {}
-        last_version = None
-        for event in events:
-            if through is not None and event.version > through:
-                break
-            request = Operation.validate_python(event.request)
-            if (request.operation() != event.operation_id or request.kind != event.kind
-                    or event.actor_sub != character.owner_sub or event.actor_source != 'player'
-                    or request.expected_version + 1 != event.version
-                    or (last_version is not None and event.version != last_version + 1)):
-                raise ValueError('Invalid state journal')
-            if state == {}:
-                if request.kind != 'initialize':
-                    raise ValueError('State initialization missing')
-                state = adapter.initial()
-            elif request.kind == 'initialize':
-                raise ValueError('State already initialized')
-            else:
-                state = adapter.apply(state, request)
-            revision = session.exec(select(Revision).where(Revision.character_id == character.id,
-                                                          Revision.version == event.version)).first()
-            expected = self._payload(character) | {'state': state}
-            if (revision is None or revision.operation_id != event.operation_id
-                    or revision.actor_sub != event.actor_sub or revision.kind != 'state:' + event.kind
-                    or revision.request_sha256 != self._digest(event.request)
-                    or self._digest(revision.snapshot) != revision.snapshot_sha256
-                    or revision.snapshot != expected):
-                raise ValueError('Invalid state revision')
-            last_version = event.version
-        if through is not None:
-            if last_version != through:
-                raise ValueError('Missing state receipt')
-        elif state != character.state or (state != {} and last_version != character.version):
-            raise ValueError('Invalid persisted state')
-        return state
+    @staticmethod
+    def _apply_state(adapter, state, request, evidence):
+        return adapter.apply(state, request) if evidence is None else adapter.apply(state, request, evidence=evidence)
 
-    def operate(self, principal, character_id, value, catalog):
+    def _check_rest(self, session, character, evidence, kind, version):
+        trusted = evidence['trusted']
+        records = session.exec(select(CompletedRest).where(CompletedRest.character_id == character.id,
+                                                          CompletedRest.version < version)).all()
+        if any(row.rest_id == evidence['rest_id'] or
+               (trusted['started_at'] < row.ended_at and trusted['ended_at'] > row.started_at) for row in records):
+            raise ValueError('Rest already used or overlapping')
+        previous = max((row.ended_at for row in records if row.kind == 'long_rest'), default=None)
+        if trusted['previous_long_rest_end'] != previous or trusted['already_completed'] is not False:
+            raise ValueError('Invalid rest chronology')
+
+    def _check_hit_die(self, session, character, request, version):
+        rest = session.exec(select(CompletedRest).where(CompletedRest.character_id == character.id,
+                                                       CompletedRest.operation_id == request.rest_operation_id,
+                                                       CompletedRest.version < version)).first()
+        if rest is None or rest.kind != 'short_rest':
+            raise ValueError('Completed short rest required')
+        later = session.exec(select(Revision).where(Revision.character_id == character.id,
+                                                    Revision.version > rest.version,
+                                                    Revision.version < version)).all()
+        if any(row.kind != 'state:spend_hit_die' for row in later):
+            raise ValueError('Hit dice spending phase ended')
+
+    def _resource_evidence(self, session, character, request, adapter, server_context):
+        rule = adapter.game['resources'].get(request.ref)
+        if rule is None or not set(rule['preconditions']) - {'not_heavy_armor'}:
+            if server_context is not None:
+                raise ValueError('Unexpected resource context')
+            return None
+        if server_context is None:
+            return None
+        if not isinstance(server_context, dict) or set(server_context) != {'turn_ref', 'action_type', 'spell_ref'}:
+            raise ValueError('Invalid resource context')
+        turn = server_context['turn_ref']
+        if turn is not None and (not isinstance(turn, str) or not turn.startswith('turn/')
+                                 or str(UUID(turn[5:])) != turn[5:]):
+            raise ValueError('Invalid turn context')
+        if server_context['action_type'] not in (None, 'magic', 'other'):
+            raise ValueError('Invalid action context')
+        spell = server_context['spell_ref']
+        if spell is not None and (not isinstance(spell, str) or adapter.entities.get(spell, {}).get('type') != 'spell'):
+            raise ValueError('Invalid spell context')
+        if 'once_per_turn' in rule['preconditions']:
+            if turn is None:
+                raise UnsupportedMechanics('resource_turn_context')
+            used = session.exec(select(ResourceTurn).where(ResourceTurn.character_id == character.id,
+                                                            ResourceTurn.resource_ref == request.ref,
+                                                            ResourceTurn.turn_ref == turn,
+                                                            ResourceTurn.version <= character.version)).first()
+            if used is not None:
+                raise ValueError('Resource already used this turn')
+        payload = {'resource_context': deepcopy(server_context)}
+        self._digest(payload)
+        return payload
+
+    def _evidence_for(self, session, character, request, adapter, server_context):
+        if adapter.game is None:
+            return None
+        if request.kind == 'spend_resource':
+            return self._resource_evidence(session, character, request, adapter, server_context)
+        if request.kind == 'spend_hit_die':
+            self._check_hit_die(session, character, request, character.version + 1)
+            if str(request.die) not in adapter.derived['hit_dice']:
+                raise ValueError('Unavailable hit die pool')
+            return {'server_roll': secrets.randbelow(request.die) + 1,
+                    'rest_operation_id': request.rest_operation_id}
+        if request.kind not in ('short_rest', 'long_rest'):
+            if server_context is not None:
+                raise ValueError('Unexpected server context')
+            return None
+        # This argument is never a DTO/body field. Only a trusted game-time
+        # provider may assemble it; HTTP/MCP cannot forward player evidence.
+        keys = {'rest_id', 'started_at', 'ended_at', 'initial_hp', 'sleep_seconds',
+                'light_activity_seconds', 'interruptions', 'resumed'}
+        if not isinstance(server_context, dict) or set(server_context) != keys:
+            raise UnsupportedMechanics('trusted_rest_context_required')
+        rest_id = server_context['rest_id']
+        if not isinstance(rest_id, str) or str(UUID(rest_id)) != rest_id:
+            raise ValueError('Invalid server rest identifier')
+        previous = session.exec(select(CompletedRest).where(CompletedRest.character_id == character.id,
+                                                           CompletedRest.version <= character.version,
+                                                           CompletedRest.kind == 'long_rest')).all()
+        trusted = {key: deepcopy(value) for key, value in server_context.items() if key != 'rest_id'}
+        trusted.update(previous_long_rest_end=max((row.ended_at for row in previous), default=None),
+                       already_completed=False)
+        evidence = {'rest_id': rest_id, 'trusted': trusted}
+        validate_rest(adapter.catalog, 'short' if request.kind == 'short_rest' else 'long', trusted)
+        self._digest(evidence)
+        self._check_rest(session, character, evidence, request.kind, character.version + 1)
+        return evidence
+
+    def _replay(self, session, character, adapter, *, through=None):
+        """Validate an immutable revision prefix, including live-state migrations."""
+        limit = character.version if through is None else min(through, character.version)
+        rows = session.exec(select(Revision).where(Revision.character_id == character.id,
+                                                  Revision.version <= limit)
+                            .order_by(Revision.version)).all()
+        events = {event.version: event for event in session.exec(select(StateEvent).where(
+            StateEvent.character_id == character.id, StateEvent.version <= limit)).all()}
+        validated, cache = {}, {}
+        previous = None
+        previous_adapter = None
+        for row in rows:
+            source = row.snapshot
+            if (row.version != len(validated) + 1 or self._digest(source) != row.snapshot_sha256
+                    or set(source) != set(self._payload(character))
+                    or any(source[key] != getattr(character, key) for key in
+                           ('edition_id', 'adapter_version', 'mechanics_sha256'))
+                    or (not row.kind.startswith('state:') and row.actor_sub != character.owner_sub)):
+                raise ValueError('Invalid state revision')
+            key = self._digest(source['data'])
+            if key not in cache:
+                cache[key] = adapter.adapter.rebuild(source['data'])
+            data, derived = cache[key]
+            if derived != source['derived']:
+                raise ValueError('Invalid derived revision')
+            current_adapter = StateAdapter(adapter.adapter, data, derived)
+            if previous is None:
+                if row.kind != 'creation' or data['steps'] or source['state'] != {}:
+                    raise ValueError('Invalid initial revision')
+                state = {}
+            elif row.kind.startswith('state:'):
+                event = events.pop(row.version, None)
+                if event is None:
+                    raise ValueError('Missing state event')
+                request = Operation.validate_python(event.request)
+                if (request.operation() != row.operation_id or event.operation_id != row.operation_id
+                        or event.kind != request.kind or row.kind != 'state:' + request.kind
+                        or event.actor_sub != row.actor_sub
+                        or (event.actor_source == 'player' and event.actor_sub != character.owner_sub)
+                        or (event.actor_source == 'human_gm' and not event.actor_sub.startswith('user/'))
+                        or (event.actor_source == 'agent' and not event.actor_sub.startswith('service/'))
+                        or event.actor_source not in ('player', 'human_gm', 'agent')
+                        or request.expected_version + 1 != row.version
+                        or row.request_sha256 != self._digest(event.request)
+                        or data != previous['data'] or derived != previous['derived']):
+                    raise ValueError('Invalid state journal')
+                if previous['state'] == {}:
+                    if request.kind != 'initialize':
+                        raise ValueError('State initialization missing')
+                    state = current_adapter.initial()
+                elif request.kind == 'initialize':
+                    raise ValueError('State already initialized')
+                else:
+                    stored = session.exec(select(StateEvidence).where(StateEvidence.character_id == character.id,
+                                                                     StateEvidence.version == row.version)).first()
+                    evidence = None
+                    if stored is not None:
+                        if stored.operation_id != event.operation_id or self._digest(stored.payload) != stored.checksum:
+                            raise ValueError('Invalid server evidence')
+                        evidence = deepcopy(stored.payload)
+                    if request.kind in ('short_rest', 'long_rest'):
+                        if evidence is None:
+                            raise ValueError('Missing rest evidence')
+                        self._check_rest(session, character, evidence, request.kind, row.version)
+                        completed = session.exec(select(CompletedRest).where(CompletedRest.character_id == character.id,
+                                                                           CompletedRest.version == row.version)).first()
+                        if (completed is None or completed.rest_id != evidence['rest_id']
+                                or completed.operation_id != row.operation_id or completed.kind != request.kind
+                                or completed.started_at != evidence['trusted']['started_at']
+                                or completed.ended_at != evidence['trusted']['ended_at']):
+                            raise ValueError('Invalid rest receipt')
+                    elif request.kind == 'spend_resource' and current_adapter.game:
+                        rule = current_adapter.game['resources'].get(request.ref)
+                        if rule and 'once_per_turn' in rule['preconditions']:
+                            if evidence is None or 'resource_context' not in evidence:
+                                raise ValueError('Missing resource context')
+                            used = session.exec(select(ResourceTurn).where(ResourceTurn.character_id == character.id,
+                                                                          ResourceTurn.version == row.version,
+                                                                          ResourceTurn.resource_ref == request.ref)).first()
+                            if (used is None or used.turn_ref != evidence['resource_context']['turn_ref']
+                                    or used.operation_id != row.operation_id):
+                                raise ValueError('Invalid resource turn receipt')
+                    elif request.kind == 'spend_hit_die':
+                        self._check_hit_die(session, character, request, row.version)
+                    state = self._apply_state(current_adapter, previous['state'], request, evidence)
+            elif row.kind == 'level_up':
+                if (len(data['steps']) != len(previous['data']['steps']) + 1
+                        or data['steps'][:-1] != previous['data']['steps']):
+                    raise ValueError('Invalid level transition')
+                advanced, expected = adapter.adapter.advance(previous['data'], data['steps'][-1])
+                if advanced != data or expected != derived:
+                    raise ValueError('Invalid level revision')
+                state = current_adapter.reconcile(previous['state'], previous_adapter) if previous['state'] else {}
+            elif row.kind == 'rollback':
+                target = validated.get(row.restored_version)
+                if target is None or data != target['data'] or derived != target['derived']:
+                    raise ValueError('Invalid rollback revision')
+                state = current_adapter.reconcile(previous['state'], previous_adapter) if previous['state'] else {}
+            elif row.kind == 'choices':
+                if previous['state'] or previous['data']['steps'] or data['steps']:
+                    raise ValueError('Invalid choice revision')
+                state = {}
+            elif data == previous['data'] and derived == previous['derived']:
+                # Metadata revisions carry the same mechanically validated payload.
+                state = deepcopy(previous['state'])
+            else:
+                raise ValueError('Unsupported revision')
+            if state != source['state']:
+                raise ValueError('Invalid state snapshot')
+            validated[row.version] = deepcopy(source)
+            previous = source
+            previous_adapter = current_adapter
+        if events or limit not in validated:
+            raise ValueError('Missing or extra journal revision')
+        result = validated[limit]
+        if through is None and result != self._payload(character):
+            raise ValueError('Invalid persisted state')
+        return result['state']
+
+    def _mutate(self, principal, character_id, request, catalog, kind):
+        with Session(self.engine) as session:
+            character = self._owned(session, character_id, principal, 'characters:write')
+            if character.state == {}:
+                return super()._mutate(principal, character_id, request, catalog, kind)
+            operation = request.operation()
+            request_hash = self._digest({'kind': kind, **request.model_dump()})
+            adapter = self._trusted(character, catalog)
+            if adapter.game is None:
+                raise UnsupportedMechanics('legacy_state_progression')
+            self._replay(session, character, adapter)
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.version <= character.version,
+                                                          Revision.operation_id == operation)).first()
+            if previous:
+                if previous.kind != kind or previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                self._replay(session, character, adapter, through=previous.version)
+                return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
+            if character.version != request.expected_version:
+                raise VersionConflict('Stale version')
+            target = None
+            if kind == 'level_up':
+                data, derived = adapter.adapter.advance(character.data, request.change)
+            else:
+                row = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                         Revision.version <= character.version,
+                                                         Revision.version == request.target_version)).first()
+                if row is None:
+                    raise LookupError('Not found')
+                data, derived = adapter.adapter.rebuild(row.snapshot['data'])
+                target = request.target_version
+            migrated = StateAdapter(adapter.adapter, data, derived)
+            state = migrated.reconcile(character.state, adapter)
+            changed = session.execute(update(Character).where(Character.id == character_id,
+                                     Character.owner_sub == character.owner_sub,
+                                     Character.version == request.expected_version).values(
+                                         data=data, derived=derived, state=state,
+                                         version=request.expected_version + 1,
+                                         updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, principal['sub'], operation, kind, request_hash, target)
+            result = self._payload(character) | {'id': character_id, 'version': character.version}
+            session.commit()
+            return result
+
+    def rollback(self, principal, character_id, value, catalog):
+        return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
+
+    def operate(self, principal, character_id, value, catalog, *, server_context=None):
         lang = catalog.get('lang', 'en')
         try:
-            return self._operate(principal, character_id, value, catalog)
+            return self._operate(principal, character_id, value, catalog, server_context)
         except ValidationError:
             raise CreationValidationError([{
                 'code': 'invalid_state_operation', 'path': 'operation',
                 'message': 'Invalid state operation.' if lang == 'en' else 'Opération d’état invalide.',
             }]) from None
 
-    def _operate(self, principal, character_id, value, catalog):
+    def _operate(self, principal, character_id, value, catalog, server_context=None):
         request = Operation.validate_python(value)
         operation = request.operation()
         payload = request.model_dump()
@@ -112,8 +417,7 @@ class StateHistory(ProgressionHistory):
         with Session(self.engine) as session:
             # Inventory requires write; game counters require state.
             scope = 'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else 'characters:state'
-            character = self._owned(session, character_id, principal, scope)
-            actor = character.owner_sub
+            character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
             if request.kind == 'initialize':
                 self._actor(principal, 'characters:state')
             adapter = self._trusted(character, catalog)
@@ -122,12 +426,13 @@ class StateHistory(ProgressionHistory):
                                                           Revision.version <= character.version,
                                                           Revision.operation_id == operation)).first()
             if previous:
-                if previous.kind != 'state:' + request.kind or previous.request_sha256 != request_hash:
+                if previous.actor_sub != actor or previous.kind != 'state:' + request.kind or previous.request_sha256 != request_hash:
                     raise VersionConflict('Conflicting operation')
                 self._replay(session, character, adapter, through=previous.version)
                 return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
             if character.version != request.expected_version:
                 raise VersionConflict('Stale version')
+            evidence = self._evidence_for(session, character, request, adapter, server_context)
             if request.kind == 'initialize':
                 if character.state != {}:
                     raise ValueError('State already initialized')
@@ -135,9 +440,9 @@ class StateHistory(ProgressionHistory):
             else:
                 if character.state == {}:
                     raise ValueError('State initialization required')
-                state = adapter.apply(character.state, request)
+                state = self._apply_state(adapter, character.state, request, evidence)
             changed = session.execute(update(Character).where(Character.id == character_id,
-                                     Character.owner_sub == actor,
+                                     Character.owner_sub == character.owner_sub,
                                      Character.version == request.expected_version).values(
                                          state=state, version=request.expected_version + 1,
                                          updated_at=datetime.now(timezone.utc)))
@@ -146,8 +451,24 @@ class StateHistory(ProgressionHistory):
             session.refresh(character)
             self._append(session, character, actor, operation, 'state:' + request.kind, request_hash)
             session.add(StateEvent(id='state-event/' + str(uuid4()), character_id=character_id,
-                                   version=character.version, actor_sub=actor, actor_source='player',
+                                   version=character.version, actor_sub=actor, actor_source=actor_source,
                                    operation_id=operation, kind=request.kind, request=payload))
+            if evidence is not None:
+                session.add(StateEvidence(id='state-evidence/' + str(uuid4()), character_id=character_id,
+                                          operation_id=operation, version=character.version,
+                                          payload=evidence, checksum=self._digest(evidence)))
+                if request.kind == 'spend_resource' and 'resource_context' in evidence:
+                    rule = adapter.game['resources'][request.ref]
+                    if 'once_per_turn' in rule['preconditions']:
+                        session.add(ResourceTurn(id='resource-turn/' + str(uuid4()), character_id=character_id,
+                                                 resource_ref=request.ref, turn_ref=evidence['resource_context']['turn_ref'],
+                                                 operation_id=operation, version=character.version))
+                if request.kind in ('short_rest', 'long_rest'):
+                    session.add(CompletedRest(id='completed-rest/' + str(uuid4()), character_id=character_id,
+                                              rest_id=evidence['rest_id'], operation_id=operation,
+                                              version=character.version, kind=request.kind,
+                                              started_at=evidence['trusted']['started_at'],
+                                              ended_at=evidence['trusted']['ended_at']))
             result = self._payload(character) | {'id': character_id, 'version': character.version}
             session.commit()
             return result

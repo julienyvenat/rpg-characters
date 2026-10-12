@@ -42,7 +42,7 @@ class ProgressionHistory(SheetHistory):
         from uuid import uuid4
         character = Character(id='character/' + str(uuid4()), owner_sub=owner,
                               universe_ref=universe_ref, name=name, data=data, derived=derived,
-                              adapter_version=PROGRESSION_VERSION, mechanics_sha256=adapter.catalog['sha256'])
+                              adapter_version=adapter.catalog['version'], mechanics_sha256=adapter.catalog['sha256'])
         with Session(self.engine) as session:
             session.add(character)
             self._append(session, character, owner, str(uuid4()), 'creation', self._digest(choices))

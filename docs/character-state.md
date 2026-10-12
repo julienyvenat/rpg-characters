@@ -1,66 +1,94 @@
-# État de jeu — socle du ticket 06
+# État de jeu (ticket 06)
 
-`StateHistory(engine)` utilise les personnages de progression validés et le
-catalogue épinglé 1.2.0. Aucun état complet, maximum, propriétaire ni source de
-journal n'est accepté depuis une requête joueur. `operate(principal, id,
-request, catalog)` reçoit un principal vérifié par la façade ; celle-ci doit
-revérifier compte et membership avant chaque appel, même un replay.
+`StateHistory(engine)` consomme des personnages de progression validés et un
+catalogue explicitement épinglé. Le catalogue **1.3.1**, hash
+`6ad959c9e078b6221bee590b688ab3114fcd5100c51bd2707844d0eaf18542b4`,
+ajoute repos, dés de vie, épuisement et 18 compteurs actifs déclarés par rules15.
+Les anciennes fiches1.2.0 et leur état schéma1 restent inchangés ; elles refusent
+ces nouvelles opérations et la progression d'un état initialisé. Aucune
+migration automatique de catalogue ou de format n'est réalisée.
 
-Chaque requête contient `expected_version`, `operation_id` UUID canonique,
-`kind` et les champs propres à l'opération. La première opération explicite
-`initialize` crée les compteurs aux maxima dérivés et reprend l'inventaire de
-création. Elle ne peut pas réinitialiser un état existant. Les PV, dés de vie,
-emplacements Spellcasting et Pact Magic sont stockés séparément des maxima.
-`get_state` revalide progression et journal avant de retourner une copie.
+`operate(principal, id, request, catalog, server_context=None)` accepte des
+DTO stricts : `expected_version`, UUID canonique `operation_id`, `kind`, puis
+uniquement les champs de l'opération. La première opération `initialize` crée
+les compteurs aux maxima et reprend les objets de création ; elle ne peut pas
+réinitialiser un état existant. `get_state` revalide le journal avant lecture.
+Les PV, pools de dés, Spellcasting, Pact Magic, conditions, épuisement,
+ressources de classe et inventaire restent séparés des maxima dérivés.
+
+Les nouvelles fiches1.3.1 utilisent le schéma2 : `spent` conserve les dégâts et
+les consommations, même lorsqu'un rollback retire un pool ou réduit son maximum.
+Les compteurs disponibles valent `max(0, maximum - consommation)`. Progression
+et rollback recalculent les maxima sans effacer ces consommations, restaurer
+l'ancien inventaire, ni réaccorder une ressource retirée puis retrouvée. Une
+armure dont l'entraînement est perdu est déséquipée, sans supprimer l'objet.
+Seule une récupération validée réduit les consommations correspondantes. Les
+consommations des pools retirés restent conservées tant qu'une récupération
+éligible n'est pas prouvée ; une récupération partielle réduit du quantum
+accordé, sans amnistier la consommation dépassant un maximum réduit.
 
 Opérations disponibles :
 
-- `damage(amount)` : absorbe d'abord les PV temporaires, puis réduit les PV
-  jusqu'à zéro. Le montant est déjà arbitré ; résistances, mort et effets
-  automatiques des conditions ne sont pas exécutés.
-- `heal(amount)` : borne les PV au maximum de la table de progression.
-- `temporary_hp(amount)` : conserve la plus grande valeur, sans addition.
-- `spend_slot(pool, level)` : dépense exactement un emplacement disponible,
-  dans `spellcasting` ou `pact`. Le niveau Pact Magic doit correspondre à celui
-  de la classe. Aucun lancement ou effet de sort n'est simulé.
+- `damage(amount)`, `heal(amount)`, `temporary_hp(amount)` : absorption des PV
+  temporaires, PV bornés, temporaires non cumulés. Les montants sont déjà
+  arbitrés ; résistances, jets de mort et effets de sorts ne sont pas exécutés.
+- `spend_slot(pool, level)` : une dépense dans `spellcasting` ou `pact`, avec
+  niveau Pact Magic exact et compteur disponible.
+- `spend_resource(ref, amount)` : ressources actives du registre, coûts et
+  préconditions déclarés ; aucune colonne passive n'est convertie en compteur.
 - `add_condition(ref)` / `remove_condition(ref)` : références condition du
-  catalogue, sans doublon ni application des effets.
-- `add_item(ref, quantity)` / `remove_item(ref, quantity)` : objets rules et
-  variantes du catalogue, quantités individuelles positives et bornées.
-- `equip(ref, equipped)` : objet présent, entraînement d'armure de la classe
-  initiale, des classes ajoutées et des choix d'ordre ; au plus une armure et
-  un bouclier. Aucun calcul de CA complet ni simulation des mains occupées.
+  catalogue sans doublon. L'épuisement utilise `exhaustion(delta)` séparément.
+  Les bornes et mort à6 viennent du registre ; soins/repos/diminution ne
+  peuvent pas ressusciter un personnage mort d'épuisement.
+- `add_item`, `remove_item`, `equip` : objets rules/variantes, quantités
+  individuelles positives et bornées, entraînement d'armure et au plus une
+  armure/un bouclier. Aucune CA complète ni gestion des mains n'est simulée.
+- `short_rest`, `long_rest` : préconditions, interruptions, sommeil/activité,
+  intervalle depuis le repos précédent et récupérations du registre. Le long
+  repos récupère tous les dés actuellement possédés, expire les PV temporaires
+  et réduit l'épuisement ; les récupérations de classe restent propres à chaque
+  source. Deux événements ne peuvent pas récupérer le même repos ou des périodes
+  qui se chevauchent.
+- `spend_hit_die(die, rest_operation_id)` : un dé serveur à la fois, après un
+  repos court terminé, avant toute autre opération terminant cette phase. Le
+  jet est généré par `secrets`, conservé atomiquement et rejoué sans relancer.
 
-Le socle est privé : compteurs réservés au propriétaire humain avec scope
-`characters:state`. L'initialisation demande également `characters:write` ;
-l'inventaire demande `characters:write`. Les campagnes, MJ et agents restent refusés tant que le
-contrôle membership du ticket07 n'est pas intégré. Le journal attribue la
-source `player` depuis le principal serveur ; elle n'est pas une entrée joueur.
-Le type `StateEvent` est distinct des révisions existantes, sans modification
-rétroactive de leur schéma SQL.
+`server_context` est une dépendance serveur **hors corps joueur**. Pour un repos,
+le fournisseur de temps de campagne livre exactement `rest_id` UUID,
+`started_at`, `ended_at`, `initial_hp`, `sleep_seconds`, `light_activity_seconds`,
+`interruptions`, `resumed`. Le core complète lui-même le précédent repos long et
+le statut de consommation depuis son journal. Pour une ressource nécessitant
+un contexte d'action, il fournit `turn_ref`, `action_type` (`magic`/`other`/null),
+`spell_ref` ; le core vérifie les sorts accordés et conserve une barrière unique
+par personnage/ressource/tour pour Action Surge. Absence de contexte : refus.
+Ces fournisseurs doivent décrire les faits autorisés de la campagne ; les
+réductions de maxima, variantes de durée et causes d'épuisement non structurées
+ne font pas partie du profil baseline. Une façade ne peut convertir des champs
+joueur en preuve serveur. Les HTTP/MCP actuels n'injectent pas ces contextes.
 
-La modification du personnage, sa révision et son événement d'état sont dans
-la même transaction. Le contrôle SQL atomique de version accepte un seul
-gagnant concurrent. Une même opération retourne son résultat original,
-y compris après d'autres opérations ; un corps différent avec le même UUID
-échoue. Droits, catalogue, progression, compteurs et journal sont vérifiés
-avant chaque replay. Le journal est rejoué depuis l'initialisation et comparé
-aux snapshots, pas seulement à leurs checksums. Le coût de validation croît
-avec le nombre d'événements ; des checkpoints validés pourront optimiser ce
-coût dans un ticket ultérieur.
+Par défaut, le core reste privé : propriétaire humain, scope `characters:state`
+pour les compteurs, `characters:write` pour l'inventaire et également pour
+l'initialisation. `StateHistory(engine, state_authorizer=provider)` permet un
+fournisseur callable serveur qui vérifie compte et membership actuels à chaque
+appel, même un replay, puis retourne `player`, `human_gm` ou `agent`. Le core
+vérifie propriétaire/préfixe humain/service, scope et campagne ; MJ/agents
+peuvent lire et modifier l'état d'une campagne, pas les choix/inventaire. Sans
+fournisseur, les campagnes et services restent refusés. La source de journal
+vient de ce fournisseur, jamais du corps ou d'un claim ajoutant une permission.
+Le raccordement du fournisseur réel aux façades relève de07.
 
-La progression et le rollback refusent un personnage dont l'état est déjà
-initialisé : aucun changement de niveau ne peut effacer les compteurs ni
-réaccorder implicitement des ressources. Leur conciliation exige un contrat
-explicite de migration d'état, avec contrôle des nouveaux maxima.
+Character, Revision, StateEvent, preuves serveur, repos consommé et utilisation
+par tour sont dans une même transaction. Le contrôle SQL atomique de version
+accepte un seul gagnant. Un même acteur/opération restitue le résultat original,
+y compris après d'autres opérations ; corps ou acteur différent échoue. Les
+lectures bornent les révisions à la version du Character chargé, ce qui évite
+un faux constat de corruption lorsqu'un autre writer commite entre les SELECT.
+Le journal est rejoué depuis la création : choix, niveaux, rollback, état,
+preuves et snapshots sont contrôlés, pas seulement les checksums. Le coût croît
+avec l'historique ; des checkpoints validés pourront l'optimiser ultérieurement.
 
-Blocage restant : le catalogue1.2.0 expose des remplacements de choix *après*
-un repos, mais pas les préconditions du repos, récupération des PV/dés/slots,
-recharges des ressources de classe ni règles d'épuisement. Ces données sont
-nécessaires avant de terminer06. `short_rest`, `long_rest`, `spend_hit_die`,
-`spend_resource` et `exhaustion` échouent explicitement sans mutation. Les dés
-sont conservés aux maxima initiaux ; l'épuisement0 et les ressources vides sont
-des valeurs initiales, sans prétendre valider leur consommation ou leurs effets.
-Aucune colonne numérique de classe n'est arbitrairement convertie en ressource.
-Le catalogue devra être étendu, publié et adopté explicitement ; l'ancienne
-version demeure immuable.
+Le périmètre est le suivi des compteurs baseline déclarés. Conversions,
+restaurations gardées spéciales (Arcane Recovery, Magical Cunning, etc.), effets
+arbitraires de dons/espèces/sous-classes/invocations et exécution de combat restent
+explicitement refusés ou hors du calcul. La provenance, le catalogue immuable et
+les indicateurs `combat_effects_validated: false` restent conservés.

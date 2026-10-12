@@ -21,3 +21,5 @@ sous les mêmes licence et attribution. Empreinte :
 `949fc17e475d821ac2d51e86c2465c4caeeffc92c7f40bec1fa8588b9d390390`.
 Les helpers purs de progression sont adoptés sans dépendance runtime à rules ;
 les entrées d'état restent exclusivement celles des révisions serveur validées.
+
+Catalogue de jeu 1.3.1 (rules15, commits c6ccb8b/253841e), conservé sous gzip sans modifier les données : hash mécanique `6ad959c9e078b6221bee590b688ab3114fcd5100c51bd2707844d0eaf18542b4`. Source SRD5.2.1 Wizards of the Coast LLC, CC BY4.0 et PDF EN/FR identifiés dans le catalogue. Les versions antérieures restent inchangées.

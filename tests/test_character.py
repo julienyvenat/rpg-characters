@@ -96,3 +96,30 @@ def test_snapshot_integrity_immutable_cache_and_transport_size(snapshot,tmp_path
             bad['data']['mechanics']['rules']['carry']['pounds_per_strength']=99
         with pytest.raises(RulesError):
             validate_snapshot(bad)
+
+
+def test_concurrent_pinned_cache_fill_returns_both_verified_snapshots(snapshot, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlmodel import SQLModel
+    barrier = Barrier(2)
+    settings = Settings(tmp_path)
+    transport = RestTransport(settings, httpx.MockTransport(lambda request: httpx.Response(200, json=snapshot)))
+    clients = [RulesClient(settings, transport) for _ in range(2)]
+    SQLModel.metadata.create_all(clients[0].engine, tables=[PinnedMechanics.__table__])
+    original = Session.merge
+    def merge(session, instance, **kwargs):
+        result = original(session, instance, **kwargs)
+        if isinstance(instance, PinnedMechanics):
+            barrier.wait(timeout=5)
+        return result
+    monkeypatch.setattr(Session, 'merge', merge)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(get_mechanics, clients))
+        assert results == [snapshot, snapshot]
+        with Session(clients[0].engine) as session:
+            assert len(session.exec(select(PinnedMechanics)).all()) == 1
+    finally:
+        for client in clients:
+            client.close()

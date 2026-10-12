@@ -5,6 +5,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import SQLModel, Session, Field as SQLField
 
 from .rules import RulesError, RulesClient, encode
@@ -16,7 +17,10 @@ CREATION_VERSION = '1.1.0'
 CREATION_SHA256 = '308d1457986fc538180353f1976e9d91396ea136fa73dce5d36d6e9d65e0e45f'
 PROGRESSION_VERSION = '1.2.0'
 PROGRESSION_SHA256 = '949fc17e475d821ac2d51e86c2465c4caeeffc92c7f40bec1fa8588b9d390390'
-REVIEWED_VERSIONS = {VERSION: SHA256, CREATION_VERSION: CREATION_SHA256, PROGRESSION_VERSION: PROGRESSION_SHA256}
+GAME_VERSION = '1.3.1'
+GAME_SHA256 = '6ad959c9e078b6221bee590b688ab3114fcd5100c51bd2707844d0eaf18542b4'
+REVIEWED_VERSIONS = {VERSION: SHA256, CREATION_VERSION: CREATION_SHA256,
+                     PROGRESSION_VERSION: PROGRESSION_SHA256, GAME_VERSION: GAME_SHA256}
 MAX_BYTES = 2 * 1024 * 1024
 HASH_FIELDS = ('schema_version', 'edition_id', 'version', 'source_hashes', 'capabilities', 'mechanics')
 
@@ -87,7 +91,12 @@ def get_mechanics(client: RulesClient, edition=EDITION, lang='en', *, request_id
         rid = str(uuid4())
     payload = validate_snapshot(client.transport.fetch(edition, lang, 'mechanics', None, None, rid, version), edition, lang, version=version)
     raw = encode(payload, MAX_BYTES)
-    with Session(client.engine) as session:
-        session.merge(PinnedMechanics(key=key, payload=raw.decode(), checksum=hashlib.sha256(raw).hexdigest()))
-        session.commit()
+    try:
+        with Session(client.engine) as session:
+            session.merge(PinnedMechanics(key=key, payload=raw.decode(), checksum=hashlib.sha256(raw).hexdigest()))
+            session.commit()
+    except IntegrityError:
+        # A competing worker may have cached the same immutable snapshot. This
+        # cache is optional; the fetched payload has already passed pin checks.
+        pass
     return payload
