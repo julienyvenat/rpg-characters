@@ -72,5 +72,7 @@ class AccessGateway:
     def universe(self, ref, edition, request_id):
         body = bounded_read(self.codex_origin, '/api/v1/universes/' + ref.split('/')[-1],
                             private_token(self.codex_token_file), request_id, self.transport)
+        if isinstance(body, dict):
+            body = body.get('data', body)
         if not isinstance(body, dict) or body.get('id') != ref.removeprefix('codex:') or body.get('edition_id') != edition:
             raise ValueError('Invalid universe')

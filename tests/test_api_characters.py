@@ -313,3 +313,26 @@ def test_choice_receipt_replays_after_level_up_without_undoing_progression(api):
     assert replay.status_code == 200 and replay.json() == first.json()
     current = client.get(path, headers=headers(token)).json()
     assert current['version'] == 3 and current['derived']['total_level'] == 2
+
+
+@pytest.mark.parametrize('enveloped', [False, True])
+def test_codex_universe_wire_contract_and_destination_credential(identity, tmp_path, enveloped):
+    settings, _ = identity
+    token_file = tmp_path / 'codex-token'
+    token_file.write_text('codex-only-credential')
+    token_file.chmod(0o600)
+    values = [{'id': 'universe/test', 'edition_id': 'dnd5e-srd-5.2.1'},
+              {'id': 'universe/foreign', 'edition_id': 'dnd5e-srd-5.2.1'},
+              {'id': 'universe/test', 'edition_id': 'foreign-edition'}]
+    def handler(request):
+        assert request.url.host == 'codex.jdr.yvenat.eu'
+        assert request.url.path == '/api/v1/universes/test'
+        assert request.headers['Authorization'] == 'Bearer codex-only-credential'
+        assert request.headers['X-Request-ID']
+        value = values.pop(0)
+        return httpx.Response(200, json={'data': value} if enveloped else value)
+    gateway = AccessGateway(replace(settings, codex_token_file=token_file), transport=httpx.MockTransport(handler))
+    gateway.universe('codex:universe/test', 'dnd5e-srd-5.2.1', str(uuid4()))
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            gateway.universe('codex:universe/test', 'dnd5e-srd-5.2.1', str(uuid4()))
