@@ -176,6 +176,8 @@ class StateAdapter:
             if self.game is None:
                 raise UnsupportedMechanics('spent_counter_rules')
             spent = state.spent
+            if spent.hp_damage > self.derived['hit_points']:
+                raise ValueError('Hit points cannot carry hidden negative damage')
             if not set(spent.class_resources) <= set(self.game['resources']):
                 raise ValueError('Unknown spent resource')
             expected = self.remaining(state.model_dump())
@@ -267,6 +269,11 @@ class StateAdapter:
         """Preserve spent resources and damage while adopting validated maxima."""
         state = previous.validate(value)
         if state['schema_version'] == '2':
+            # HP are a real bounded counter, unlike discrete resource uses.
+            # Keep current HP across level changes; never hide negative HP or
+            # heal merely because a maximum grows or an old level is restored.
+            current_hp = min(state['hp_current'], self.derived['hit_points'])
+            state['spent']['hp_damage'] = self.derived['hit_points'] - current_hp
             state = self.remaining(state)
         else:
             state['hp_current'] = max(0, self.derived['hit_points'] -
@@ -291,7 +298,7 @@ class StateAdapter:
         if self.game and exhaustion_effects(self.catalog, state['exhaustion'])['dead']:
             state['hp_current'] = 0
             if state['schema_version'] == '2':
-                state['spent']['hp_damage'] = max(state['spent']['hp_damage'], self.derived['hit_points'])
+                state['spent']['hp_damage'] = self.derived['hit_points']
         training = self.armor_training()
         for item in state['inventory']:
             data = self.item(item['ref'])
@@ -329,7 +336,7 @@ class StateAdapter:
             if effect['dead']:
                 state['hp_current'] = 0
                 if spent is not None:
-                    spent['hp_damage'] = max(spent['hp_damage'], self.derived['hit_points'])
+                    spent['hp_damage'] = self.derived['hit_points']
         elif kind == 'spend_hit_die':
             if not isinstance(evidence, dict) or set(evidence) != {'server_roll', 'rest_operation_id'}:
                 raise UnsupportedMechanics('hit_die_server_evidence')
@@ -337,7 +344,6 @@ class StateAdapter:
                 raise ValueError('Invalid hit die source')
             if state['hit_dice'][str(request.die)] < 1:
                 raise ValueError('Unavailable hit die')
-            old_hp = state['hp_current']
             state['hp_current'] = heal_hit_die(self.catalog, request.die, evidence['server_roll'],
                                              self.data['progression']['abilities']['constitution'],
                                              state['hp_current'], self.derived['hit_points'])
@@ -345,7 +351,7 @@ class StateAdapter:
             if spent is not None:
                 die = str(request.die)
                 spent['hit_dice'][die] = spent['hit_dice'].get(die, 0) + 1
-                spent['hp_damage'] = max(0, spent['hp_damage'] - (state['hp_current'] - old_hp))
+                spent['hp_damage'] = self.derived['hit_points'] - state['hp_current']
         elif kind in ('short_rest', 'long_rest'):
             if not isinstance(evidence, dict) or set(evidence) != {'rest_id', 'trusted'}:
                 raise UnsupportedMechanics('rest_server_evidence')
@@ -397,10 +403,9 @@ class StateAdapter:
             if spent is not None:
                 spent['hp_damage'] += old_hp - state['hp_current']
         elif kind == 'heal':
-            old_hp = state['hp_current']
             state['hp_current'] = min(self.derived['hit_points'], state['hp_current'] + request.amount)
             if spent is not None:
-                spent['hp_damage'] = max(0, spent['hp_damage'] - (state['hp_current'] - old_hp))
+                spent['hp_damage'] = self.derived['hit_points'] - state['hp_current']
         elif kind == 'temporary_hp':
             state['hp_temporary'] = max(state['hp_temporary'], request.amount)
         elif kind == 'spend_slot':

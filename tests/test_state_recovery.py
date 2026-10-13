@@ -231,7 +231,7 @@ def test_live_progression_preserves_damage_and_current_inventory(game_store):
     damaged = apply(store, char, catalog, 'damage', amount=2)
     advance = advance_request(catalog, damaged, 2)
     advanced = store.level_up(ACTOR, char, advance, catalog)
-    assert advanced['state']['hp_current'] == advanced['derived']['hit_points'] - 2
+    assert advanced['state']['hp_current'] == damaged['state']['hp_current']
     assert advanced['state']['hit_dice'] == {'10': 2}
     assert store.level_up(ACTOR, char, advance, catalog) == advanced
     equipped = apply(store, char, catalog, 'add_item', ref='equipment/shield', quantity=1)

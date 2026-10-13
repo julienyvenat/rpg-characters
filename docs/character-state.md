@@ -16,9 +16,13 @@ réinitialiser un état existant. `get_state` revalide le journal avant lecture.
 Les PV, pools de dés, Spellcasting, Pact Magic, conditions, épuisement,
 ressources de classe et inventaire restent séparés des maxima dérivés.
 
-Les nouvelles fiches1.3.1 utilisent le schéma2 : `spent` conserve les dégâts et
-les consommations, même lorsqu'un rollback retire un pool ou réduit son maximum.
-Les compteurs disponibles valent `max(0, maximum - consommation)`. Progression
+Les nouvelles fiches1.3.1 utilisent le schéma2 : `spent` conserve les
+consommations, même lorsqu'un rollback retire un pool ou réduit son maximum.
+Les ressources disponibles valent `max(0, maximum - consommation)`. Les PV
+actuels restent bornés entre zéro et leur maximum : une modification de niveau
+conserve les PV actuels, les plafonne si nécessaire et recalcule
+`hp_damage = maximum - actuels`. Aucun PV négatif caché ni soin automatique lors
+d'une hausse du maximum. Progression
 et rollback recalculent les maxima sans effacer ces consommations, restaurer
 l'ancien inventaire, ni réaccorder une ressource retirée puis retrouvée. Une
 armure dont l'entraînement est perdu est déséquipée, sans supprimer l'objet.

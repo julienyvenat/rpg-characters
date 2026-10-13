@@ -50,16 +50,17 @@ def test_action_surge_spent_pool_disappears_then_returns_empty(game_snapshot):
     assert restored['spent']['class_resources']['class/fighter/action_surge'] == 1
 
 
-def test_hp_damage_survives_reduction_and_death_never_revives(game_snapshot):
+def test_current_hp_survives_reduction_and_death_never_revives(game_snapshot):
     first, second = adapters(game_snapshot)
     state = second.apply(second.initial(), operation('damage', amount=second.derived['hit_points']))
     assert state['spent']['hp_damage'] == second.derived['hit_points']
     lower = first.reconcile(state, second)
     assert lower['hp_current'] == 0
-    assert lower['spent']['hp_damage'] == state['spent']['hp_damage']
+    assert lower['spent']['hp_damage'] == first.derived['hit_points']
     assert second.reconcile(lower, first)['hp_current'] == 0
     lower = first.apply(lower, operation('heal', amount=1))
-    assert lower['spent']['hp_damage'] == state['spent']['hp_damage']-1
+    assert lower['spent']['hp_damage'] == first.derived['hit_points']-1
+    assert lower['hp_current'] == 1
     assert second.reconcile(lower, first)['hp_current'] == 1
     dead = first.apply(first.initial(), operation('exhaustion', delta=6))
     after = second.reconcile(dead, first)
@@ -176,3 +177,35 @@ def test_hit_die_healing_reduces_damage_and_decrements_pool_debt(game_snapshot):
     assert result['hit_dice']['10'] == 0
     assert result['spent']['hp_damage'] == 3
     assert result['hp_current'] == first.derived['hit_points']-3
+
+
+@pytest.mark.parametrize('amount', [1, 6, 100])
+def test_healing_after_reduced_maximum_has_no_hidden_negative_hp(game_snapshot, amount):
+    first, second = adapters(game_snapshot)
+    wounded = second.apply(second.initial(), operation('damage', amount=second.derived['hit_points']))
+    reduced = first.reconcile(wounded, second)
+    healed = first.apply(reduced, operation('heal', amount=amount))
+    expected = min(amount, first.derived['hit_points'])
+    assert healed['hp_current'] == expected
+    assert healed['spent']['hp_damage'] == first.derived['hit_points'] - expected
+    assert second.reconcile(healed, first)['hp_current'] == expected
+
+
+def test_hit_die_after_reduced_maximum_heals_real_current_hp(game_snapshot):
+    first, second = adapters(game_snapshot)
+    wounded = second.apply(second.initial(), operation('damage', amount=second.derived['hit_points']))
+    reduced = first.reconcile(wounded, second)
+    rest_id = str(uuid4())
+    healed = first.apply(reduced, operation('spend_hit_die', die=10, rest_operation_id=rest_id),
+                         evidence={'server_roll':1, 'rest_operation_id':rest_id})
+    assert healed['hp_current'] == 2
+    assert healed['spent']['hp_damage'] == first.derived['hit_points'] - 2
+
+
+def test_hidden_negative_hp_is_not_a_valid_persisted_counter(game_snapshot):
+    first, _ = adapters(game_snapshot)
+    state = first.initial()
+    state['hp_current'] = 0
+    state['spent']['hp_damage'] = first.derived['hit_points'] + 1
+    with pytest.raises(ValueError):
+        first.validate(state)
