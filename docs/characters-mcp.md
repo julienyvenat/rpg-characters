@@ -38,6 +38,11 @@ aucun inventaire/journal/export/état. L'admin global n'élargit pas les droits.
 Les dégâts/soins sont des quantités déjà arbitrées ; aucun calcul de combat,
 résistance, sort, position ou initiative n'est effectué ici.
 
+En campagne, les mutations d'état exigent `characters:state` et le rôle courant
+de propriétaire, MJ humain ou service MJ vérifié auprès du hub. Ces contrôles
+sont refaits avant chaque opération, y compris un replay idempotent. Le scope
+`characters:write` reste réservé aux mutations du propriétaire.
+
 `rest` délègue au core : catalogue compatible et preuve serveur de durée,
 temps de jeu et activité requis. Aucune preuve fournie par un agent n'est
 acceptée implicitement. En l'absence de ces données, erreur sans mutation.
@@ -63,7 +68,7 @@ REST, receipts partagés, fresh hub/revocation, scopes, masquage, FR/EN, absence
 de secret, tokenfile relu/FIFO refusé et logs corrélés.
 
 Blocages du ticket 07 maintenus : création production sans endpoint univers
-codex refusée, mutations de campagne/MJ/service privées refusées par le core,
+codex refusée, choix et progression de campagne indisponibles,
 portrait media/grant/use/session non exposés. `check_bonus` nécessite un contrat
 mécanique validé avant implémentation. Le ticket 08 complet n'est pas PASS
 avant résolution de ces dépendances et revue indépendante du commit MCP.

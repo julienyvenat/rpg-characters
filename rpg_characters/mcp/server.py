@@ -108,7 +108,7 @@ def create_mcp(app, *, transport='http'):
     if transport not in ('http', 'stdio'):
         raise ValueError('Invalid transport')
     bridge = RestBridge(app, transport)
-    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. Les opérations de campagne restent refusées tant que le core ne les autorise pas. Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
+    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. La progression de campagne reste indisponible. Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
