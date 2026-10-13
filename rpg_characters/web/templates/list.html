@@ -1,0 +1,4 @@
+{% extends 'base.html' %}{% block content %}
+<div class="heading"><h1>{{ t.characters }}</h1>{% if 'characters:write' in actor.scope %}<a class="button" href="/characters/new?lang={{ lang }}">{{ t.new }}</a>{% endif %}</div>
+<div class="cards" hx-boost="true">{% for character in page['items'] %}<article><h2><a href="/characters/{{ character.id.split('/')[-1] }}?lang={{ lang }}">{{ character.name }}</a></h2><p>{{ character.get('description_public', '') }}</p>{% set level = character.get('derived', {}).get('total_level', character.get('level')) %}{% if level %}<p>{{ t.level }} {{ level }}</p>{% endif %}</article>{% else %}<p>{{ t.empty }}</p>{% endfor %}</div>
+{% include 'pagination.html' %}{% endblock %}

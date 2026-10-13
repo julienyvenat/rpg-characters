@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="{{ lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true}'>
+<title>{% block title %}{{ t.characters }}{% endblock %} · RPG</title>
+<link rel="stylesheet" href="/characters-static/characters.css"><script src="/characters-static/htmx.min.js" defer></script><script src="/characters-static/characters.js" defer></script>
+</head><body><header class="no-print"><a href="/characters?lang={{ lang }}">RPG · {{ t.characters }}</a><nav aria-label="Navigation"><a href="{{ hub_origin }}" hx-boost="false">Hub</a><a class="language" href="{{ switch_url }}">{{ 'Français' if lang == 'en' else 'English' }}</a><form method="post" action="/auth/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="plain">{{ t.logout }}</button></form></nav></header>
+<main id="main">{% block content %}{% endblock %}</main>
+<footer>{% if character is defined and character.get('data') %}{% set provenance = character.data.get('creation', {}).get('provenance', character.get('derived', {}).get('provenance', {})) %}{% if provenance %}<p>{{ provenance.get('attribution', '') }} · {{ provenance.get('license', '') }}</p>{% endif %}{% endif %}<p>RPG · {{ t.characters }}</p></footer></body></html>

@@ -1,0 +1,2 @@
+{% extends 'base.html' %}{% block content %}<h1>{{ character.name }} · {{ t.history }}</h1>{% include 'character_nav.html' %}
+<ol class="history">{% for event in page['items'] %}<li><strong>{{ t.version }} {{ event.version }}</strong> · {{ event.kind }}<time>{{ event.created_at }}</time></li>{% endfor %}</ol>{% include 'pagination.html' %}{% endblock %}

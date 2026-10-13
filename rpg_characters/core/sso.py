@@ -221,7 +221,8 @@ def register_sso(app, settings, identity, *, transport=None):
             response = page(title, '<p>Connectez-vous avec votre compte RPG Hub.</p><form method="post" action="/auth/start"><input type="hidden" name="csrf_token" value="'+escape(token, quote=True)+'"><button>Se connecter avec RPG Hub</button></form>')
             set_cookie(response, settings.csrf_cookie, token, 300)
             return response
-        return page(title, '<p>Connexion active pour '+escape(principal['sub'])+'.</p><p>Retrouvez vos campagnes dans RPG Hub.</p><form method="post" action="/auth/logout"><input type="hidden" name="csrf_token" value="'+csrf(cookie)+'"><button>Déconnexion locale</button></form>')
+        business = '<p><a href="/characters">Ouvrir mes personnages</a></p>' if settings.service == 'characters' else ''
+        return page(title, business + '<p>Connexion active pour '+escape(principal['sub'])+'.</p><p>Retrouvez vos campagnes dans RPG Hub.</p><form method="post" action="/auth/logout"><input type="hidden" name="csrf_token" value="'+csrf(cookie)+'"><button>Déconnexion locale</button></form>')
 
     @app.post('/auth/start', include_in_schema=False)
     async def start(request: Request):

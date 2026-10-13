@@ -163,4 +163,6 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
                            allowed_hosts=allowed_hosts, allowed_origins=allowed_origins))
     app.state.mcp, app.state.mcp_app = mcp, mcp_app
     app.router.routes.append(Route('/mcp', endpoint=mcp_app, methods=['GET', 'POST', 'DELETE']))
+    from rpg_characters.api.frontend import register_frontend
+    register_frontend(app, settings)
     return app
