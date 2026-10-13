@@ -6,7 +6,7 @@ from time import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
 
@@ -34,6 +34,26 @@ class UpdateChoices(Mutation):
     choices: CompleteCreationChoices
 
 
+class UpdateMetadata(Mutation):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=16000)
+    description_public: str | None = Field(default=None, max_length=8000)
+
+    @model_validator(mode='after')
+    def changed_fields(self):
+        fields = self.model_fields_set - {'operation_id', 'expected_version'}
+        if not fields or any(getattr(self, field) is None for field in fields):
+            raise ValueError('Metadata fields required')
+        return self
+
+
+class MetadataReceipt(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
+
+
 class CreationReceipt(SQLModel, table=True):
     __table_args__ = (UniqueConstraint('actor_sub', 'operation_id'),)
     id: str = SQLField(primary_key=True)
@@ -45,9 +65,28 @@ class CreationReceipt(SQLModel, table=True):
 
 class CharacterRepository(StateHistory):
     def __init__(self, engine, access):
-        super().__init__(engine)
         self.access = access
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__])
+        super().__init__(engine, state_authorizer=self.state_permission)
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__])
+
+    def state_permission(self, principal, character, scope):
+        require_scope(principal, scope)
+        request_id = str(uuid4())
+        if self.access.check(principal, None, request_id) != 'active':
+            raise PermissionError('Forbidden')
+        human_owner = principal['token_use'] == 'user' and character.owner_sub == principal['sub']
+        if character.campaign_ref is None:
+            return 'player' if human_owner else None
+        claimed = principal['campaigns'].get(character.campaign_ref)
+        if claimed not in ('player', 'gm'):
+            return None
+        if self.access.check(principal, character.campaign_ref, request_id) != claimed:
+            return None
+        if human_owner:
+            return 'player'
+        if claimed == 'gm':
+            return 'human_gm' if principal['token_use'] == 'user' else 'agent'
+        return None
 
     @staticmethod
     def full(character):
@@ -107,16 +146,51 @@ class CharacterRepository(StateHistory):
 
     def authorize_mutation(self, principal, request_id, *, character_id=None, scope='characters:write'):
         require_scope(principal, scope)
-        if principal['token_use'] != 'user':
-            raise PermissionError('Forbidden')
+        if character_id is not None:
+            with Session(self.engine) as session:
+                character, _, _ = self._state_owned(session, character_id, principal, scope)
+                return character.adapter_version
         self._actor(principal, scope)
         if self.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
-        if character_id is not None:
-            with Session(self.engine) as session:
-                character = self._owned(session, character_id, principal, scope)
-                # _owned deliberately refuses campaign mutations until shared authorization exists.
-                return character.adapter_version
+
+    def update_metadata(self, principal, character_id, value, catalog):
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'metadata', **value.model_dump(exclude_unset=True)})
+        receipt_id = character_id + '/' + operation
+        with Session(self.engine) as session:
+            character, actor, _ = self._state_owned(session, character_id, principal, 'characters:write')
+            adapter = self._trusted(character, catalog)
+            self._replay(session, character, adapter)
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.operation_id == operation)).first()
+            if previous:
+                receipt = session.get(MetadataReceipt, receipt_id)
+                if (previous.kind != 'metadata' or previous.actor_sub != actor
+                        or previous.request_sha256 != request_hash or receipt is None
+                        or receipt.request_sha256 != request_hash):
+                    raise VersionConflict('Conflicting operation')
+                if self._digest(receipt.result) != receipt.result_sha256:
+                    raise ValueError('Invalid metadata receipt')
+                return deepcopy(receipt.result)
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            changes = value.model_dump(exclude_unset=True, exclude={'expected_version', 'operation_id'})
+            changed = session.execute(update(Character).where(Character.id == character_id,
+                                      Character.owner_sub == actor,
+                                      Character.campaign_ref == character.campaign_ref,
+                                      Character.version == value.expected_version).values(
+                                          **changes, version=value.expected_version + 1,
+                                          updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'metadata', request_hash)
+            result = self.full(character)
+            session.add(MetadataReceipt(id=receipt_id, request_sha256=request_hash,
+                                        result=result, result_sha256=self._digest(result)))
+            session.commit()
+            return result
 
     def create_http(self, principal, value, catalog):
         operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()

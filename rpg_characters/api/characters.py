@@ -14,7 +14,7 @@ from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback
 from rpg_characters.core.mechanics import EDITION, PROGRESSION_VERSION, get_mechanics, PinnedMechanics
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata
 from rpg_characters.core.sso import csrf
 
 
@@ -108,6 +108,11 @@ def register_characters(app, settings, rules, *, access=None):
     @app.get('/api/v1/characters/{ident}')
     def character(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.visible(principal, 'character/' + str(ident), request.state.request_id)
+
+    @app.patch('/api/v1/characters/{ident}')
+    def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        version = authorize(request, principal, ident)
+        return repository.update_metadata(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
 
     @app.patch('/api/v1/characters/{ident}/choices')
     def choices(request: Request, ident: UUID, value: UpdateChoices, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):

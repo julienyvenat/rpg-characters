@@ -6,7 +6,7 @@ l'opération. Cookies SSO opaques existants : les mutations exigent Origin
 égal à l'origine UI et `X-CSRF-Token` fourni par `/auth/me`.
 
 Routes livrées : systems/schema/creation-options/ability-rolls ; création,
-liste filtrée par univers/campagne, fiche, remplacement des choix au niveau 1
+liste filtrée par univers/campagne, fiche, modification des métadonnées, remplacement des choix au niveau 1
 avant initialisation de l'état, level-up, rollback, opérations d'état, equip,
 inventaire, historique, export JSON. Le catalogue de création est explicitement
 épinglé à la version progression revue ; les mutations d'une fiche reprennent
@@ -26,6 +26,22 @@ Campagne : membership live hub et claim concordants ; propriétaire/MJ humain
 et service MJ : vue complète, autre joueur : projection publique explicite.
 Sans appartenance, admin global ne reçoit aucun privilège supplémentaire.
 Historique/inventaire/export refusés aux joueurs tiers.
+
+`PATCH /api/v1/characters/{uuid}` : propriétaire humain, scope write,
+expected_version positive, operation_id UUID et au moins un champ name
+(1..200 caractères), description (<=16000) ou description_public (<=8000).
+Null, propriétaire, campagne, portrait et tout champ supplémentaire refusés.
+CAS, révision mécanique inchangée et receipt du résultat historique partagent
+la transaction ; replay ne restaure pas les anciens compteurs/métadonnées.
+
+Les opérations d'état de campagne sont maintenant autorisées au propriétaire
+membre courant, au MJ humain et au service MJ avec scope characters:state.
+Le provider serveur revérifie compte/service actif et rôle de campagne live
+concordant au claim, avant chaque appel core, y compris replay. Sources journal :
+player, human_gm, agent ; aucun rôle global admin ne remplace le membership.
+Initialisation, équipement et métadonnées exigent characters:write et restent
+réservés au propriétaire humain membre courant. Aucun service/MJ tiers ne
+modifie les choix ou les métadonnées d'un propriétaire.
 
 ## Configuration des dépendances
 
@@ -54,10 +70,9 @@ la création HTTP en production reste refusée 503 tant que codex ne livre pas
 ce contrat. Tests uniquement : gateway/univers explicites factices ; le hub
 et JWKS sont réels dans l'intégration de workspace.
 
-Les mutations de campagne restent refusées par le core privé (422) ; les
-lectures autorisées sont disponibles. L'affectation/détachement, suppression
-logique avec vérification d'une session active, descriptions/portrait et
-jobs media ne sont pas encore exposés. L'ajout/retrait arbitraire d'objet via
+Les changements de choix/progression/rollback en campagne restent refusés
+par leur core privé (422) ; les lectures et compteurs autorisés sont disponibles. L'affectation/détachement, suppression
+logique avec vérification d'une session active, portrait et jobs media ne sont pas encore exposés. L'ajout/retrait arbitraire d'objet via
 la façade est refusé ; grant/use nécessitent contrats codex et effet mécanique
 contrôlé. Les opérations d'état prises en charge suivent les capacités de
 la version épinglée. Ces limitations empêchent un PASS du ticket complet.

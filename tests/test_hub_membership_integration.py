@@ -67,6 +67,52 @@ def test_real_hub_account_exclusion_and_service_revocation(tmp_path, progression
         with TestClient(app) as client:
             accepted = client.post('/api/v1/characters', headers=headers, json=value)
             assert accepted.status_code == 201, accepted.text
+            from rpg_characters.core.character import Character
+            from rpg_characters.core.state_history import StateEvent
+            from sqlmodel import select
+            character_id = accepted.json()['id']
+            path = '/api/v1/characters/' + character_id.split('/')[-1]
+            initialized = client.post(path + '/state', headers=headers, json={
+                'kind': 'initialize', 'expected_version': 1, 'operation_id': str(uuid4())})
+            assert initialized.status_code == 200, initialized.text
+            with Session(app.state.characters.engine) as session:
+                row = session.get(Character, character_id)
+                row.campaign_ref = campaign.id
+                session.add(row)
+                session.commit()
+            # Alice is excluded, even though she owns this character.
+            assert client.post(path + '/state', headers=headers, json={
+                'kind': 'damage', 'amount': 1, 'expected_version': 2,
+                'operation_id': str(uuid4())}).status_code == 404
+            gm_headers = {'Authorization': 'Bearer ' + issuer.user_token(cookie, 'rpg-characters')['access_token']}
+            gm_request = {'kind': 'damage', 'amount': 1, 'expected_version': 2, 'operation_id': str(uuid4())}
+            gm_result = client.post(path + '/state', headers=gm_headers, json=gm_request)
+            assert gm_result.status_code == 200, gm_result.text
+            table_secret = issuer.register_service(admin.id, cookie, 'table',
+                {'rpg-characters': ['characters:read', 'characters:state']}, {campaign.id: 'gm'})
+            table_token = issuer.service_token('table', table_secret, 'rpg-characters', ['characters:read', 'characters:state'])['access_token']
+            table_headers = {'Authorization': 'Bearer ' + table_token}
+            table_request = {'kind': 'damage', 'amount': 1, 'expected_version': 3, 'operation_id': str(uuid4())}
+            table_result = client.post(path + '/state', headers=table_headers, json=table_request)
+            assert table_result.status_code == 200, table_result.text
+            assert client.post(path + '/state', headers=table_headers, json=table_request).json() == table_result.json()
+            with Session(app.state.characters.engine) as session:
+                sources = [(event.actor_sub, event.actor_source) for event in session.exec(
+                    select(StateEvent).where(StateEvent.character_id == character_id).order_by(StateEvent.version))]
+            assert sources == [(alice.id, 'player'), (admin.id, 'human_gm'), ('service/table', 'agent')]
+            issuer.revoke_service(admin.id, cookie, 'table')
+            assert client.post(path + '/state', headers=table_headers, json=table_request).status_code == 403
+            with Session(hub.state.accounts.engine) as session:
+                user = session.get(User, admin.id)
+                user.active = False
+                session.add(user)
+                session.commit()
+            assert client.post(path + '/state', headers=gm_headers, json=gm_request).status_code == 403
+            with Session(hub.state.accounts.engine) as session:
+                user = session.get(User, admin.id)
+                user.active = True
+                session.add(user)
+                session.commit()
             with Session(hub.state.accounts.engine) as session:
                 user = session.get(User, alice.id)
                 user.active = False
