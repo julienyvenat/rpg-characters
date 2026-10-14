@@ -54,6 +54,7 @@ TEXT = {
            'constitution': 'Constitution', 'intelligence': 'Intelligence', 'wisdom': 'Sagesse', 'charisma': 'Charisme'},
 }
 TEXT['en'].update({'ability_method': 'Ability generation', 'class_skills': 'Class skills', 'size': 'Size',
+                   'profile_edit': 'Edit profile', 'description': 'Private description', 'description_public': 'Public description',
                    'small': 'Small', 'medium': 'Medium', 'prepared': 'Prepared spells', 'cantrips': 'Cantrips',
                    'spellbook': 'Spellbook', 'proficiencies': 'Proficiencies', 'skill': 'Skill', 'tool': 'Tool',
                    'tools': 'Tools', 'expertise': 'Expertise', 'fighting_style': 'Fighting style',
@@ -61,6 +62,7 @@ TEXT['en'].update({'ability_method': 'Ability generation', 'class_skills': 'Clas
                    'divine_order': 'Divine order', 'primal_order': 'Primal order', 'ancestry': 'Ancestry',
                    'legacy': 'Legacy', 'keen_senses': 'Keen senses', 'language': 'Language'})
 TEXT['fr'].update({'ability_method': 'Détermination des caractéristiques', 'class_skills': 'Compétences de classe', 'size': 'Taille',
+                   'profile_edit': 'Modifier le profil', 'description': 'Description privée', 'description_public': 'Description publique',
                    'small': 'Petite', 'medium': 'Moyenne', 'prepared': 'Sorts préparés', 'cantrips': 'Sorts mineurs',
                    'spellbook': 'Grimoire', 'proficiencies': 'Maîtrises', 'skill': 'Compétence', 'tool': 'Outil',
                    'tools': 'Outils', 'expertise': 'Expertise', 'fighting_style': 'Style de combat',
@@ -202,7 +204,25 @@ def register_frontend(app, settings):
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
         owner = character.get('owner_sub') == actor['sub'] and character.get('campaign_ref') is None
-        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), owner=owner, labels=await names(request, character))
+        profile_owner = character.get('owner_sub') == actor['sub'] and 'characters:write' in actor['scope']
+        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), owner=owner,
+                      profile_owner=profile_owner, labels=await names(request, character))
+
+    @app.post('/characters/{ident}/profile', include_in_schema=False)
+    async def profile(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'expected_version', 'name', 'description', 'description_public'}:
+            return failure(request, 422, actor)
+        try:
+            body = {'operation_id': one(form, 'operation_id'), 'expected_version': int(one(form, 'expected_version')),
+                    'name': one(form, 'name'), 'description': one(form, 'description'),
+                    'description_public': one(form, 'description_public')}
+        except ValueError:
+            return failure(request, 422, actor)
+        status, _ = await rest(request, 'PATCH', '/api/v1/characters/' + str(ident), body=body, form=form)
+        if status != 200: return failure(request, status, actor)
+        return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}/inventory', include_in_schema=False)
     @app.get('/characters/{ident}/history', include_in_schema=False)

@@ -15,6 +15,8 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
   niveau/PV/maîtrise calculés par le core ; CSS d'impression avec attribution.
 - Inventaire paginé et équipement/déséquipement validés pour le propriétaire.
 - Historique privé append-only paginé.
+- Modification du nom et des descriptions privée/publique par le propriétaire,
+  y compris en campagne, via PATCH REST avec contrôle de version et replay.
 - Assistant de création : classe/espèce/historique, choix structurés,
   tableau standard ou achat de points, compétences/langues/sorts/dons.
   Les choix initiaux affichés sont explicites et revérifiés par le core.
@@ -24,8 +26,9 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
 
 Les formulaires n'acceptent ni JSON d'état libre ni propriétaire/derived/
 provenance fournis par le navigateur. Un retry UI/REST partage son receipt.
-Campagne : lecture autorisée complète ou publique selon les droits actuels ;
-mutations non proposées tant que la façade ne les autorise pas.
+Campagne : lecture autorisée complète ou publique selon les droits actuels.
+Le propriétaire peut modifier son profil ; les commandes d'état de campagne
+disponibles dans REST restent à intégrer dans ces écrans.
 
 ## Ressources et configuration
 

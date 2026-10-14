@@ -1,5 +1,10 @@
 {% extends 'base.html' %}{% block title %}{{ character.name }}{% endblock %}{% block content %}
 <div class="heading"><h1>{{ character.name }}</h1><button class="no-print" type="button" data-print>{{ t.print }}</button></div>{% include 'character_nav.html' %}
+{% if profile_owner %}<details class="no-print"><summary>{{ t.profile_edit }}</summary><form id="profile" method="post" action="/characters/{{ ident }}/profile?lang={{ lang }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ operation_id }}"><input type="hidden" name="expected_version" value="{{ character.version }}">
+<label>{{ t.name }}<input name="name" value="{{ character.name }}" minlength="1" maxlength="200" required></label>
+<label>{{ t.description }}<textarea name="description" maxlength="16000" rows="5">{{ character.description }}</textarea></label>
+<label>{{ t.description_public }}<textarea name="description_public" maxlength="8000" rows="3">{{ character.description_public }}</textarea></label><button>{{ t.save }}</button></form></details>{% endif %}
 {% if not character.get('owner_sub') %}<p class="muted">{{ t.public }}</p><p>{{ character.description_public }}</p><dl><dt>{{ t.level }}</dt><dd>{{ character.level }}</dd><dt>{{ t.class }}</dt><dd>{{ label(character.class_ref, labels) }}</dd><dt>{{ t.species }}</dt><dd>{{ label(character.species_ref, labels) }}</dd></dl>
 {% else %}{% set data = character.data %}{% set derived = character.derived %}{% set state = character.state %}{% set origin = data.get('creation', data) %}
 <p>{{ character.description }}</p><section class="cards stats"><article><h2>{{ t.level }}</h2><p class="number" data-field="level">{{ derived.get('total_level', origin.get('level', '—')) }}</p></article><article><h2>{{ t.hp }}</h2><p class="number" data-field="hp">{{ state.get('hp_current', '—') }} / {{ derived.get('hit_points', derived.get('hp_max', '—')) }}</p></article><article><h2>{{ t.proficiency }}</h2><p class="number">+{{ derived.get('proficiency_bonus', '—') }}</p></article></section>

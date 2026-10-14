@@ -42,6 +42,31 @@ def browser_server(api, identity):
         assert not thread.is_alive()
 
 
+def test_chromium_profile_form_mobile_and_escaping(browser_server):
+    origin, cookie_name, cookie, jwt, char, bob_cookie = browser_server
+    ident = char['id'].split('/')[-1]
+    with playwright_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={'width': 390, 'height': 844})
+        context.add_cookies([{'name': cookie_name, 'value': cookie, 'url': origin, 'httpOnly': True}])
+        page = context.new_page()
+        page.goto(origin + '/characters/' + ident + '?lang=fr')
+        page.get_by_text('Modifier le profil', exact=True).click()
+        page.locator('#profile input[name="name"]').fill('Portrait mobile')
+        private = '</textarea><script>window.PROFILE_XSS=1</script>'
+        page.locator('#profile textarea[name="description"]').fill(private)
+        page.locator('#profile textarea[name="description_public"]').fill('Biographie publique')
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+        page.locator('#profile button').click()
+        page.wait_for_url('**/characters/' + ident + '?lang=fr')
+        assert page.get_by_role('heading', name='Portrait mobile').is_visible()
+        assert page.locator('#profile textarea[name="description"]').input_value() == private
+        assert page.evaluate('window.PROFILE_XSS') is None
+        assert jwt not in page.content() and cookie not in page.content()
+        context.close()
+        browser.close()
+
+
 def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
     origin, cookie_name, cookie, jwt, char, bob_cookie = browser_server
     ident = char['id'].split('/')[-1]
