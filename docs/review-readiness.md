@@ -2,9 +2,8 @@
 
 Le code livré des tickets 07, 08 et 09 reçoit un **PASS limité** aux fonctions
 ci-dessous. L'objectif complet reste **bloqué** : ces tickets sont incomplets.
-Les travaux Docker ne font pas partie de cette revue. L'extension du formulaire
-de profil a reçu la revue complémentaire ci-dessous. Aucun déploiement n'est
-validé par ce rapport.
+Docker et l'extension du formulaire de profil ont reçu les revues complémentaires
+ci-dessous. Aucun déploiement n'est validé par ce rapport.
 
 ## API 07 — `d3f4d99`
 
@@ -83,6 +82,25 @@ Docker et UI en cours dans l'arbre partagé :
 Aucun nouveau finding fonctionnel ou de sécurité certain n'a été identifié dans
 ces deltas. Ces tests ne constituent pas un PASS de la définition de fini.
 
+## Docker 10 — `c5d4aba`
+
+**PASS indépendant, ticket 10 terminé.** Reviewer `/root`, auteur
+`/root/coder_rules_state` : Dockerfile, Compose, configuration, exclusions,
+script et documentation relus après commit. Build reviewer réussi, image
+`sha256:89675d23ba418ca2302d11206dd2e51d70aa63a8f2817d7c3d89af8e5fb530b5`.
+
+Le reviewer a relancé `scripts/docker-smoke.py` avec son tag
+`rpg-characters:task10-review` : publication loopback, santé, UID/GID 10001,
+volume 0700, SQLite 0600, racine en lecture seule, templates/assets, refus
+REST/MCP sans identité, persistance au redémarrage et HEALTHCHECK healthy.
+Conteneur, volume et réseau temporaires nettoyés. L'accès au daemon est
+désormais disponible via le groupe Docker existant (`sg docker`).
+
+La suite complète après les derniers changements donne **186 tests PASS en
+172,95 s**, Chromium et intégrations hub inclus. Ces preuves valident le
+packaging et le lancement local ; les fonctions métier restantes et
+l'intégration HTTPS de production conservent leur propre périmètre.
+
 ## Audit 11 contre l'objectif
 
 | Point de la définition de fini | État vérifié |
@@ -91,7 +109,7 @@ ces deltas. Ces tests ne constituent pas un PASS de la définition de fini.
 | Valeurs dérivées et règles épinglées | Core 03–06 revu, catalogue/version/hash explicites |
 | Niveaux 1–20 et état, dont repos, via REST/MCP | Core disponible ; progression de campagne et fournisseur de preuves de repos non raccordés aux façades |
 | Identité et UI à 390 px | Droits livrés testés avec hub réel ; UI initiale testée, fonctions métier restantes explicites |
-| Docker et revue finale | Build/runtime/revue Docker en cours ; prérequis 07–10 non tous terminés |
+| Docker et revue finale | Docker local terminé avec build/runtime et revue indépendants PASS ; prérequis 07–09 incomplets |
 
 Ticket 11 **blocked**, Objectif maintenu en cours. Les tâches 07–09 ne doivent
 pas passer en done sur la base de leurs PASS partiels. La clôture exige les
