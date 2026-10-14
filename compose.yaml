@@ -1,0 +1,34 @@
+name: rpg-characters-local
+services:
+  characters:
+    build:
+      context: .
+      args:
+        CHARACTERS_UID: ${CHARACTERS_UID:-10001}
+        CHARACTERS_GID: ${CHARACTERS_GID:-10001}
+    image: ${CHARACTERS_IMAGE:-rpg-characters:local}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - 127.0.0.1:${CHARACTERS_LOCAL_PORT:-8002}:8002
+    environment:
+      CHARACTERS_DATA_DIR: /var/lib/characters
+      CHARACTERS_DEVELOPMENT: ${CHARACTERS_DEVELOPMENT:-false}
+      CHARACTERS_JWT_ISSUER: ${CHARACTERS_JWT_ISSUER:-https://hub.jdr.yvenat.eu}
+      CHARACTERS_JWKS_URL: ${CHARACTERS_JWKS_URL:-https://hub.jdr.yvenat.eu/.well-known/jwks.json}
+      CHARACTERS_RULES_ORIGIN: ${CHARACTERS_RULES_ORIGIN:-https://rules.jdr.yvenat.eu}
+      CHARACTERS_RULES_TRANSPORT: ${CHARACTERS_RULES_TRANSPORT:-rest}
+      CHARACTERS_CACHE_TTL: ${CHARACTERS_CACHE_TTL:-300}
+      CHARACTERS_HUB_ORIGIN: ${CHARACTERS_HUB_ORIGIN:-https://hub.jdr.yvenat.eu}
+      CHARACTERS_CODEX_ORIGIN: ${CHARACTERS_CODEX_ORIGIN:-https://codex.jdr.yvenat.eu}
+      CHARACTERS_UI_ORIGIN: ${CHARACTERS_UI_ORIGIN:-https://characters.jdr.yvenat.eu}
+    volumes:
+      - characters_data:/var/lib/characters
+volumes:
+  characters_data:
