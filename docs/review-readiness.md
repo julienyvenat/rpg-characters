@@ -2,8 +2,9 @@
 
 Le code livré des tickets 07, 08 et 09 reçoit un **PASS limité** aux fonctions
 ci-dessous. L'objectif complet reste **bloqué** : ces tickets sont incomplets.
-Les travaux Docker et l'extension du formulaire de profil ne font pas partie
-de cette revue. Aucun déploiement n'est validé par ce rapport.
+Les travaux Docker ne font pas partie de cette revue. L'extension du formulaire
+de profil a reçu la revue complémentaire ci-dessous. Aucun déploiement n'est
+validé par ce rapport.
 
 ## API 07 — `d3f4d99`
 
@@ -41,7 +42,22 @@ univers explicitement factice dans le test, logout et exclusion interutilisateur
 classes, les portraits et les commandes de repos/ressources/campagne manquent.
 La création de production dépend encore du contrat univers codex. La possibilité
 de modifier l'état de campagne dans REST n'implique pas la présence de ces
-commandes à l'écran. L'extension de profil ultérieure demande une revue distincte.
+commandes à l'écran.
+
+### Extension de profil — `fd7bcee`
+
+**PASS limité du delta.** Le propriétaire humain peut modifier son nom et ses
+descriptions privée/publique, y compris en campagne. Le formulaire utilise le
+PATCH déjà revu de 07 : mêmes DTO, contrôles de version, reçus, scopes et
+autorisations hub fraîches. Origin et CSRF sont contrôlés avant délégation ;
+champs inconnus ou répétés et textes hors bornes sont refusés. Jinja échappe les
+valeurs des inputs/textareas et la projection publique masque la description
+privée. Un MJ tiers et un joueur tiers ne peuvent modifier ce profil.
+
+Tests indépendants sur l'archive du commit : **7 PASS**, dont les deux tests
+Chromium réels et les contrôles metadata CAS/replay de l'API. Aucun nouveau
+finding certain. Les fonctions avancées et dépendances décrites plus haut
+restent absentes ; ticket 09 non terminé.
 
 ## MCP 08 — `a2cb089`
 
