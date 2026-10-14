@@ -1,0 +1,83 @@
+# Revue indépendante et état de livraison — 2026-10-14
+
+Le code livré des tickets 07, 08 et 09 reçoit un **PASS limité** aux fonctions
+ci-dessous. L'objectif complet reste **bloqué** : ces tickets sont incomplets.
+Les travaux Docker et l'extension du formulaire de profil ne font pas partie
+de cette revue. Aucun déploiement n'est validé par ce rapport.
+
+## API 07 — `d3f4d99`
+
+Le fournisseur d'autorisation du core vérifie auprès du hub le compte/service
+actif et le rôle de campagne actuel concordant au JWT, avant chaque opération
+et replay. Propriétaire, MJ humain et service MJ produisent respectivement les
+sources `player`, `human_gm` et `agent`. Le rôle global admin et un joueur tiers
+ne donnent pas de droit supplémentaire. Équipement et métadonnées restent
+réservés au propriétaire humain avec le scope requis.
+
+Le PATCH du profil accepte seulement nom et descriptions bornés, contrôle la
+version par CAS et persiste son reçu et sa révision dans la même transaction.
+Un replay restitue le résultat historique sans rétablir les anciens compteurs.
+DTO invalides, modifications concurrentes et révocations ont été vérifiés.
+
+**PASS du delta livré.** Restent notamment le contrat univers codex réel,
+l'affectation/détachement, la suppression avec contrôle de session, le portrait
+media, grant/use et la progression de campagne. Ticket 07 non terminé.
+
+## UI 09 — `59411d1`
+
+Les pages métier utilisent la session opaque et délèguent leurs opérations à
+REST. Aucun JWT n'est envoyé aux pages ou au stockage navigateur. Origin exact,
+CSRF, contrôles de scopes, échappement Jinja, bornes des corps et erreurs sans
+données privées sont présents. Templates et scripts sont locaux ; htmx désactive
+eval et scripts de réponse, avec une CSP sans unsafe-inline/unsafe-eval.
+
+Liste, fiche, inventaire, historique, création disponible et progression du
+guerrier ont été vérifiés en FR/EN. Chromium réel valide 390 px, impression avec
+attribution, navigation htmx, deux utilisateurs, absence d'erreur console et de
+requête externe. Hub réel valide PKCE/JWKS jusqu'à la session UI, création avec
+univers explicitement factice dans le test, logout et exclusion interutilisateur.
+
+**PASS du périmètre initial livré.** L'assistant avancé, la progression des autres
+classes, les portraits et les commandes de repos/ressources/campagne manquent.
+La création de production dépend encore du contrat univers codex. La possibilité
+de modifier l'état de campagne dans REST n'implique pas la présence de ces
+commandes à l'écran. L'extension de profil ultérieure demande une revue distincte.
+
+## MCP 08 — `a2cb089`
+
+**PASS du delta de consignes/documentation.** Les instructions correspondent aux
+droits de campagne désormais raccordés par 07. Le bridge conserve les contrôles
+REST, les reçus et les refus sûrs. `check_bonus` et les fonctions dépendant des
+contrats externes restent indisponibles. Une preuve joueur/agent n'est jamais
+convertie en preuve serveur de repos.
+
+## Vérifications indépendantes
+
+Revues sur copies isolées obtenues par `git archive`, excluant les changements
+Docker et UI en cours dans l'arbre partagé :
+
+- Tests API mutations, UI HTTP et Chromium : **22 PASS**, un module hub ignoré
+  dans l'archive sans dépôt frère.
+- Relance avec `PYTHONPATH=/home/julieny/rpg-platform/rpg-hub` des intégrations
+  membership et UI SSO : **2 PASS**, hub/JWKS réels.
+- Tests MCP serveur et client après `a2cb089` : **11 PASS**.
+- Construction de la wheel de `59411d1` en isolation : **PASS** ; archive
+  contrôlée, **10 templates et 4 assets**, dont htmx et sa licence, présents.
+
+Aucun nouveau finding fonctionnel ou de sécurité certain n'a été identifié dans
+ces deltas. Ces tests ne constituent pas un PASS de la définition de fini.
+
+## Audit 11 contre l'objectif
+
+| Point de la définition de fini | État vérifié |
+| --- | --- |
+| Création SRD complète via l'assistant | Core revu ; écran avancé incomplet et création réelle bloquée par codex |
+| Valeurs dérivées et règles épinglées | Core 03–06 revu, catalogue/version/hash explicites |
+| Niveaux 1–20 et état, dont repos, via REST/MCP | Core disponible ; progression de campagne et fournisseur de preuves de repos non raccordés aux façades |
+| Identité et UI à 390 px | Droits livrés testés avec hub réel ; UI initiale testée, fonctions métier restantes explicites |
+| Docker et revue finale | Build/runtime/revue Docker en cours ; prérequis 07–10 non tous terminés |
+
+Ticket 11 **blocked**, Objectif maintenu en cours. Les tâches 07–09 ne doivent
+pas passer en done sur la base de leurs PASS partiels. La clôture exige les
+contrats externes manquants, les fonctions locales restantes et leurs preuves
+de revue. Aucun push ou déploiement n'a été effectué par le reviewer.
