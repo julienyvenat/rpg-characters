@@ -106,7 +106,7 @@ def creation_form(options, class_ref, species_ref, background_ref):
 
 def submitted_choices(defaults, fields, form):
     choices = deepcopy(defaults)
-    allowed = {field['name'] for field in fields} | {'class_ref', 'species_ref', 'background_ref', 'name', 'universe', 'operation_id', 'csrf_token'}
+    allowed = {field['name'] for field in fields} | {'class_ref', 'species_ref', 'background_ref', 'name', 'universe', 'campaign_ref', 'operation_id', 'csrf_token'}
     if set(form) - allowed:
         raise ValueError('Invalid field')
     for field in fields:

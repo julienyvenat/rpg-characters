@@ -41,7 +41,15 @@ class CurrentAccess:
             raise DependencyUnavailable()
         return self.roles.get((principal['sub'], campaign)) if campaign else 'active' if self.active else None
 
-    def universe(self, ref, edition, request_id):
+    def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
+        claimed = principal.get('campaigns', {}).get(campaign_ref)
+        if claimed not in ('gm', 'player') or self.check(principal, campaign_ref, request_id) != claimed:
+            raise LookupError('Not found')
+        if edition != 'dnd5e-srd-5.2.1' or universe_ref not in (None, 'codex:universe/test'):
+            raise ValueError('Incompatible campaign')
+        return 'codex:universe/test'
+
+    def universe(self, ref, edition, request_id, *, campaign_ref=None):
         if not self.available:
             raise DependencyUnavailable()
         assert ref == 'codex:universe/test'
@@ -61,7 +69,7 @@ def headers(token, **changes):
 
 
 def create(client, token, snapshot, **changes):
-    value = {'name': 'Private hero', 'universe_ref': 'codex:universe/test',
+    value = {'name': 'Private hero', 'universe_ref': None,
              'expected_version': 0, 'operation_id': str(uuid4()), 'choices': valid_choices(snapshot)}
     value.update(changes)
     response = client.post('/api/v1/characters', headers=headers(token), json=value)
@@ -205,7 +213,7 @@ def test_real_hub_wire_contract_fixed_token_no_forwarding_and_no_cache(identity,
 def test_unconfigured_dependencies_fail_closed(identity, progression_snapshot):
     settings, token = identity
     with TestClient(create_app(settings, rules_transport=CatalogTransport(progression_snapshot))) as client:
-        value = {'name': 'Hero', 'universe_ref': 'codex:universe/test', 'expected_version': 0,
+        value = {'name': 'Hero', 'universe_ref': None, 'expected_version': 0,
                  'operation_id': str(uuid4()), 'choices': valid_choices(progression_snapshot)}
         assert client.post('/api/v1/characters', headers=headers(token), json=value).status_code == 503
 
@@ -239,7 +247,7 @@ def test_cookie_mutations_require_origin_csrf_and_rolls_are_idempotent(api):
 def test_simultaneous_creation_and_roll_receipts_return_one_result(api):
     from concurrent.futures import ThreadPoolExecutor
     client, token, store, access, snapshot = api
-    value = {'name': 'Concurrent', 'universe_ref': 'codex:universe/test', 'expected_version': 0,
+    value = {'name': 'Concurrent', 'universe_ref': None, 'expected_version': 0,
              'operation_id': str(uuid4()), 'choices': valid_choices(snapshot)}
     def create_once(_):
         return client.post('/api/v1/characters', headers=headers(token), json=value)

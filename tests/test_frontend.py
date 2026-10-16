@@ -88,7 +88,7 @@ def test_guided_creation_submits_reviewed_choices_and_dependency_failures(api):
     assert response.status_code == 200
     form = next(form for form in Forms(response.text).forms if form['method'] == 'post' and form['action'].startswith('/characters/new'))
     form['values']['name'] = ['Guided']
-    form['values']['universe'] = ['test']
+    form['values']['universe'] = ['']
     created = post(client, form['action'], form['values'])
     assert created.status_code == 303, created.text
     assert client.get(created.headers['Location']).status_code == 200

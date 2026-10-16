@@ -25,9 +25,34 @@ class NewMutation(StrictModel):
 
 class CreateCharacter(NewMutation):
     name: str = Field(min_length=1, max_length=200)
-    universe_ref: str = Field(pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
     edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
     choices: CompleteCreationChoices
+
+    @model_validator(mode='after')
+    def campaign_universe(self):
+        if self.universe_ref is not None and self.campaign_ref is None:
+            raise ValueError('An universe requires a campaign')
+        return self
+
+
+class SetCharacterCampaign(Mutation):
+    campaign_ref: str = Field(pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+
+
+class CampaignReceipt(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('character_id', 'version'),)
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    version: int
+    actor_sub: str
+    campaign_ref: str
+    universe_ref: str
+    previous_universe_ref: str | None = None
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
 
 
 class UpdateChoices(Mutation):
@@ -68,7 +93,7 @@ class CharacterRepository(StateHistory):
         self.access = access
         self.combat_catalog = combat_catalog
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, CampaignReceipt.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -197,6 +222,8 @@ class CharacterRepository(StateHistory):
             return result
 
     def create_http(self, principal, value, catalog):
+        universe = self.authorize_creation(principal, value, str(uuid4()))
+        value = value.model_copy(update={'universe_ref': universe})
         operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
         request_hash = self._digest({'kind': 'creation', **value.model_dump()})
         actor = self._actor(principal, 'characters:write')
@@ -210,7 +237,7 @@ class CharacterRepository(StateHistory):
             adapter = self._adapter(catalog, actor)
             data, derived = adapter.create(value.choices.model_dump())
             character = Character(id='character/' + str(uuid4()), owner_sub=actor,
-                                  name=value.name, universe_ref=value.universe_ref, data=data,
+                                  name=value.name, universe_ref=value.universe_ref, campaign_ref=value.campaign_ref, data=data,
                                   derived=derived, adapter_version=adapter.catalog['version'],
                                   mechanics_sha256=adapter.catalog['sha256'])
             session.add(character)
@@ -273,5 +300,67 @@ class CharacterRepository(StateHistory):
             session.refresh(character)
             self._append(session, character, principal['sub'], operation, 'choices', request_hash)
             result = self._payload(character) | {'id': character_id, 'version': character.version}
+            session.commit()
+            return result
+
+    def authorize_creation(self, principal, value, request_id):
+        self.authorize_mutation(principal, request_id)
+        if value.campaign_ref is None:
+            if value.universe_ref is not None:
+                raise ValueError('An universe requires a campaign')
+            return None
+        universe = self.access.campaign(principal, value.campaign_ref, value.edition_id,
+                                        request_id, universe_ref=value.universe_ref)
+        return universe
+
+    def authorize_campaign(self, principal, character_id, request_id):
+        self._actor(principal, 'characters:write')
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
+            if source != 'player' or character.owner_sub != actor:
+                raise LookupError('Not found')
+            return {'edition_id': character.edition_id, 'universe_ref': character.universe_ref,
+                    'campaign_ref': character.campaign_ref, 'adapter_version': character.adapter_version}
+
+    def set_campaign(self, principal, character_id, value, catalog, universe_ref):
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'campaign', **value.model_dump()})
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
+            if source != 'player' or character.owner_sub != actor:
+                raise LookupError('Not found')
+            adapter = self._trusted(character, catalog)
+            self._replay(session, character, adapter)
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.operation_id == operation)).first()
+            if previous:
+                receipt = session.get(CampaignReceipt, character_id + '/' + operation)
+                if (previous.kind != 'campaign' or previous.actor_sub != actor
+                        or previous.request_sha256 != request_hash or receipt is None
+                        or receipt.request_sha256 != request_hash
+                        or self._digest(receipt.result) != receipt.result_sha256):
+                    raise VersionConflict('Conflicting operation')
+                return deepcopy(receipt.result)
+            if character.campaign_ref is not None:
+                raise VersionConflict('Character already attached')
+            if character.universe_ref not in (None, universe_ref):
+                raise ValueError('Incompatible universe')
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            previous_universe = character.universe_ref
+            changed = session.execute(update(Character).where(
+                Character.id == character_id, Character.owner_sub == actor,
+                Character.version == value.expected_version, Character.campaign_ref.is_(None)).values(
+                    campaign_ref=value.campaign_ref, universe_ref=universe_ref,
+                    version=value.expected_version + 1, updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'campaign', request_hash)
+            result = self.full(character)
+            session.add(CampaignReceipt(id=character_id + '/' + operation, character_id=character_id,
+                version=character.version, actor_sub=actor, campaign_ref=value.campaign_ref,
+                universe_ref=universe_ref, previous_universe_ref=previous_universe,
+                request_sha256=request_hash, result=result, result_sha256=self._digest(result)))
             session.commit()
             return result

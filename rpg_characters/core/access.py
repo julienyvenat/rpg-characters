@@ -69,10 +69,32 @@ class AccessGateway:
             return None
         return body['role'] if campaign else 'active'
 
-    def universe(self, ref, edition, request_id):
+    def universe(self, ref, edition, request_id, *, campaign_ref=None):
         body = bounded_read(self.codex_origin, '/api/v1/universes/' + ref.split('/')[-1],
-                            private_token(self.codex_token_file), request_id, self.transport)
+                            private_token(self.codex_token_file), request_id, self.transport,
+                            params={'campaign_ref': campaign_ref} if campaign_ref else None)
         if isinstance(body, dict):
             body = body.get('data', body)
         if not isinstance(body, dict) or body.get('id') != ref.removeprefix('codex:') or body.get('edition_id') != edition:
             raise ValueError('Invalid universe')
+
+    def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
+        if principal.get('token_use') != 'user':
+            raise PermissionError('Forbidden')
+        claimed = principal.get('campaigns', {}).get(campaign_ref)
+        if claimed not in ('gm', 'player') or self.check(principal, campaign_ref, request_id) != claimed:
+            raise LookupError('Not found')
+        campaign = bounded_read(self.hub_origin, '/api/v1/campaigns/' + campaign_ref.split('/')[-1],
+                                private_token(self.hub_token_file), request_id, self.transport)
+        if (not isinstance(campaign, dict) or campaign.get('id') != campaign_ref
+                or not isinstance(campaign.get('universe_ref'), str)
+                or campaign.get('edition_id') != edition):
+            raise ValueError('Incompatible campaign edition')
+        ref = campaign['universe_ref']
+        import re
+        if not re.fullmatch(r'codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*', ref) or len(ref) > 128:
+            raise DependencyUnavailable()
+        if universe_ref is not None and universe_ref != ref:
+            raise ValueError('Incompatible campaign universe')
+        self.universe(ref, edition, request_id, campaign_ref=campaign_ref)
+        return ref

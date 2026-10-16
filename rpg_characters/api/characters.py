@@ -11,10 +11,10 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from rpg_characters.core.access import AccessGateway
 from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
-from rpg_characters.core.history import Revision, Rollback
+from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, SetCharacterCampaign, CampaignReceipt, CreationReceipt
 from rpg_characters.core.sso import csrf
 
 
@@ -88,14 +88,15 @@ def register_characters(app, settings, rules, *, access=None):
     @app.post('/api/v1/characters', status_code=201)
     def create(request: Request, value: CreateCharacter, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         authorize(request, principal)
-        access.universe(value.universe_ref, value.edition_id, request.state.request_id)
+        universe = repository.authorize_creation(principal, value, request.state.request_id)
+        value = value.model_copy(update={'universe_ref': universe})
         catalog = snapshot(request, lang)
         try:
             return repository.create_http(principal, value, catalog)
         except IntegrityError:
             # A concurrent identical creation may have committed its unique receipt.
             authorize(request, principal)
-            access.universe(value.universe_ref, value.edition_id, request.state.request_id)
+            repository.authorize_creation(principal, value, request.state.request_id)
             return repository.create_http(principal, value, catalog)
 
     @app.get('/api/v1/characters')
@@ -115,6 +116,24 @@ def register_characters(app, settings, rules, *, access=None):
     def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)
         return repository.update_metadata(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.patch('/api/v1/characters/{ident}/campaign')
+    def campaign(request: Request, ident: UUID, value: SetCharacterCampaign,
+                 lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        current = repository.authorize_campaign(principal, character_id, request.state.request_id)
+        if current['campaign_ref'] not in (None, value.campaign_ref):
+            raise VersionConflict('Character already attached')
+        universe = access.campaign(principal, value.campaign_ref, current['edition_id'],
+                                  request.state.request_id, universe_ref=current['universe_ref'])
+        catalog = snapshot(request, lang, current['adapter_version'])
+        try:
+            return repository.set_campaign(principal, character_id, value, catalog, universe)
+        except (IntegrityError, VersionConflict):
+            repository.authorize_campaign(principal, character_id, request.state.request_id)
+            access.campaign(principal, value.campaign_ref, current['edition_id'],
+                            request.state.request_id, universe_ref=universe)
+            return repository.set_campaign(principal, character_id, value, catalog, universe)
 
     @app.patch('/api/v1/characters/{ident}/choices')
     def choices(request: Request, ident: UUID, value: UpdateChoices, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
@@ -162,7 +181,22 @@ def register_characters(app, settings, rules, *, access=None):
         with Session(engine) as session:
             rows = session.exec(select(Revision).where(Revision.character_id == character_id)
                                 .order_by(Revision.version)).all()
-            return {'items': [row.model_dump(mode='json') for row in rows[offset:offset + limit]],
+            items = []
+            for row in rows[offset:offset + limit]:
+                item = row.model_dump(mode='json')
+                if row.kind == 'creation':
+                    receipt = session.exec(select(CreationReceipt).where(
+                        CreationReceipt.actor_sub == row.actor_sub, CreationReceipt.operation_id == row.operation_id)).first()
+                    if receipt is not None and receipt.result.get('id') == character_id:
+                        item.update(campaign_ref=receipt.result.get('campaign_ref'), universe_ref=receipt.result.get('universe_ref'))
+                if row.kind == 'campaign':
+                    binding = session.get(CampaignReceipt, character_id + '/' + row.operation_id)
+                    if binding is None or binding.version != row.version:
+                        raise ValueError('Missing campaign history')
+                    item.update(campaign_ref=binding.campaign_ref, universe_ref=binding.universe_ref,
+                                previous_universe_ref=binding.previous_universe_ref)
+                items.append(item)
+            return {'items': items,
                     'total': len(rows), 'limit': limit, 'offset': offset}
 
     @app.get('/api/v1/characters/{ident}/export')

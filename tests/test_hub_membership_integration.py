@@ -57,12 +57,10 @@ def test_real_hub_account_exclusion_and_service_revocation(tmp_path, progression
         hub.state.campaigns.remove(gm, campaign.id, alice.id)
         assert gateway.check(principal, campaign.id, str(uuid4())) is None
         assert gateway.check(principal, None, str(uuid4())) == 'active'
-        # Universe fake is explicit: codex has no reviewed universe endpoint yet.
-        gateway.universe = lambda *args: None
         app = create_app(settings, identity_transport=transport, rules_transport=CatalogTransport(progression_snapshot), access_gateway=gateway)
         token = issuer.user_token(alice_cookie, 'rpg-characters')['access_token']
         headers = {'Authorization': 'Bearer ' + token}
-        value = {'name': 'Integration', 'universe_ref': 'codex:universe/test', 'expected_version': 0,
+        value = {'name': 'Integration', 'universe_ref': None, 'expected_version': 0,
                  'operation_id': str(uuid4()), 'choices': valid_choices(progression_snapshot)}
         with TestClient(app) as client:
             accepted = client.post('/api/v1/characters', headers=headers, json=value)

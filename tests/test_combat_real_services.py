@@ -1,8 +1,7 @@
 """Real hub issuer/membership and real rules HTTP catalogue, no combat-field seed.
 
 Only universe existence is an explicit seam: this task verifies hub+rules, not
-codex. Campaign association uses the existing administrative repository seam
-because characters has no assignment mutation endpoint.
+codex. Campaign association is supplied to the real characters creation route.
 """
 import json
 import os
@@ -16,7 +15,6 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'rpg-hub'))
@@ -28,7 +26,6 @@ from rpg_hub.config import Settings as HubSettings
 from rpg_characters.api.app import create_app
 from rpg_characters.config import Settings
 from rpg_characters.core.access import AccessGateway
-from rpg_characters.core.character import Character
 from test_combat import choices
 from test_mcp_server import tool, payload
 
@@ -81,9 +78,9 @@ def _exercise(tmp_path, rules_origin):
     player = {**gm, 'sub': alice.id}
     campaign = hub.state.campaigns.create(gm, {'en': 'Combat snapshot'}, 'codex:universe/test', 'dnd5e-srd-5.2.1', 'human')
     hub.state.campaigns.accept(player, hub.state.campaigns.invite(gm, campaign.id))
-    secret = issuer.register_service(admin.id, cookie, 'characters', {'rpg-hub': ['hub:membership']}, {campaign.id: 'gm'}, True)
+    secret = issuer.register_service(admin.id, cookie, 'characters', {'rpg-hub': ['hub:membership', 'hub:read']}, {campaign.id: 'gm'}, True)
     token_file = tmp_path / 'membership-token'
-    token_file.write_text(issuer.service_token('characters', secret, 'rpg-hub', ['hub:membership'])['access_token'])
+    token_file.write_text(issuer.service_token('characters', secret, 'rpg-hub', ['hub:membership', 'hub:read'])['access_token'])
     token_file.chmod(0o600)
     settings = Settings(data_dir=tmp_path / 'characters', development=True, issuer=origin,
                         jwks_url=origin + '/.well-known/jwks.json', hub_origin=origin,
@@ -95,7 +92,7 @@ def _exercise(tmp_path, rules_origin):
             return httpx.Response(response.status_code, content=response.content, headers=response.headers)
         transport = httpx.MockTransport(wire)
         access = AccessGateway(settings, transport=transport)
-        access.universe = lambda *args: None  # Deliberate codex seam, not a mechanics seam.
+        access.universe = lambda *args, **kwargs: None  # Deliberate codex seam, not a mechanics seam.
         snapshot = httpx.get(rules_origin + '/api/v1/editions/dnd5e-srd-5.2.1/character-mechanics',
                              params={'version': '1.2.0'}, timeout=10, trust_env=False).json()
         app = create_app(settings, identity_transport=transport, access_gateway=access)
@@ -103,17 +100,12 @@ def _exercise(tmp_path, rules_origin):
         auth = {'Authorization': 'Bearer ' + token}
         with TestClient(app) as client:
             response = client.post('/api/v1/characters', headers=auth, json={
-                'name': 'Alert Goliath', 'universe_ref': 'codex:universe/test',
+                'name': 'Alert Goliath', 'universe_ref': 'codex:universe/test', 'campaign_ref': campaign.id,
                 'expected_version': 0, 'operation_id': str(uuid4()),
                 'choices': choices(snapshot, species='goliath', alert=True)})
             assert response.status_code == 201, response.text
             character = response.json()
-            # No initiative, speed, ability, choice or derived value is seeded.
-            with Session(app.state.characters.engine) as session:
-                row = session.get(Character, character['id'])
-                row.campaign_ref = campaign.id
-                session.add(row)
-                session.commit()
+            assert character['campaign_ref'] == campaign.id  # Created through the real campaign API contract.
             table_secret = issuer.register_service(admin.id, cookie, 'table',
                 {'rpg-characters': ['characters:read']}, {campaign.id: 'gm'})
             table_token = issuer.service_token('table', table_secret, 'rpg-characters', ['characters:read'])['access_token']

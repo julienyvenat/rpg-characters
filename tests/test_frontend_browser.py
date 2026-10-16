@@ -97,7 +97,7 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
         assert page.locator('#wizard input[name="class_ref"]').get_attribute('value') == 'class/wizard'
         page.goto(origin + '/characters/new?lang=en')
         page.locator('input[name="name"]').fill('Browser guided hero')
-        page.locator('input[name="universe"]').fill('test')
+        page.locator('input[name="universe"]').fill('')
         page.get_by_role('button', name='Create character', exact=True).click()
         page.wait_for_url('**/characters/*?lang=en')
         assert page.get_by_role('heading', name='Browser guided hero').is_visible()

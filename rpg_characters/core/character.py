@@ -54,7 +54,7 @@ class Character(SQLModel, table=True):
     id: str = SQLField(primary_key=True)
     owner_sub: str = SQLField(index=True)
     campaign_ref: str | None = SQLField(default=None, index=True)
-    universe_ref: str
+    universe_ref: str | None = None
     edition_id: str = EDITION
     adapter_version: str = VERSION
     mechanics_sha256: str = SHA256

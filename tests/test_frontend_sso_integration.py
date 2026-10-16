@@ -63,8 +63,6 @@ def test_real_hub_sso_business_pages_multiuser_and_logout(tmp_path, progression_
             return httpx.Response(response.status_code, content=response.content, headers=response.headers)
         transport = httpx.MockTransport(upstream)
         gateway = AccessGateway(settings, transport=transport)
-        # Explicit test-only universe validation: codex contract remains absent in production.
-        gateway.universe = lambda *args: None
         app = create_app(settings, identity_transport=transport, sso_transport=transport, sso_settings=ui,
                          access_gateway=gateway, rules_transport=CatalogTransport(progression_snapshot))
         with TestClient(app, base_url=ui_origin) as client:
@@ -72,7 +70,7 @@ def test_real_hub_sso_business_pages_multiuser_and_logout(tmp_path, progression_
             home = client.get('/')
             assert '/characters' in home.text
             form = next(form for form in Forms(client.get('/characters/new').text).forms if form['action'].startswith('/characters/new') and form['method'] == 'post')
-            form['values']['name'], form['values']['universe'] = ['Alice private hero'], ['test']
+            form['values']['name'], form['values']['universe'] = ['Alice private hero'], ['']
             created = post(client, form['action'], form['values'], origin=ui_origin)
             assert created.status_code == 303, created.text
             path = created.headers['Location']

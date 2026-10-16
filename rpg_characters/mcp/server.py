@@ -16,7 +16,7 @@ from rpg_characters.core.access import private_token
 from rpg_characters.core.observability import LOGGER
 
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
-         'list_characters', 'list_party', 'get_character', 'update_choices', 'level_up',
+         'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character'}
 
@@ -132,6 +132,10 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Créer une fiche privée : body identique au POST REST, expected_version=0, operation_id UUID. Propriétaire humain, characters:write et vérification hub/univers codex ; dépendance absente refusée.')
     async def create_character(body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'create_character', 'POST', '/api/v1/characters', body=body, lang=lang)
+
+    @server.tool(description='Rattacher sa fiche privée à une campagne courante. Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write. Aucun transfert ou détachement.')
+    async def set_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'set_character_campaign', 'PATCH', '/api/v1/characters/' + str(ident) + '/campaign', body=body, lang=lang)
 
     @server.tool(description='Lister seulement les fiches visibles ; projection publique des autres joueurs avant total/pagination. characters:read.')
     async def list_characters(ctx: Context, campaign_ref: str | None = None, universe_ref: str | None = None,

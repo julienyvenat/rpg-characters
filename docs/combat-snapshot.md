@@ -70,10 +70,11 @@ est créé via POST puis lu via REST et le vrai endpoint MCP. L'oracle attendu e
 indépendant : DEX14 => +2, Alert => maîtrise +2, initiative +4 ; Goliath => 35ft.
 Aucune initiative, vitesse ou donnée dérivée n'est injectée.
 
-Deux frontières restent explicites : existence de l'univers codex remplacée
-par un validateur de test (hors périmètre hub/rules), association administrative
-à la campagne par la colonne existante (aucune route d'assignation characters).
-Les tests ne prétendent donc pas prouver un workflow codex/assignation complet.
+Une frontière reste explicite dans cette preuve initiale : existence de l'univers
+codex remplacée par un validateur de test (hors périmètre hub/rules). Depuis le
+ticket14, le rattachement est réalisé par la création API avec `campaign_ref`,
+sans seed SQL. La preuve complémentaire `tests/test_campaigns_real.py` couvre
+le vrai codex, ses grants, le rattachement, l'assignation hub et la présence.
 
 ## DTO réel pour table06
 

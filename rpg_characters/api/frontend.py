@@ -24,7 +24,8 @@ TEXT = {
            'inventory': 'Inventory', 'history': 'History', 'progression': 'Level up', 'class': 'Class', 'origin': 'Origin',
            'species': 'Species', 'background': 'Background', 'abilities': 'Ability scores', 'increases': 'Background increases',
            'languages': 'Languages', 'spells': 'Spells', 'feats': 'Feats', 'choose': 'Update choices', 'create': 'Create character',
-           'save': 'Confirm', 'name': 'Name', 'universe': 'Universe identifier', 'level': 'Level', 'hp': 'Hit points',
+           'save': 'Confirm', 'name': 'Name', 'universe': 'Universe identifier',
+           'campaign': 'Campaign · optional', 'campaign_note': 'A universe requires a campaign. Leave both fields empty for a private character.', 'level': 'Level', 'hp': 'Hit points',
            'proficiency': 'Proficiency bonus', 'state': 'Current state', 'initialize': 'Begin tracking resources', 'damage': 'Damage',
            'heal': 'Healing', 'amount': 'Amount', 'conditions': 'Conditions', 'equip': 'Equip', 'unequip': 'Unequip',
            'previous': 'Previous', 'next': 'Next', 'print': 'Print', 'logout': 'Sign out', 'rules': 'Rules', 'version': 'Revision',
@@ -40,7 +41,8 @@ TEXT = {
            'inventory': 'Inventaire', 'history': 'Historique', 'progression': 'Monter de niveau', 'class': 'Classe', 'origin': 'Origine',
            'species': 'Espèce', 'background': 'Historique d’origine', 'abilities': 'Caractéristiques', 'increases': 'Augmentations d’origine',
            'languages': 'Langues', 'spells': 'Sorts', 'feats': 'Dons', 'choose': 'Actualiser les choix', 'create': 'Créer le personnage',
-           'save': 'Confirmer', 'name': 'Nom', 'universe': 'Identifiant de l’univers', 'level': 'Niveau', 'hp': 'Points de vie',
+           'save': 'Confirmer', 'name': 'Nom', 'universe': 'Identifiant de l’univers',
+           'campaign': 'Campagne · facultative', 'campaign_note': 'Un univers exige une campagne. Laissez les deux champs vides pour une fiche privée.', 'level': 'Niveau', 'hp': 'Points de vie',
            'proficiency': 'Bonus de maîtrise', 'state': 'État actuel', 'initialize': 'Suivre les ressources', 'damage': 'Dégâts',
            'heal': 'Soins', 'amount': 'Quantité', 'conditions': 'Conditions', 'equip': 'Équiper', 'unequip': 'Déséquiper',
            'previous': 'Précédent', 'next': 'Suivant', 'print': 'Imprimer', 'logout': 'Déconnexion', 'rules': 'Règles', 'version': 'Révision',
@@ -191,7 +193,11 @@ def register_frontend(app, settings):
             defaults, fields = creation_form(options, *refs)
             choices = submitted_choices(defaults, fields, form)
             body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'),
-                    'name': one(form, 'name'), 'universe_ref': 'codex:universe/' + one(form, 'universe'), 'choices': choices}
+                    'name': one(form, 'name'), 'choices': choices}
+            universe = one(form, 'universe').strip()
+            campaign = one(form, 'campaign_ref').strip()
+            if universe: body['universe_ref'] = 'codex:universe/' + universe
+            if campaign: body['campaign_ref'] = campaign
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         status, character = await rest(request, 'POST', '/api/v1/characters', body=body, form=form)
         if status != 201: return failure(request, status, actor)
