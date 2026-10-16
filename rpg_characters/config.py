@@ -29,7 +29,11 @@ class Settings:
     hub_token_file: Path | None = None
     codex_token_file: Path | None = None
 
+    mechanics_version: str = '1.2.0'
+
     def __post_init__(self):
+        if self.mechanics_version not in ('1.2.0', '1.3.1'):
+            raise ValueError('Unsupported adopted mechanics version')
         trusted_origin(self.rules_origin, self.development)
         trusted_origin(self.hub_origin, self.development)
         trusted_origin(self.codex_origin, self.development)
@@ -56,4 +60,5 @@ class Settings:
                    os.environ.get('CHARACTERS_HUB_ORIGIN', 'https://hub.jdr.yvenat.eu'),
                    os.environ.get('CHARACTERS_CODEX_ORIGIN', 'https://codex.jdr.yvenat.eu'),
                    Path(os.environ['CHARACTERS_HUB_TOKEN_FILE']) if os.environ.get('CHARACTERS_HUB_TOKEN_FILE') else None,
-                   Path(os.environ['CHARACTERS_CODEX_TOKEN_FILE']) if os.environ.get('CHARACTERS_CODEX_TOKEN_FILE') else None)
+                   Path(os.environ['CHARACTERS_CODEX_TOKEN_FILE']) if os.environ.get('CHARACTERS_CODEX_TOKEN_FILE') else None,
+                   os.environ.get('CHARACTERS_MECHANICS_VERSION', '1.2.0'))

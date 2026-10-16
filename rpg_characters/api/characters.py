@@ -12,7 +12,7 @@ from rpg_characters.core.access import AccessGateway
 from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback
-from rpg_characters.core.mechanics import EDITION, PROGRESSION_VERSION, get_mechanics, PinnedMechanics
+from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.progression_history import LevelUp
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata
 from rpg_characters.core.sso import csrf
@@ -24,12 +24,14 @@ def register_characters(app, settings, rules, *, access=None):
     SQLModel.metadata.create_all(rules.engine, tables=[PinnedMechanics.__table__])
     engine = create_engine('sqlite:///' + str(settings.data_dir / 'characters.sqlite'),
                            connect_args={'check_same_thread': False})
-    repository = CharacterRepository(engine, access)
+    repository = CharacterRepository(engine, access, combat_catalog=lambda character: get_mechanics(
+        rules, character.edition_id, 'en', version=character.adapter_version))
     app.state.characters = repository
 
     catalog_lock = Lock()
 
-    def snapshot(request, lang, version=PROGRESSION_VERSION):
+    def snapshot(request, lang, version=None):
+        version = version or settings.mechanics_version
         with catalog_lock:
             return get_mechanics(rules, EDITION, lang, version=version,
                                  request_id=request.state.request_id)
@@ -50,7 +52,7 @@ def register_characters(app, settings, rules, *, access=None):
     @app.get('/api/v1/systems')
     def systems(request: Request, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         catalog = snapshot(request, lang)
-        return {'items': [{'edition_id': EDITION, 'version': PROGRESSION_VERSION,
+        return {'items': [{'edition_id': EDITION, 'version': settings.mechanics_version,
                            'capabilities': catalog['data']['capabilities'],
                            'license': catalog['license'], 'attribution': catalog['attribution']}],
                 'total': 1, 'limit': 50, 'offset': 0}
@@ -60,7 +62,7 @@ def register_characters(app, settings, rules, *, access=None):
         if edition != EDITION:
             raise LookupError('Not found')
         catalog = snapshot(request, lang)
-        return {'edition_id': EDITION, 'version': PROGRESSION_VERSION,
+        return {'edition_id': EDITION, 'version': settings.mechanics_version,
                 'schema': {'$schema': 'https://json-schema.org/draft/2020-12/schema',
                            **CompleteCreationChoices.model_json_schema()},
                 'license': catalog['license'], 'attribution': catalog['attribution']}

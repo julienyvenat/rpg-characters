@@ -8,3 +8,5 @@ Contrat v1 : [spec](docs/spec-v1.md), [conventions plateforme](../docs/conventio
 Socle exécutable : [installation et configuration](docs/skeleton.md).
 JWT et client rules REST/MCP avec cache local ; mécanique et fiches suivent
 les tickets du vault liés par `.ai/project_memory`. Dépôt local sans remote.
+
+Paramètres d’initiative et de marche privés, couverture et indisponibilités : [contrat combat](docs/combat-snapshot.md).

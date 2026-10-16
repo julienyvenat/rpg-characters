@@ -64,8 +64,9 @@ class CreationReceipt(SQLModel, table=True):
 
 
 class CharacterRepository(StateHistory):
-    def __init__(self, engine, access):
+    def __init__(self, engine, access, combat_catalog=None):
         self.access = access
+        self.combat_catalog = combat_catalog
         super().__init__(engine, state_authorizer=self.state_permission)
         SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__])
 
@@ -88,9 +89,12 @@ class CharacterRepository(StateHistory):
             return 'human_gm' if principal['token_use'] == 'user' else 'agent'
         return None
 
-    @staticmethod
-    def full(character):
-        return deepcopy(character.model_dump(mode='json'))
+    def full(self, character):
+        result = deepcopy(character.model_dump(mode='json'))
+        if self.combat_catalog is not None:
+            from .combat import combat_snapshot
+            result['combat'] = combat_snapshot(character, self.combat_catalog(character))
+        return result
 
     @staticmethod
     def public(character):
