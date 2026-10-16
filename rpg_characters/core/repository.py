@@ -233,9 +233,13 @@ class CharacterRepository(StateHistory):
             if previous:
                 if previous.request_sha256 != request_hash:
                     raise VersionConflict('Conflicting operation')
+                self.authorize_creation(principal, value, str(uuid4()))
                 return deepcopy(previous.result)
             adapter = self._adapter(catalog, actor)
             data, derived = adapter.create(value.choices.model_dump())
+            # Creation may perform substantial catalogue validation. Refresh
+            # target authority at the write boundary, including retries above.
+            self.authorize_creation(principal, value, str(uuid4()))
             character = Character(id='character/' + str(uuid4()), owner_sub=actor,
                                   name=value.name, universe_ref=value.universe_ref, campaign_ref=value.campaign_ref, data=data,
                                   derived=derived, adapter_version=adapter.catalog['version'],
@@ -309,8 +313,21 @@ class CharacterRepository(StateHistory):
             if value.universe_ref is not None:
                 raise ValueError('An universe requires a campaign')
             return None
-        universe = self.access.campaign(principal, value.campaign_ref, value.edition_id,
-                                        request_id, universe_ref=value.universe_ref)
+        return self._current_campaign_target(principal, value.campaign_ref, value.edition_id,
+                                             request_id, universe_ref=value.universe_ref)
+
+    def _current_campaign_target(self, principal, campaign_ref, edition_id, request_id, *, universe_ref):
+        # Re-read the target and its codex service grant, never trusting the
+        # previously resolved universe as evidence of current authority.
+        universe = self.access.campaign(principal, campaign_ref, edition_id, request_id,
+                                        universe_ref=universe_ref)
+        claimed = principal.get('campaigns', {}).get(campaign_ref)
+        # campaign() itself performs remote reads after its membership check.
+        # Check the human last so an exclusion during those reads is observed.
+        if claimed not in ('player', 'gm') or self.access.check(principal, campaign_ref, request_id) != claimed:
+            raise LookupError('Not found')
+        if universe_ref is not None and universe != universe_ref:
+            raise ValueError('Incompatible campaign universe')
         return universe
 
     def authorize_campaign(self, principal, character_id, request_id):
@@ -331,6 +348,11 @@ class CharacterRepository(StateHistory):
                 raise LookupError('Not found')
             adapter = self._trusted(character, catalog)
             self._replay(session, character, adapter)
+            # The old sheet may be private. Its authorization is insufficient
+            # for the target campaign after replay/catalogue work. This gate
+            # precedes both the receipt path and the compare-and-swap write.
+            self._current_campaign_target(principal, value.campaign_ref, character.edition_id,
+                                          str(uuid4()), universe_ref=universe_ref)
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                           Revision.operation_id == operation)).first()
             if previous:

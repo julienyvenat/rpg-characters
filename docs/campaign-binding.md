@@ -51,7 +51,11 @@ résultat vérifié par hash ; il survit au redémarrage. L'historique HTTP/MCP
 expose la campagne, l'univers et l'ancien univers de la révision de rattachement.
 Les données de choix/progression, état, catalogue et leurs hashes restent
 identiques. La projection combat est recalculée avec la nouvelle version de
-fiche. Les permissions courantes sont vérifiées avant tout retry ; une exclusion
+fiche. Après les lectures de catalogue et le replay, la campagne cible et son grant
+codex sont relus avant le CAS ou la restitution du reçu. L’appartenance humaine
+est vérifiée en dernier, après ces appels distants. La création réitère également
+ce contrôle après le calcul des choix et avant insertion/reçu.
+Les permissions courantes sont vérifiées avant tout retry ; une exclusion
 ou un grant retiré ne permet pas de récupérer un ancien reçu par cette mutation.
 
 ## Autorité et credentials serveur

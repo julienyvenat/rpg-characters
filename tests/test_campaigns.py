@@ -216,3 +216,40 @@ def test_legacy_universe_must_match_target_campaign(api):
         current = client.get(path, headers=auth).json()
         assert current['universe_ref'] == universe
         assert current['version'] == (2 if expected == 200 else 1)
+
+
+def test_target_dependency_lost_during_replay_cannot_attach(api, monkeypatch):
+    client, token, store, access, snapshot, auth = member(api)
+    char, _ = create(client, token, snapshot)
+    original = store._replay
+    def replay_then_dependency_lost(*args, **kwargs):
+        result = original(*args, **kwargs)
+        access.available = False
+        return result
+    monkeypatch.setattr(store, '_replay', replay_then_dependency_lost)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    response = client.patch(path + '/campaign', headers=auth, json=request(1))
+    assert response.status_code == 503
+    access.available = True
+    current = client.get(path, headers=headers(token)).json()
+    assert current['campaign_ref'] is None and current['version'] == 1
+
+
+def test_target_exclusion_during_creation_calculation_prevents_insert(api, monkeypatch):
+    client, token, store, access, snapshot, auth = member(api)
+    _, value = create(client, token, snapshot)
+    original = store._adapter
+    def adapter_with_exclusion(*args, **kwargs):
+        adapter = original(*args, **kwargs)
+        compute = adapter.create
+        def compute_then_exclude(choices):
+            result = compute(choices)
+            access.roles.pop(('user/alice', 'campaign/first'), None)
+            return result
+        adapter.create = compute_then_exclude
+        return adapter
+    monkeypatch.setattr(store, '_adapter', adapter_with_exclusion)
+    response = client.post('/api/v1/characters', headers=auth, json={
+        **value, 'campaign_ref': 'campaign/first', 'operation_id': str(uuid4())})
+    assert response.status_code == 404
+    assert client.get('/api/v1/characters', headers=headers(token)).json()['total'] == 1
