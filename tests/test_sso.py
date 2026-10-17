@@ -1,11 +1,17 @@
 from html.parser import HTMLParser
+from time import time
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
 
 from rpg_characters.api.app import create_app
 from rpg_characters.config import Settings
-from rpg_characters.core.sso import SSOClient, SSOSettings
+from rpg_characters.core.sso import SSOClient, SSOSettings, digest
+from test_skeleton import EDITION, Fake, identity
+
+REFERENCE = f'/api/v1/reference/editions/{EDITION}/entities/spell/fireball'
+
 
 class Hidden(HTMLParser):
     def __init__(self, html):
@@ -45,3 +51,19 @@ def test_sso_origins_and_private_database_fail_closed(tmp_path):
     (tmp_path/'target').write_text('private')
     (tmp_path/'sso.sqlite').symlink_to(tmp_path/'target')
     with pytest.raises(OSError): SSOClient(SSOSettings('characters', tmp_path), object())
+
+
+def test_empty_authorization_header_does_not_fall_back_to_sso_cookie(identity):
+    settings, token = identity
+    app = create_app(settings, rules_transport=Fake())
+    with TestClient(app) as client:
+        cookie = 'browser-session-' + uuid4().hex
+        with app.state.sso.db() as db:
+            db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (digest(cookie), token(), int(time()) + 300))
+        session = {'Cookie': app.state.sso.settings.cookie + '=' + cookie}
+        assert client.get(REFERENCE, headers=session).status_code == 200  # SSO session without header
+        for value in ('', ' ', 'Bearer', 'Bearer ', 'Basic abc'):
+            response = client.get(REFERENCE, headers={**session, 'Authorization': value})
+            assert response.status_code == 401, repr(value)
+            assert response.headers['WWW-Authenticate'] == 'Bearer'
+            assert response.json()['error']['code'] == 'unauthorized'

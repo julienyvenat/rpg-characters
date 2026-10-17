@@ -73,7 +73,8 @@ class IdentityVerifier:
 def authenticated_principal(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))) -> dict:
     authorization = request.headers.get("Authorization", "")
     scheme, _, token = authorization.partition(" ")
-    if not authorization and hasattr(request.app.state, 'sso'):
+    # Only a request WITHOUT Authorization uses the SSO cookie: an empty or malformed header is a 401.
+    if 'authorization' not in request.headers and hasattr(request.app.state, 'sso'):
         return request.app.state.sso.principal(request.cookies.get(request.app.state.sso.settings.cookie))
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(401, headers={"WWW-Authenticate":"Bearer"})

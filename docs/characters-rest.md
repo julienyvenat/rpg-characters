@@ -4,6 +4,9 @@ API REST `/api/v1`, OpenAPI `/api/openapi.json`, documentation `/api/docs`.
 JWT hub/JWKS d'audience `rpg-characters` ; scopes read/write/state selon
 l'opération. Cookies SSO opaques existants : les mutations exigent Origin
 égal à l'origine UI et `X-CSRF-Token` fourni par `/auth/me`.
+Le cookie SSO n'est consulté que si la requête n'a **aucun** en-tête
+`Authorization` : un en-tête présent mais vide ou mal formé donne 401, sans
+repli sur le cookie (comme codex).
 
 Routes livrées : systems/schema/creation-options/ability-rolls ; création,
 liste filtrée par univers/campagne, fiche, modification des métadonnées, remplacement des choix au niveau 1
