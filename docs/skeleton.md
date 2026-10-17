@@ -1,6 +1,20 @@
 # Socle characters
 
-Installation : `python3 -m venv .venv`, puis `.venv/bin/pip install -e '.[dev]'`.
+Installation : `python3 -m venv .venv`, puis :
+
+```sh
+.venv/bin/pip install -e '.[dev]'
+echo "f61960b7f0393721087d67074f41002c3f7770ec6dee3490384002ec7b16dfc9  vendor/rpg_kit-0.1.0-py3-none-any.whl" | sha256sum -c -
+.venv/bin/pip install --no-index --no-deps --force-reinstall vendor/rpg_kit-0.1.0-py3-none-any.whl
+```
+
+La bibliothèque partagée [rpg-kit](../../rpg-kit/README.md) est vendue dans `vendor/`
+et épinglée par sha256 ; `rpg-kit` n'est **jamais** déclaré dans les dépendances de
+`pyproject.toml` (nom libre sur PyPI : risque de confusion de dépendances). Toujours
+l'installer par son chemin exact comme ci-dessus, y compris après chaque
+`pip install -e` ; `tests/test_rpg_kit_origin.py` vérifie que la distribution installée
+est exactement cette roue. Mise à jour : `../rpg-kit/scripts/vendor.sh .` (nouvelle
+version de rpg-kit), puis reporter le sha256 ici, dans le Dockerfile et dans ce test.
 CLI : `.venv/bin/rpg-characters serve --host 127.0.0.1 --port 8002`.
 Tests : `.venv/bin/python -m pytest -q`.
 
