@@ -13,7 +13,7 @@ from sqlmodel import Field as SQLField, SQLModel, Session, select
 from .character import Character, StrictModel, UnsupportedMechanics
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
-from .identity import require_scope
+from rpg_kit.identity import require_scope
 from .mechanics import EDITION
 from .state_history import StateHistory
 

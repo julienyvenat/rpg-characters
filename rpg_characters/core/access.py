@@ -1,9 +1,12 @@
-"""Fresh fixed-origin hub checks and authenticated codex universe reads."""
+"""Fresh fixed-origin hub checks and authenticated codex universe reads.
+
+identity-check goes through ``rpg_kit.hub.HubClient`` and service token files through
+``rpg_kit.secrets.read_token_file``; any failure is ``DependencyUnavailable`` (503) for clients."""
 import json
-import os
-import stat
 
 import httpx
+from rpg_kit.hub import HubClient
+from rpg_kit.secrets import read_token_file
 
 from rpg_characters.config import trusted_origin
 
@@ -12,21 +15,12 @@ class DependencyUnavailable(Exception):
     pass
 
 
-def private_token(path):
+def service_token(path):
+    """Strict private token file (rpg_kit.secrets), re-read on every call for rotation."""
     try:
-        if path is None:
-            raise ValueError()
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
-                raise ValueError()
-            raw = file.read(16385)
-        token = raw.decode().strip()
-        if not token or len(raw) > 16384 or any(ch.isspace() for ch in token):
-            raise ValueError()
-        return token
+        return read_token_file(path)
     except Exception:
+        # PrivateFileError.reason (missing, insecure...) is not exposed to clients.
         raise DependencyUnavailable() from None
 
 
@@ -55,23 +49,23 @@ class AccessGateway:
         self.hub_token_file = settings.hub_token_file
         self.codex_token_file = settings.codex_token_file
         self.transport = transport
+        self.hub = HubClient(self.hub_origin, lambda: read_token_file(self.hub_token_file),
+                             development=settings.development, transport=transport)
 
     def check(self, principal, campaign, request_id):
         campaign = campaign or ''  # Exact hub04 contract; no campaign returns the empty string.
-        body = bounded_read(self.hub_origin, '/api/v1/identity/check',
-                            private_token(self.hub_token_file), request_id, self.transport,
-                            params={'subject': principal['sub'], 'campaign_ref': campaign})
-        if (not isinstance(body, dict) or body.get('subject') != principal['sub']
-                or body.get('campaign_ref') != campaign or type(body.get('active')) is not bool
-                or body.get('role') not in (None, 'gm', 'player')):
-            raise DependencyUnavailable()
-        if not body['active']:
+        try:
+            membership = self.hub.check(principal['sub'], campaign, request_id=request_id)
+        except Exception:
+            # HubUnavailable.reason (hub_forbidden, token_insecure...) is not exposed to clients.
+            raise DependencyUnavailable() from None
+        if not membership.active:
             return None
-        return body['role'] if campaign else 'active'
+        return membership.role if campaign else 'active'
 
     def universe(self, ref, edition, request_id, *, campaign_ref=None):
         body = bounded_read(self.codex_origin, '/api/v1/universes/' + ref.split('/')[-1],
-                            private_token(self.codex_token_file), request_id, self.transport,
+                            service_token(self.codex_token_file), request_id, self.transport,
                             params={'campaign_ref': campaign_ref} if campaign_ref else None)
         if isinstance(body, dict):
             body = body.get('data', body)
@@ -85,7 +79,7 @@ class AccessGateway:
         if claimed not in ('gm', 'player') or self.check(principal, campaign_ref, request_id) != claimed:
             raise LookupError('Not found')
         campaign = bounded_read(self.hub_origin, '/api/v1/campaigns/' + campaign_ref.split('/')[-1],
-                                private_token(self.hub_token_file), request_id, self.transport)
+                                service_token(self.hub_token_file), request_id, self.transport)
         if (not isinstance(campaign, dict) or campaign.get('id') != campaign_ref
                 or not isinstance(campaign.get('universe_ref'), str)
                 or campaign.get('edition_id') != edition):

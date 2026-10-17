@@ -4,7 +4,8 @@ Ticket 01. FastAPI, SQLModel, Python >=3.10, SQLite en développement/tests.
 PostgreSQL et migrations validés avant déploiement. Service indépendant,
 aucune lecture des bases rules/media/codex/hub ; appels REST ou MCP seulement.
 [Conventions communes](../../docs/conventions-inter-services.md) et
-[identité v1](../../docs/identity-v1.md) normatifs, sans paquet partagé.
+[identité v1](../../docs/identity-v1.md) normatifs ; vérification d'identité
+via la bibliothèque partagée [rpg-kit](../../rpg-kit/README.md) (roue vendue).
 
 ## Périmètre et sources
 

@@ -56,8 +56,11 @@ modifie les choix ou les métadonnées d'un propriétaire.
 - `CHARACTERS_CODEX_TOKEN_FILE` : token d'audience **rpg-codex**, scope
   `codex:read`, autorisé à lire l'univers demandé.
 
-Les fichiers sont relus pour chaque appel ; fichier régulier appartenant au
-processus, permissions privées, sans symlink, taille <=16 Kio. Aucun token
+Les fichiers sont relus pour chaque appel par `rpg_kit.secrets.read_token_file` :
+fichier régulier (ni lien symbolique ni FIFO, ouverture non bloquante) appartenant
+à l'UID du processus, mode 600 ou 400, taille <=16 Kio, jeton ASCII sans espace
+interne ; dossier contenant non lien symbolique, appartenant à cet UID ou à root,
+sans écriture groupe/autres ; chemins avec composant `.`, `..` ou vide refusés. Aucun token
 characters n'est transféré à hub/codex. Timeout borné, pas de redirection ou
 proxy d'environnement ; réponse structurée bornée. Aucun cache membership.
 `GET hub /api/v1/identity/check` suit le contrat actuel : campaign_ref vide

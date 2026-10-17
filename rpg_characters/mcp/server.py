@@ -11,8 +11,8 @@ import httpx
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
+from rpg_kit.secrets import read_token_file
 
-from rpg_characters.core.access import private_token
 from rpg_characters.core.observability import LOGGER
 
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
@@ -62,7 +62,7 @@ class RestBridge:
 
     def token(self, ctx):
         if self.transport == 'stdio':
-            return private_token(os.environ.get('RPG_TOKEN_FILE'))
+            return read_token_file(os.environ.get('RPG_TOKEN_FILE'))
         request = self.request(ctx)
         authorization = request.headers.get('Authorization', '') if request is not None else ''
         scheme, _, token = authorization.partition(' ')

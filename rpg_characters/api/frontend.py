@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from rpg_characters.core.rules import RulesError
 
 from rpg_characters.core.character import ABILITIES
-from rpg_characters.core.identity import require_scope
+from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
 from rpg_characters.core.sso import csrf
 from .frontend_forms import creation_form, label, submitted_choices
