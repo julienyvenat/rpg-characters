@@ -314,6 +314,8 @@ class CharacterRepository(StateHistory):
         request_hash = self._digest({'kind': 'choices', **value.model_dump()})
         with Session(self.engine) as session:
             character = self._owned(session, character_id, principal, 'characters:write')
+            if character.campaign_ref is not None:
+                raise UnsupportedMechanics('campaign_choices')
             adapter = self._adapter(catalog, principal['sub'], character)
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                           Revision.operation_id == operation)).first()

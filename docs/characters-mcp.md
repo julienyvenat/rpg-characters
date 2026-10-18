@@ -71,3 +71,8 @@ de secret, tokenfile relu/FIFO refusé et logs corrélés.
 Restent bloqués : détachement/suppression (hub 11), grant/use (codex 14),
 portrait (propriété côté media à trancher), skill checks (règle manquante).
 Revue indépendante requise avant tout PASS.
+
+Mêmes règles que REST : `rest` refusé au propriétaire et au joueur tiers,
+`initial_hp` est une déclaration MJ non prouvée, un MJ propriétaire de la
+fiche est classé « player » ; `check_bonus` signale `unsupported_feat_effects`
+pour les dons non modélisés ; rollback/choix refusés en campagne.

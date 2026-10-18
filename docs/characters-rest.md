@@ -82,6 +82,16 @@ rejeu avec une déclaration différente donne 409. Une fiche privée refuse (403
 requise) ; `skill/*` est indisponible (aucune table compétence→caractéristique
 dans le catalogue) et les effets de conditions non modélisés sont signalés.
 
+Sur une fiche de campagne, le propriétaire ne peut que monter de niveau :
+rollback et changement de choix sont refusés (422, décision : seule la
+progression lui est réservée). Les checks `ability/*` et `save/*` sont
+indisponibles (`unsupported_feat_effects`) si la fiche porte un don dont
+l'effet n'est pas modélisé (ex. Résilient).
+
+Repos : `initial_hp` est une déclaration du MJ, non prouvée par le serveur.
+Un MJ humain qui possède la fiche est classé « player » et ne peut donc pas
+déclarer de repos sur sa propre fiche.
+
 Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
 session), grant/use de capacités (codex 14), portrait (vérification de
 propriété côté media à trancher) et ajout/retrait d'objet (politique de don à

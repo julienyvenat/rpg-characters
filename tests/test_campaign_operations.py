@@ -4,7 +4,9 @@ from uuid import uuid4
 import pytest
 from dataclasses import replace
 from fastapi.testclient import TestClient
+from copy import deepcopy
 from sqlmodel import Session, select
+from rpg_characters.core.character import Character
 
 from rpg_characters.api.app import create_app
 
@@ -146,3 +148,42 @@ def test_check_bonus_is_computed_from_pinned_catalogue_for_owner_and_gm_only(api
     assert payload(mcp)['bonus'] == mod('strength') + proficiency
     access.roles.pop(('user/alice', CAMPAIGN))
     assert ask('ability/strength').status_code == 404
+
+
+def test_check_bonus_refuses_feats_with_unmodelled_effects(api):
+    client, token, store, access, snapshot, char, path, owner = attached(api)
+    with Session(store.engine) as session:
+        row = session.get(Character, char['id'])
+        data = deepcopy(row.data)
+        data['progression']['feats'].append({'ref': 'feat/resilient', 'choices': {}, 'spells': {}, 'increases': {'strength': 1}})
+        row.data = data
+        session.add(row)
+        session.commit()
+    for check in ('save/strength', 'save/dexterity', 'ability/strength'):
+        body = client.get(path + '/check-bonus', headers=owner, params={'check': check}).json()
+        assert body['bonus'] is None and body['unavailable'] == 'unsupported_feat_effects', check
+
+
+def test_owner_cannot_rollback_or_change_choices_in_campaign(api):
+    client, token, store, access, snapshot, char, path, owner = attached(api)
+    request = advance_request(snapshot, char, 2) | {'expected_version': 2}
+    assert client.post(path + '/level-up', headers=owner, json=request).status_code == 200
+    rollback = {'expected_version': 3, 'operation_id': str(uuid4()), 'target_version': 1}
+    assert client.post(path + '/rollback', headers=owner, json=rollback).status_code == 422
+    choices = {'expected_version': 3, 'operation_id': str(uuid4()), 'choices': char['data']['creation']['choices']}
+    assert client.patch(path + '/choices', headers=owner, json=choices).status_code == 422
+    assert client.get(path, headers=owner).json()['version'] == 3
+
+
+def test_mcp_refuses_rest_and_check_bonus_to_non_authorised_callers(game_api):
+    client, token, store, access, snapshot, char, path, owner = attached(game_api)
+    ident = path.split('/')[-1]
+    carol = headers(token, sub='user/carol', campaigns={CAMPAIGN: 'player'})
+    body = {'ident': ident, 'kind': 'short', 'expected_version': 2, 'operation_id': str(uuid4()),
+            'started_at': 0, 'ended_at': 3600, 'initial_hp': 1, 'sleep_seconds': 0}
+    for who in (owner, carol):
+        result = tool(client, 'rest', body, who)
+        assert result['isError'] and result['structuredContent']['error']['code'] in ('forbidden', 'not_found')
+    third = tool(client, 'check_bonus', {'ident': ident, 'check': 'save/strength'}, carol)
+    assert third['isError'] and third['structuredContent']['error']['code'] == 'forbidden'
+    assert client.get(path, headers=owner).json()['version'] == 2

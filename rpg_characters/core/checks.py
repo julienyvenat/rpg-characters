@@ -5,7 +5,7 @@ unavailable because the catalogue carries no skill-to-ability rule; nothing is g
 Active effects the adapter does not model (conditions, subclass/feat bonuses beyond the
 initiative feat) make the result unavailable instead of approximate.
 """
-from .combat import combat_snapshot
+from .combat import ORIGIN_FEATS, combat_snapshot
 from .mechanics import validate_snapshot
 
 
@@ -42,6 +42,14 @@ def check_bonus(character, snapshot, check):
         return unavailable('unknown_check')
     if character.state.get('conditions'):
         return unavailable('unsupported_condition_effects')
+    # Feats may grant save proficiencies or bonuses the adapter does not model (e.g. Resilient).
+    feats = [feat['ref'] for feat in progression['feats']]
+    for cls in progression['classes'].values():
+        feats.extend(cls.get('invocation_feats', []))
+        for choices in ('choices', 'additional', 'subclass_choices'):
+            feats.extend(cls.get(choices, {}).get('fighting_style', []))
+    if not set(feats) <= ORIGIN_FEATS | set(rules['feat_effects']):
+        return unavailable('unsupported_feat_effects')
     modifier = rules['ability_modifiers'].get(str(progression['abilities'][name]))
     if type(modifier) is not int:
         return unavailable('missing_ability_modifier_rule')

@@ -405,6 +405,9 @@ class StateHistory(ProgressionHistory):
             return result
 
     def rollback(self, principal, character_id, value, catalog):
+        with Session(self.engine) as session:
+            if self._owned(session, character_id, principal, 'characters:write').campaign_ref is not None:
+                raise UnsupportedMechanics('campaign_rollback')
         return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
 
     def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None):
