@@ -14,7 +14,7 @@ from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, SetCharacterCampaign, CampaignReceipt, CreationReceipt
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
 from rpg_characters.core.sso import csrf
 
 
@@ -112,6 +112,11 @@ def register_characters(app, settings, rules, *, access=None):
     def character(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.visible(principal, 'character/' + str(ident), request.state.request_id)
 
+    @app.get('/api/v1/characters/{ident}/check-bonus')
+    def check_bonus(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$'),
+                    lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        return repository.check_bonus(principal, 'character/' + str(ident), check, request.state.request_id)
+
     @app.patch('/api/v1/characters/{ident}')
     def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)
@@ -157,6 +162,12 @@ def register_characters(app, settings, rules, *, access=None):
         scope = 'characters:write' if value.get('kind') == 'initialize' else 'characters:state'
         version = authorize(request, principal, ident, scope)
         return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/rest')
+    def rest(request: Request, ident: UUID, value: RestDeclaration, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        # Only the campaign GM (human or GM service) declares a rest; players cannot.
+        version = authorize(request, principal, ident, 'characters:state')
+        return repository.declare_rest(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
 
     @app.post('/api/v1/characters/{ident}/inventory/operations')
     def inventory_operation(request: Request, ident: UUID, value: dict, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):

@@ -80,8 +80,12 @@ class SheetHistory:
         if character is None or character.owner_sub != actor:
             raise LookupError('Not found')
         if character.campaign_ref is not None:
-            raise UnsupportedMechanics('campaign_authorization')
+            self._campaign_owner(principal, character, scope)
         return character
+
+    def _campaign_owner(self, principal, character, scope):
+        """Owner-only access to a campaign sheet; the base core has no live membership provider."""
+        raise UnsupportedMechanics('campaign_authorization')
 
     @staticmethod
     def _payload(character):

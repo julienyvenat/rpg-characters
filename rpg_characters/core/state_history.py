@@ -91,6 +91,14 @@ class StateHistory(ProgressionHistory):
             raise UnsupportedMechanics('revision_migration')
         return adapter
 
+    def _campaign_owner(self, principal, character, scope):
+        # Mechanical changes on a campaign sheet stay with its human owner, whose
+        # current membership the provider re-checks; GM/service sources never edit it.
+        if self.state_authorizer is None:
+            return super()._campaign_owner(principal, character, scope)
+        if self.state_authorizer(principal, character, scope) != 'player':
+            raise LookupError('Not found')
+
     def _state_owned(self, session, character_id, principal, scope):
         if self.state_authorizer is None:
             character = self._owned(session, character_id, principal, scope)
@@ -399,17 +407,17 @@ class StateHistory(ProgressionHistory):
     def rollback(self, principal, character_id, value, catalog):
         return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
 
-    def operate(self, principal, character_id, value, catalog, *, server_context=None):
+    def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None):
         lang = catalog.get('lang', 'en')
         try:
-            return self._operate(principal, character_id, value, catalog, server_context)
+            return self._operate(principal, character_id, value, catalog, server_context, require_sources)
         except ValidationError:
             raise CreationValidationError([{
                 'code': 'invalid_state_operation', 'path': 'operation',
                 'message': 'Invalid state operation.' if lang == 'en' else 'Opération d’état invalide.',
             }]) from None
 
-    def _operate(self, principal, character_id, value, catalog, server_context=None):
+    def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None):
         request = Operation.validate_python(value)
         operation = request.operation()
         payload = request.model_dump()
@@ -418,6 +426,8 @@ class StateHistory(ProgressionHistory):
             # Inventory requires write; game counters require state.
             scope = 'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else 'characters:state'
             character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
+            if require_sources is not None and actor_source not in require_sources:
+                raise PermissionError('Forbidden')
             if request.kind == 'initialize':
                 self._actor(principal, 'characters:state')
             adapter = self._trusted(character, catalog)
@@ -428,6 +438,13 @@ class StateHistory(ProgressionHistory):
             if previous:
                 if previous.actor_sub != actor or previous.kind != 'state:' + request.kind or previous.request_sha256 != request_hash:
                     raise VersionConflict('Conflicting operation')
+                if server_context is not None and request.kind in ('short_rest', 'long_rest'):
+                    # A retry must restate the same declaration, not just reuse the operation id.
+                    stored = session.exec(select(StateEvidence).where(
+                        StateEvidence.character_id == character_id, StateEvidence.operation_id == operation)).first()
+                    if stored is None or any(stored.payload['trusted'].get(key) != value
+                                             for key, value in server_context.items() if key != 'rest_id'):
+                        raise VersionConflict('Conflicting rest declaration')
                 self._replay(session, character, adapter, through=previous.version)
                 return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
             if character.version != request.expected_version:

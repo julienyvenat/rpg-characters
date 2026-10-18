@@ -199,14 +199,24 @@ def create_mcp(app, *, transport='http'):
                             operation_id: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await state_call(ctx, 'add_condition', ident, expected_version, operation_id, 'add_condition', lang, ref=ref)
 
-    @server.tool(description='Demander un repos court/long, characters:state et receipt idempotent. Le core exige une preuve serveur de durée/temps/activité ; sans preuve ou capacité validée, aucun repos n’est appliqué.')
+    @server.tool(description='Déclarer un repos court/long : réservé au MJ de la campagne (humain ou service MJ), jamais au joueur. Le MJ fournit started_at/ended_at (secondes de jeu), initial_hp, sleep_seconds et au besoin light_activity_seconds, interruptions, resumed ; characters génère l’identifiant, valide contre les règles épinglées et journalise la déclaration comme preuve serveur. characters:state, version et UUID idempotent obligatoires.')
     async def rest(ident: UUID, kind: Literal['short', 'long'], expected_version: Annotated[int, Field(strict=True, ge=1)],
-                   operation_id: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
-        return await state_call(ctx, 'rest', ident, expected_version, operation_id, kind + '_rest', lang)
+                   operation_id: UUID, started_at: float, ended_at: float,
+                   initial_hp: Annotated[int, Field(strict=True, ge=0)],
+                   sleep_seconds: Annotated[int, Field(strict=True, ge=0)],
+                   ctx: Context, light_activity_seconds: Annotated[int, Field(strict=True, ge=0)] = 0,
+                   interruptions: list[str] | None = None, resumed: bool = False,
+                   lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'kind': kind, 'expected_version': expected_version, 'operation_id': str(operation_id),
+                'started_at': started_at, 'ended_at': ended_at, 'initial_hp': initial_hp,
+                'sleep_seconds': sleep_seconds, 'light_activity_seconds': light_activity_seconds,
+                'interruptions': interruptions or [], 'resumed': resumed}
+        return await bridge.invoke(ctx, 'rest', 'POST', '/api/v1/characters/' + str(ident) + '/rest', body=body, lang=lang)
 
-    @server.tool(description='Bonus d’un jet : capacité non encore exposée par le core, retourne une erreur contrôlée après contrôle de lecture complète. Aucun bonus estimé ou règle de prompt ; characters:read.')
+    @server.tool(description='Modificateur d’un jet, calculé depuis le catalogue rules épinglé de la fiche (propriétaire/MJ, characters:read). check : ability/<caractéristique>, save/<caractéristique>, initiative. Les compétences (skill/<nom>) et tout effet non modélisé renvoient bonus=null avec la raison dans unavailable ; aucun bonus estimé.')
     async def check_bonus(ident: UUID, check: str, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
-        return await bridge.invoke(ctx, 'check_bonus', 'GET', '/api/v1/characters/' + str(ident) + '/export', lang=lang, unsupported=True)
+        return await bridge.invoke(ctx, 'check_bonus', 'GET', '/api/v1/characters/' + str(ident) + '/check-bonus',
+                                   params={'check': check}, lang=lang)
 
     @server.tool(description='Équiper/déséquiper un item connu de l’inventaire ; propriétaire characters:write. body REST kind=equip avec ref/equipped/version/operation_id.')
     async def equip_item(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

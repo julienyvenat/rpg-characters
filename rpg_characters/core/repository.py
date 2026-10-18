@@ -6,6 +6,8 @@ from time import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from typing import Annotated, Literal
+
 from pydantic import Field, model_validator
 from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
@@ -53,6 +55,25 @@ class CampaignReceipt(SQLModel, table=True):
     request_sha256: str
     result: dict = SQLField(sa_column=Column(JSON, nullable=False))
     result_sha256: str
+
+
+class RestDeclaration(Mutation):
+    """Rest declared by the campaign GM; characters stamps it as the journalised server proof."""
+    kind: Literal['short', 'long']
+    started_at: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+    ended_at: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+    initial_hp: Annotated[int, Field(ge=0, le=1000000, strict=True)]
+    sleep_seconds: Annotated[int, Field(ge=0, le=10**7, strict=True)]
+    light_activity_seconds: Annotated[int, Field(ge=0, le=10**7, strict=True)] = 0
+    interruptions: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=32)
+    resumed: bool = False
+
+    def server_context(self):
+        # The rest id is generated here and never taken from a client field.
+        return {'rest_id': str(uuid4()), 'started_at': self.started_at, 'ended_at': self.ended_at,
+                'initial_hp': self.initial_hp, 'sleep_seconds': self.sleep_seconds,
+                'light_activity_seconds': self.light_activity_seconds,
+                'interruptions': list(self.interruptions), 'resumed': self.resumed}
 
 
 class UpdateChoices(Mutation):
@@ -152,6 +173,17 @@ class CharacterRepository(StateHistory):
             if full and permission != 'full':
                 raise PermissionError('Forbidden')
             return self.full(character) if permission == 'full' else self.public(character)
+
+    def check_bonus(self, principal, character_id, check, request_id):
+        from .checks import check_bonus
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            return check_bonus(character, self.combat_catalog(character), check)
 
     def page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
         require_scope(principal, 'characters:read')
@@ -306,6 +338,12 @@ class CharacterRepository(StateHistory):
             result = self._payload(character) | {'id': character_id, 'version': character.version}
             session.commit()
             return result
+
+    def declare_rest(self, principal, character_id, value, catalog):
+        operation = {'kind': value.kind + '_rest', 'expected_version': value.expected_version,
+                     'operation_id': value.operation_id}
+        return self.operate(principal, character_id, operation, catalog,
+                            server_context=value.server_context(), require_sources=('human_gm', 'agent'))
 
     def authorize_creation(self, principal, value, request_id):
         self.authorize_mutation(principal, request_id)

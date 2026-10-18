@@ -29,8 +29,9 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `apply_damage`, `heal`, `spend_slot`, `add_condition`, `rest` : opérations
   d'état avec UUID de fiche, expected_version et operation_id UUID explicites.
 - `equip_item`, `get_inventory`, `get_history`, `export_character`.
-- `check_bonus` : refus contrôlé après vérification de lecture complète ; le
-  core n'expose pas encore de contrat pour le bonus d'un jet donné.
+- `check_bonus` : initiative, `ability/<a>`, `save/<a>` (REST `/check-bonus`) ;
+  `skill/*` indisponible faute de table compétence→caractéristique.
+- `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
 
 Tous les outils privés exigent les scopes REST correspondants. La campagne
 est un filtre, jamais une preuve de droit. Joueur tiers : projection publique,
@@ -67,8 +68,6 @@ Protocole SDK HTTP réel par socket et stdio par sous-processus ; concordance
 REST, receipts partagés, fresh hub/revocation, scopes, masquage, FR/EN, absence
 de secret, tokenfile relu/FIFO refusé et logs corrélés.
 
-Blocages du ticket 07 maintenus : création production sans endpoint univers
-codex refusée, choix et progression de campagne indisponibles,
-portrait media/grant/use/session non exposés. `check_bonus` nécessite un contrat
-mécanique validé avant implémentation. Le ticket 08 complet n'est pas PASS
-avant résolution de ces dépendances et revue indépendante du commit MCP.
+Restent bloqués : détachement/suppression (hub 11), grant/use (codex 14),
+portrait (propriété côté media à trancher), skill checks (règle manquante).
+Revue indépendante requise avant tout PASS.

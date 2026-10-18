@@ -69,19 +69,23 @@ inactif : 403 ; fiche de campagne devenue invisible : 404.
 
 ## Limites et dépendances restantes
 
-Codex ne fournit actuellement aucun endpoint REST `/api/v1/universes/{id}`
-ni outil MCP get_universe (inspection des sources locales). Le client de
-vérification respecte le contrat utilisé par hub Dependencies.universe mais
-la création HTTP en production reste refusée 503 tant que codex ne livre pas
-ce contrat. Tests uniquement : gateway/univers explicites factices ; le hub
-et JWKS sont réels dans l'intégration de workspace.
+Création en campagne et univers : livrés par la tâche 14 (a98a79d, 99046f2).
 
-Les changements de choix/progression/rollback en campagne restent refusés
-par leur core privé (422) ; les lectures et compteurs autorisés sont disponibles. L'affectation/détachement, suppression
-logique avec vérification d'une session active, portrait et jobs media ne sont pas encore exposés. L'ajout/retrait arbitraire d'objet via
-la façade est refusé ; grant/use nécessitent contrats codex et effet mécanique
-contrôlé. Les opérations d'état prises en charge suivent les capacités de
-la version épinglée. Ces limitations empêchent un PASS du ticket complet.
+Progression en campagne : `level-up` est autorisé au seul propriétaire de la
+fiche (source `player` revérifiée auprès du hub) ; MJ, service et joueur tiers
+sont refusés. Repos : `POST /api/v1/characters/{id}/rest` (scope
+`characters:state`) est réservé au MJ humain ou au service MJ ; le serveur
+génère l'identifiant de repos, journalise la déclaration comme preuve et un
+rejeu avec une déclaration différente donne 409. Une fiche privée refuse (403).
+`GET /api/v1/characters/{id}/check-bonus?check=` calcule initiative,
+`ability/<a>` et `save/<a>` depuis le catalogue épinglé (lecture complète
+requise) ; `skill/*` est indisponible (aucune table compétence→caractéristique
+dans le catalogue) et les effets de conditions non modélisés sont signalés.
+
+Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
+session), grant/use de capacités (codex 14), portrait (vérification de
+propriété côté media à trancher) et ajout/retrait d'objet (politique de don à
+trancher, refus 422 maintenu).
 
 Validation : `.venv/bin/python -m pytest -q`. Intégration hub réel quand le
 dépôt frère rpg-hub est présent et les dépendances de l'extra `[integration]`
