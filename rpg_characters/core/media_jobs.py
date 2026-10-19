@@ -1,0 +1,77 @@
+"""Bounded media contract for owner-created character portraits."""
+import json
+from time import monotonic
+from uuid import UUID
+
+import httpx
+
+from rpg_characters.config import trusted_origin
+from .access import DependencyUnavailable, service_token
+
+
+class CharacterPortraitMedia:
+    def __init__(self, settings, *, transport=None):
+        self.origin = trusted_origin(settings.media_origin, settings.development)
+        self.token_file = settings.media_token_file
+        self.transport = transport
+
+    def _request(self, path, owner, campaign, request_id, *, image=None, binary=False):
+        token = service_token(self.token_file)
+        body = {'owner_sub': owner, 'campaign_ref': campaign}
+        if image is not None:
+            body['image'] = image
+        deadline = monotonic() + 10
+        limit = 20 * 1024 * 1024 if binary else 8192
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False, trust_env=False,
+                              transport=self.transport) as client:
+                with client.stream('POST', self.origin + path, json=body,
+                                   headers={'Authorization': 'Bearer ' + token,
+                                            'X-Request-ID': request_id,
+                                            'Accept': 'image/png, image/jpeg' if binary else 'application/json',
+                                            'Accept-Encoding': 'identity'}) as response:
+                    expected = (200,) if binary else ((202,) if image is not None else (200,))
+                    media_type = response.headers.get('content-type', '').split(';')[0]
+                    if (response.status_code not in expected or
+                            response.headers.get('content-encoding', 'identity') != 'identity' or
+                            (media_type not in ('image/png', 'image/jpeg') if binary else media_type != 'application/json')):
+                        raise DependencyUnavailable()
+                    raw = bytearray()
+                    for chunk in response.iter_bytes():
+                        if monotonic() > deadline or len(raw) + len(chunk) > limit:
+                            raise DependencyUnavailable()
+                        raw.extend(chunk)
+            if binary:
+                if not raw: raise DependencyUnavailable()
+                return bytes(raw), media_type
+            result = json.loads(raw)
+            if (not isinstance(result, dict) or set(result) - {'id', 'status', 'asset_ids', 'error_code',
+                    'created_at', 'updated_at', 'provider', 'model', 'cost_estimate', 'segments'}
+                    or not isinstance(result.get('id'), str)
+                    or result.get('id') != 'job/' + str(UUID(result['id'].removeprefix('job/')))
+                    or result.get('status') not in ('queued', 'running', 'done', 'failed')
+                    or not isinstance(result.get('asset_ids'), list)):
+                raise DependencyUnavailable()
+            return result
+        except Exception:
+            raise DependencyUnavailable() from None
+
+    def create(self, owner, campaign, prompt, lang, request_id):
+        return self._request('/api/v1/character-portraits/jobs', owner, campaign, request_id,
+                             image={'type': 'portrait', 'prompt': prompt, 'width': 1024,
+                                    'height': 1024, 'lang': lang})
+
+    def status(self, owner, campaign, job_id, request_id):
+        canonical = str(UUID(job_id))
+        result = self._request('/api/v1/character-portraits/jobs/' + canonical + '/status',
+                               owner, campaign, request_id)
+        if result['id'] != 'job/' + canonical:
+            raise DependencyUnavailable()
+        return result
+
+    def file(self, owner, campaign, asset_ref, request_id):
+        asset_id = asset_ref.removeprefix('media:asset/')
+        if asset_ref != 'media:asset/' + str(UUID(asset_id)):
+            raise ValueError('Invalid portrait reference')
+        return self._request('/api/v1/assets/' + asset_id + '/character-portrait-file',
+                             owner, campaign, request_id, binary=True)

@@ -14,6 +14,7 @@ from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.media import PortraitMedia
+from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
 from rpg_characters.core.sso import csrf
@@ -47,6 +48,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                     or not secrets.compare_digest(csrf(cookie), request.headers.get('X-CSRF-Token', ''))):
                 raise HTTPException(403)
         return principal
+
+    register_portrait_jobs(app, settings, repository, mutation=mutation, media_transport=media_transport)
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,

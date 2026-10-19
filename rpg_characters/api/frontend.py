@@ -399,5 +399,6 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
 
-    register_portrait(app, principal=principal, form_data=form_data, one=one, rest=rest,
+    register_portrait(app, principal=principal, actor_or_login=actor_or_login,
+                      form_data=form_data, one=one, rest=rest, render=render,
                       failure=failure, language=language, headers=HEADERS)

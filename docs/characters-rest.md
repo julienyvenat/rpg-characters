@@ -104,11 +104,26 @@ Un MJ humain qui possède la fiche est classé « player » et ne peut donc pas
 déclarer de repos sur sa propre fiche.
 
 Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
-session), grant/use de capacités (codex 14), génération automatique du portrait depuis characters et son exposition dans
-l'interface (association REST/MCP livrée en tâche 15) ; ajout/retrait d'objet (politique de don à
+session), grant/use de capacités (codex 14) et ajout/retrait d'objet (politique de don à
 trancher, refus 422 maintenu).
 
 Validation : `.venv/bin/python -m pytest -q`. Intégration hub réel quand le
 dépôt frère rpg-hub est présent et les dépendances de l'extra `[integration]`
 sont installées. Fixtures SRD attribuées réelles, signatures RSA, projection,
 revocation/exclusion/retry, concurrence optimiste, CSRF/Origin, bornes/erreurs.
+
+## Génération et lecture privées de portrait pour l'UI
+
+`POST /api/v1/characters/{uuid}/portrait-jobs` accepte un prompt borné du
+propriétaire humain sous `characters:write` et retourne le job Media (202).
+`GET /api/v1/characters/{uuid}/portrait-jobs/{job_uuid}` suit le job pour ce
+propriétaire. `GET /api/v1/characters/{uuid}/portrait-image` sert l'image déjà
+associée sous `characters:read`, au propriétaire seulement, avec no-store et
+nosniff. Les autres lecteurs de la fiche ne reçoivent pas le fichier privé.
+
+Characters déduit l'identité propriétaire et la campagne de la fiche avec
+autorisation Hub fraîche avant et après l'appel Media. Son jeton `aud=rpg-media`
+doit porter `media:generate` et `media:read` ; Media revalide le propriétaire,
+la campagne et l'identité service. Le job est créé au nom du joueur, uniquement
+avec un modèle approuvé et gratuit au prix garanti nul. Aucun modèle gratuit :
+aucun job, et l'association d'un portrait existant reste disponible.

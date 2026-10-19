@@ -272,6 +272,15 @@ class CharacterRepository(StateHistory):
             session.commit()
             return result
 
+    def portrait_owner_context(self, principal, character_id, *, write=False):
+        """Fresh character authority for media operations; never trust browser owner fields."""
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(
+                session, character_id, principal, 'characters:write' if write else 'characters:read')
+            if source != 'player' or actor != character.owner_sub:
+                raise PermissionError('Forbidden')
+            return actor, character.campaign_ref, character.portrait_asset
+
     def portrait_context(self, principal, character_id, value):
         with Session(self.engine) as session:
             character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
