@@ -31,6 +31,9 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
   suivi du job, association REST de l'asset terminé et affichage privé depuis
   une route Characters authentifiée. Media revalide propriétaire, campagne, type
   et job terminé ; le navigateur ne reçoit ni jeton media ni URL de fichier media.
+  En campagne, un membre tiers voit sur la fiche le portrait révélé par Media ;
+  le retrait de la révélation supprime l'image et sa référence de la projection
+  publique. La preuve de lecture ne permet pas d'associer l'asset à une fiche.
 
 Les formulaires n'acceptent ni JSON d'état libre ni propriétaire/derived/
 provenance fournis par le navigateur. Un retry UI/REST partage son receipt.
@@ -84,4 +87,4 @@ pas encore proposées par ces écrans. Sans modèle image gratuit approuvé, la
 génération échoue sans dépense ; l'association d'un portrait existant reste possible. Les fiches déjà initialisées sur l'ancien catalogue 1.2 n'offrent pas
 la progression, refusée par le core ; aucune migration silencieuse vers 1.3.
 Les versions compatibles adoptées explicitement restent gouvernées par le core.
-Ces limites et les dépendances 07/08 empêchent un PASS du ticket 09 complet.
+Ces limites ne modifient pas les contrôles de création ou de progression.

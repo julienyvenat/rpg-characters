@@ -75,3 +75,50 @@ class CharacterPortraitMedia:
             raise ValueError('Invalid portrait reference')
         return self._request('/api/v1/assets/' + asset_id + '/character-portrait-file',
                              owner, campaign, request_id, binary=True)
+
+    def _revealed(self, viewer, campaign, asset_ref, request_id, *, binary=False):
+        asset_id = asset_ref.removeprefix('media:asset/')
+        if asset_ref != 'media:asset/' + str(UUID(asset_id)) or not campaign:
+            raise ValueError('Invalid revealed portrait context')
+        suffix = 'character-revealed-portrait-file' if binary else 'character-revealed-portrait-status'
+        token = service_token(self.token_file)
+        deadline = monotonic() + 10
+        limit = 20 * 1024 * 1024 if binary else 8192
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False, trust_env=False,
+                              transport=self.transport) as client:
+                with client.stream('POST', self.origin + '/api/v1/assets/' + asset_id + '/' + suffix,
+                                   json={'viewer_sub': viewer, 'campaign_ref': campaign},
+                                   headers={'Authorization': 'Bearer ' + token,
+                                            'X-Request-ID': request_id,
+                                            'Accept': 'image/png, image/jpeg' if binary else 'application/json',
+                                            'Accept-Encoding': 'identity'}) as response:
+                    if response.status_code == 404:
+                        return None
+                    media_type = response.headers.get('content-type', '').split(';')[0]
+                    if (response.status_code != 200
+                            or response.headers.get('content-encoding', 'identity') != 'identity'
+                            or (media_type not in ('image/png', 'image/jpeg') if binary
+                                else media_type != 'application/json')):
+                        raise DependencyUnavailable()
+                    raw = bytearray()
+                    for chunk in response.iter_bytes():
+                        if monotonic() > deadline or len(raw) + len(chunk) > limit:
+                            raise DependencyUnavailable()
+                        raw.extend(chunk)
+            if binary:
+                if not raw:
+                    raise DependencyUnavailable()
+                return bytes(raw), media_type
+            result = json.loads(raw)
+            if result != {'asset_ref': asset_ref, 'revealed': True}:
+                raise DependencyUnavailable()
+            return True
+        except Exception:
+            raise DependencyUnavailable() from None
+
+    def revealed(self, viewer, campaign, asset_ref, request_id):
+        return self._revealed(viewer, campaign, asset_ref, request_id) is True
+
+    def revealed_file(self, viewer, campaign, asset_ref, request_id):
+        return self._revealed(viewer, campaign, asset_ref, request_id, binary=True)

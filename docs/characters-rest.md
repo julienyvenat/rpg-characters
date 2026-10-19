@@ -127,3 +127,18 @@ doit porter `media:generate` et `media:read` ; Media revalide le propriétaire,
 la campagne et l'identité service. Le job est créé au nom du joueur, uniquement
 avec un modèle approuvé et gratuit au prix garanti nul. Aucun modèle gratuit :
 aucun job, et l'association d'un portrait existant reste disponible.
+
+## Portrait révélé en campagne
+
+La projection publique de `GET /api/v1/characters` et
+`GET /api/v1/characters/{uuid}` inclut `portrait_asset` et
+`portrait_revealed: true` seulement si Media atteste la révélation de l'asset
+pour ce lecteur humain, membre actuel de la campagne. Une image non révélée
+reste absente de la projection. Cette preuve de lisibilité ne sert jamais à
+associer un portrait : l'association exige toujours la preuve de propriété.
+
+`GET /api/v1/characters/{uuid}/revealed-portrait-image` sert PNG/JPEG aux
+membres actuels si l'asset est toujours révélé, avec no-store et nosniff.
+Characters revérifie fiche et appartenance après l'appel ; Media vérifie à
+nouveau droits Hub du lecteur et du service, campagne, type et révélation.
+Un retrait de visibilité coupe immédiatement la lecture suivante.

@@ -94,6 +94,33 @@ def test_portrait_assignment_uses_real_media_proof_and_server_sheet_owner(real_h
             assert revealed.status_code == 200
             assert media.get('/api/v1/assets/' + other_uuid, headers=auth['alice']).status_code == 200
 
+            public_owner = characters.post('/api/v1/characters', headers=chars_auth['admin'], json={
+                'name': 'Revealed portrait hero', 'expected_version': 0,
+                'operation_id': str(uuid4()), 'choices': valid_choices(progression_snapshot)})
+            assert public_owner.status_code == 201, public_owner.text
+            public_id = public_owner.json()['id'].split('/')[-1]
+            with Session(characters.app.state.characters.engine) as db:
+                sheet = db.get(Character, 'character/' + public_id)
+                sheet.campaign_ref = campaign
+                db.add(sheet)
+                db.commit()
+            linked = characters.patch('/api/v1/characters/' + public_id + '/portrait',
+                                      headers=chars_auth['admin'], json={
+                'asset_ref': other, 'expected_version': 1, 'operation_id': str(uuid4())})
+            assert linked.status_code == 200, linked.text
+            viewer_path = '/api/v1/characters/' + public_id
+            public = characters.get(viewer_path, headers=chars_auth['alice'])
+            assert public.status_code == 200 and public.json()['portrait_asset'] == other, public.text
+            assert public.json()['portrait_revealed'] is True
+            public_image = characters.get(viewer_path + '/revealed-portrait-image', headers=chars_auth['alice'])
+            assert public_image.status_code == 200 and public_image.content.startswith(b'\x89PNG')
+            hidden = media.patch('/api/v1/assets/' + other_uuid + '/visibility', headers=auth['admin'], json={
+                'operation_id': str(uuid4()), 'expected_version': 2, 'revealed': False})
+            assert hidden.status_code == 200, hidden.text
+            assert 'portrait_asset' not in characters.get(viewer_path, headers=chars_auth['alice']).json()
+            assert characters.get(viewer_path + '/revealed-portrait-image',
+                                  headers=chars_auth['alice']).status_code == 404
+
             for scope, asset_ref in ((None, private), (campaign, scoped)):
                 path = '/api/v1/characters/' + ids[scope] + '/portrait'
                 body = {'asset_ref': asset_ref, 'expected_version': 1, 'operation_id': str(uuid4())}

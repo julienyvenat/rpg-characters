@@ -1,4 +1,5 @@
 {% if character.portrait_asset and owner %}<figure class="portrait"><img src="/api/v1/characters/{{ ident }}/portrait-image" alt="{{ t.portrait_current }}" loading="lazy"><figcaption>{{ t.portrait_current }}</figcaption></figure>{% endif %}
+{% if character.portrait_revealed and not owner %}<figure class="portrait"><img src="/api/v1/characters/{{ ident }}/revealed-portrait-image" alt="{{ t.portrait_current }}" loading="lazy"><figcaption>{{ t.portrait_current }}</figcaption></figure>{% endif %}
 {% if profile_owner %}
 <details class="no-print"><summary>{{ t.portrait_associate }}</summary>
 {% if character.portrait_asset %}<p>{{ t.portrait_current }} : <code>{{ character.portrait_asset }}</code></p>{% endif %}

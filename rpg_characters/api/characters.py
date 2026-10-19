@@ -14,6 +14,7 @@ from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.media import PortraitMedia
+from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
@@ -23,12 +24,14 @@ from rpg_characters.core.sso import csrf
 def register_characters(app, settings, rules, *, access=None, media_transport=None):
     access = access or AccessGateway(settings)
     media = PortraitMedia(settings, transport=media_transport)
+    portrait_media = CharacterPortraitMedia(settings, transport=media_transport)
     # Establish the catalog cache schema before concurrent requests reach lazy reads.
     SQLModel.metadata.create_all(rules.engine, tables=[PinnedMechanics.__table__])
     engine = create_engine('sqlite:///' + str(settings.data_dir / 'characters.sqlite'),
                            connect_args={'check_same_thread': False})
     repository = CharacterRepository(engine, access, combat_catalog=lambda character: get_mechanics(
-        rules, character.edition_id, 'en', version=character.adapter_version))
+        rules, character.edition_id, 'en', version=character.adapter_version),
+        portrait_visibility=portrait_media.revealed)
     app.state.characters = repository
     app.state.media = media
 

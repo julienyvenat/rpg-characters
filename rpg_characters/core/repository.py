@@ -129,9 +129,10 @@ class CreationReceipt(SQLModel, table=True):
 
 
 class CharacterRepository(StateHistory):
-    def __init__(self, engine, access, combat_catalog=None):
+    def __init__(self, engine, access, combat_catalog=None, portrait_visibility=None):
         self.access = access
         self.combat_catalog = combat_catalog
+        self.portrait_visibility = portrait_visibility
         super().__init__(engine, state_authorizer=self.state_permission)
         SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__])
 
@@ -161,13 +162,18 @@ class CharacterRepository(StateHistory):
             result['combat'] = combat_snapshot(character, self.combat_catalog(character))
         return result
 
-    @staticmethod
-    def public(character):
+    def public(self, character, principal, request_id):
         origin = character.data.get('creation', character.data)
-        return {'id': character.id, 'name': character.name,
+        result = {'id': character.id, 'name': character.name,
                 'description_public': character.description_public,
                 'level': character.derived.get('total_level', origin.get('level')),
                 'class_ref': origin.get('class_ref'), 'species_ref': origin.get('species_ref')}
+        if (character.portrait_asset and character.campaign_ref and self.portrait_visibility
+                and self.portrait_visibility(principal['sub'], character.campaign_ref,
+                                             character.portrait_asset, request_id)):
+            result['portrait_asset'] = character.portrait_asset
+            result['portrait_revealed'] = True
+        return result
 
     def permission(self, character, principal, request_id):
         require_scope(principal, 'characters:read')
@@ -191,7 +197,7 @@ class CharacterRepository(StateHistory):
                 raise LookupError('Not found')
             if full and permission != 'full':
                 raise PermissionError('Forbidden')
-            return self.full(character) if permission == 'full' else self.public(character)
+            return self.full(character) if permission == 'full' else self.public(character, principal, request_id)
 
     def check_bonus(self, principal, character_id, check, request_id):
         from .checks import check_bonus
@@ -220,8 +226,10 @@ class CharacterRepository(StateHistory):
             for row in session.exec(query):
                 permission = self.permission(row, principal, request_id)
                 if permission:
-                    authorized.append(self.full(row) if permission == 'full' else self.public(row))
-            return {'items': authorized[offset:offset + limit], 'total': len(authorized),
+                    authorized.append((row, permission))
+            items = [self.full(row) if permission == 'full' else self.public(row, principal, request_id)
+                     for row, permission in authorized[offset:offset + limit]]
+            return {'items': items, 'total': len(authorized),
                     'limit': limit, 'offset': offset}
 
     def authorize_mutation(self, principal, request_id, *, character_id=None, scope='characters:write'):
@@ -280,6 +288,19 @@ class CharacterRepository(StateHistory):
             if source != 'player' or actor != character.owner_sub:
                 raise PermissionError('Forbidden')
             return actor, character.campaign_ref, character.portrait_asset
+
+    def portrait_revealed_context(self, principal, character_id, request_id):
+        """Resolve a campaign portrait for a human viewer; Media decides visibility."""
+        require_scope(principal, 'characters:read')
+        if principal['token_use'] != 'user':
+            raise PermissionError('Forbidden')
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            if character is None or self.permission(character, principal, request_id) is None:
+                raise LookupError('Not found')
+            if not character.campaign_ref or not character.portrait_asset:
+                raise LookupError('Not found')
+            return principal['sub'], character.campaign_ref, character.portrait_asset
 
     def portrait_context(self, principal, character_id, value):
         with Session(self.engine) as session:

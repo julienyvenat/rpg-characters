@@ -50,3 +50,16 @@ def register_portrait_jobs(app, settings, repository, *, mutation, media_transpo
             raise HTTPException(409)
         return Response(content, media_type=media_type,
                         headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    @app.get('/api/v1/characters/{ident}/revealed-portrait-image')
+    def revealed_portrait_image(request: Request, ident: UUID, principal=Depends(read_principal)):
+        character_id = 'character/' + str(ident)
+        context = repository.portrait_revealed_context(principal, character_id, request.state.request_id)
+        result = media.revealed_file(*context, request.state.request_id)
+        if result is None:
+            raise HTTPException(404)
+        if repository.portrait_revealed_context(principal, character_id, request.state.request_id) != context:
+            raise HTTPException(409)
+        content, media_type = result
+        return Response(content, media_type=media_type,
+                        headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
