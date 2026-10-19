@@ -50,3 +50,7 @@ visibilité. Ticket media11 créé ; contrat non encore implémenté. Le propri�
 attendu doit venir de la fiche autorisée, et media doit comparer sa propre
 valeur Asset.owner_sub. Un asset révélé d'un tiers doit être refusé. Identité
 serveur dédiée à media, sans retransmission du JWT d'audience characters.
+
+## Actualisation 2026-10-19
+
+Le contrat media11 est désormais livré et revu PASS. Characters15 consomme son attestation dans `PATCH /api/v1/characters/{uuid}/portrait` et `set_character_portrait`, avec propriétaire de la fiche dérivé côté serveur, version/reçu et intégration réelle Hub/media. Rapport : [review-15](review-15.md). L’interface portrait du ticket09 reste à implémenter.
