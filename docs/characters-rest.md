@@ -11,7 +11,7 @@ repli sur le cookie (comme codex).
 Routes livrées : systems/schema/creation-options/ability-rolls ; création,
 liste filtrée par univers/campagne, fiche, modification des métadonnées, remplacement des choix au niveau 1
 avant initialisation de l'état, level-up, rollback, opérations d'état, equip,
-inventaire, historique, export JSON. Le catalogue de création est explicitement
+inventaire, historique, export JSON et association de portrait media. Le catalogue de création est explicitement
 épinglé à la version progression revue ; les mutations d'une fiche reprennent
 sa version de catalogue enregistrée. Aucun upgrade implicite.
 
@@ -37,6 +37,13 @@ Null, propriétaire, campagne, portrait et tout champ supplémentaire refusés.
 CAS, révision mécanique inchangée et receipt du résultat historique partagent
 la transaction ; replay ne restaure pas les anciens compteurs/métadonnées.
 
+`PATCH /api/v1/characters/{uuid}/portrait` associe `media:asset/<uuid>` avec
+`expected_version` et `operation_id`. Le propriétaire humain seul peut le faire.
+Characters dérive propriétaire et campagne de la fiche, demande une attestation
+REST au service media sous son jeton dédié, revérifie les droits et pose la
+référence sous CAS avec reçu historique. Le rejeu exige une nouvelle attestation.
+Voir [contrat portrait](character-portrait.md).
+
 Les opérations d'état de campagne sont maintenant autorisées au propriétaire
 membre courant, au MJ humain et au service MJ avec scope characters:state.
 Le provider serveur revérifie compte/service actif et rôle de campagne live
@@ -55,6 +62,10 @@ modifie les choix ou les métadonnées d'un propriétaire.
 - `CHARACTERS_CODEX_ORIGIN` : origine fixe pour la vérification d'univers.
 - `CHARACTERS_CODEX_TOKEN_FILE` : token d'audience **rpg-codex**, scope
   `codex:read`, autorisé à lire l'univers demandé.
+- `CHARACTERS_MEDIA_ORIGIN` : origine fixe HTTPS du service media.
+- `CHARACTERS_MEDIA_TOKEN_FILE` : jeton de service Hub **audience rpg-media**,
+  `sub=service/characters`, scope `media:read`, global_membership pour les
+  portraits privés et allocation gm pour les campagnes concernées.
 
 Les fichiers sont relus pour chaque appel par `rpg_kit.secrets.read_token_file` :
 fichier régulier (ni lien symbolique ni FIFO, ouverture non bloquante) appartenant
@@ -93,8 +104,8 @@ Un MJ humain qui possède la fiche est classé « player » et ne peut donc pas
 déclarer de repos sur sa propre fiche.
 
 Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
-session), grant/use de capacités (codex 14), portrait (vérification de
-propriété côté media décidée, contrat media11 attendu) et ajout/retrait d'objet (politique de don à
+session), grant/use de capacités (codex 14), génération automatique du portrait depuis characters et son exposition dans
+l'interface (association REST/MCP livrée en tâche 15) ; ajout/retrait d'objet (politique de don à
 trancher, refus 422 maintenu).
 
 Validation : `.venv/bin/python -m pytest -q`. Intégration hub réel quand le

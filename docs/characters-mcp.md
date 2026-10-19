@@ -69,7 +69,7 @@ REST, receipts partagés, fresh hub/revocation, scopes, masquage, FR/EN, absence
 de secret, tokenfile relu/FIFO refusé et logs corrélés.
 
 Restent bloqués : détachement/suppression (hub 11), grant/use (codex 14),
-portrait (propriété côté media décidée, contrat media11 attendu), skill checks (règle manquante).
+affichage/génération du portrait dans l'interface (outil `set_character_portrait` livré en tâche 15), skill checks (règle manquante).
 Revue indépendante requise avant tout PASS.
 
 Mêmes règles que REST : `rest` refusé au propriétaire et au joueur tiers,
