@@ -13,6 +13,7 @@ from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
 
 from .character import Character, StrictModel, UnsupportedMechanics
+from .access import DependencyUnavailable
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
@@ -129,10 +130,12 @@ class CreationReceipt(SQLModel, table=True):
 
 
 class CharacterRepository(StateHistory):
-    def __init__(self, engine, access, combat_catalog=None, portrait_visibility=None):
+    def __init__(self, engine, access, combat_catalog=None, portrait_visibility=None,
+                 portrait_visibility_batch=None):
         self.access = access
         self.combat_catalog = combat_catalog
         self.portrait_visibility = portrait_visibility
+        self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
         SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__])
 
@@ -162,16 +165,36 @@ class CharacterRepository(StateHistory):
             result['combat'] = combat_snapshot(character, self.combat_catalog(character))
         return result
 
-    def public(self, character, principal, request_id):
+    def public(self, character, principal, request_id, *, portrait_revealed=None):
         origin = character.data.get('creation', character.data)
         result = {'id': character.id, 'name': character.name,
                 'description_public': character.description_public,
                 'level': character.derived.get('total_level', origin.get('level')),
                 'class_ref': origin.get('class_ref'), 'species_ref': origin.get('species_ref')}
-        if (character.portrait_asset and character.campaign_ref and self.portrait_visibility
-                and self.portrait_visibility(principal['sub'], character.campaign_ref,
-                                             character.portrait_asset, request_id)):
+        if (self._portrait_revealed(character, principal, request_id)
+                if portrait_revealed is None else portrait_revealed):
             result['portrait_asset'] = character.portrait_asset
+            result['portrait_revealed'] = True
+        return result
+
+    def _portrait_revealed(self, character, principal, request_id):
+        if (not character.portrait_asset or not character.campaign_ref
+                or not self.portrait_visibility or principal['token_use'] != 'user'):
+            return False
+        try:
+            return self.portrait_visibility(principal['sub'], character.campaign_ref,
+                                            character.portrait_asset, request_id)
+        except DependencyUnavailable:
+            # A portrait is optional; a Media outage must not hide the sheet.
+            return False
+
+    def view(self, character, permission, principal, request_id, *, portrait_revealed=None):
+        if permission != 'full':
+            return self.public(character, principal, request_id, portrait_revealed=portrait_revealed)
+        result = self.full(character)
+        if (character.owner_sub != principal['sub'] and
+                (self._portrait_revealed(character, principal, request_id)
+                 if portrait_revealed is None else portrait_revealed)):
             result['portrait_revealed'] = True
         return result
 
@@ -197,7 +220,7 @@ class CharacterRepository(StateHistory):
                 raise LookupError('Not found')
             if full and permission != 'full':
                 raise PermissionError('Forbidden')
-            return self.full(character) if permission == 'full' else self.public(character, principal, request_id)
+            return self.full(character) if full else self.view(character, permission, principal, request_id)
 
     def check_bonus(self, principal, character_id, check, request_id):
         from .checks import check_bonus
@@ -227,8 +250,21 @@ class CharacterRepository(StateHistory):
                 permission = self.permission(row, principal, request_id)
                 if permission:
                     authorized.append((row, permission))
-            items = [self.full(row) if permission == 'full' else self.public(row, principal, request_id)
-                     for row, permission in authorized[offset:offset + limit]]
+            selected = authorized[offset:offset + limit]
+            visible_portraits = set()
+            if self.portrait_visibility_batch and principal['token_use'] == 'user':
+                entries = [{'asset_ref': row.portrait_asset, 'campaign_ref': row.campaign_ref}
+                           for row, _ in selected if row.owner_sub != principal['sub']
+                           and row.portrait_asset and row.campaign_ref]
+                if entries:
+                    try:
+                        visible_portraits = self.portrait_visibility_batch(principal['sub'], entries, request_id)
+                    except DependencyUnavailable:
+                        pass
+            items = [self.view(row, permission, principal, request_id,
+                               portrait_revealed=(row.portrait_asset in visible_portraits
+                                                  if self.portrait_visibility_batch else None))
+                     for row, permission in selected]
             return {'items': items, 'total': len(authorized),
                     'limit': limit, 'offset': offset}
 

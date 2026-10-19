@@ -31,7 +31,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                            connect_args={'check_same_thread': False})
     repository = CharacterRepository(engine, access, combat_catalog=lambda character: get_mechanics(
         rules, character.edition_id, 'en', version=character.adapter_version),
-        portrait_visibility=portrait_media.revealed)
+        portrait_visibility=portrait_media.revealed,
+        portrait_visibility_batch=portrait_media.revealed_batch)
     app.state.characters = repository
     app.state.media = media
 

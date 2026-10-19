@@ -142,3 +142,6 @@ membres actuels si l'asset est toujours révélé, avec no-store et nosniff.
 Characters revérifie fiche et appartenance après l'appel ; Media vérifie à
 nouveau droits Hub du lecteur et du service, campagne, type et révélation.
 Un retrait de visibilité coupe immédiatement la lecture suivante.
+Les listes vérifient les portraits de la page par un seul appel Media borné à
+200 entrées. Si Media est indisponible, la fiche et la liste restent lisibles
+sans portrait révélé ; la route d'image refuse alors la lecture.

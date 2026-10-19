@@ -122,3 +122,44 @@ class CharacterPortraitMedia:
 
     def revealed_file(self, viewer, campaign, asset_ref, request_id):
         return self._revealed(viewer, campaign, asset_ref, request_id, binary=True)
+
+    def revealed_batch(self, viewer, entries, request_id):
+        """One bounded visibility check for a page, including multiple campaigns."""
+        if len(entries) > 200:
+            raise ValueError('Too many portraits')
+        requested = set()
+        for entry in entries:
+            asset_ref = entry['asset_ref']
+            asset_id = asset_ref.removeprefix('media:asset/')
+            if asset_ref != 'media:asset/' + str(UUID(asset_id)) or not entry['campaign_ref']:
+                raise ValueError('Invalid portrait reference')
+            requested.add(asset_ref)
+        token = service_token(self.token_file)
+        deadline = monotonic() + 10
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False, trust_env=False,
+                              transport=self.transport) as client:
+                with client.stream('POST', self.origin + '/api/v1/character-revealed-portraits/status',
+                                   json={'viewer_sub': viewer, 'entries': entries},
+                                   headers={'Authorization': 'Bearer ' + token,
+                                            'X-Request-ID': request_id,
+                                            'Accept': 'application/json',
+                                            'Accept-Encoding': 'identity'}) as response:
+                    if (response.status_code != 200 or
+                            response.headers.get('content-encoding', 'identity') != 'identity' or
+                            response.headers.get('content-type', '').split(';')[0] != 'application/json'):
+                        raise DependencyUnavailable()
+                    raw = bytearray()
+                    for chunk in response.iter_bytes():
+                        if monotonic() > deadline or len(raw) + len(chunk) > 32768:
+                            raise DependencyUnavailable()
+                        raw.extend(chunk)
+            result = json.loads(raw)
+            if (not isinstance(result, dict) or set(result) != {'revealed_asset_refs'}
+                    or not isinstance(result['revealed_asset_refs'], list)
+                    or any(not isinstance(ref, str) or ref not in requested
+                           for ref in result['revealed_asset_refs'])):
+                raise DependencyUnavailable()
+            return set(result['revealed_asset_refs'])
+        except Exception:
+            raise DependencyUnavailable() from None
