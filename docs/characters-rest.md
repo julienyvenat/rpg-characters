@@ -145,3 +145,8 @@ Un retrait de visibilité coupe immédiatement la lecture suivante.
 Les listes vérifient les portraits de la page par un seul appel Media borné à
 200 entrées. Si Media est indisponible, la fiche et la liste restent lisibles
 sans portrait révélé ; la route d'image refuse alors la lecture.
+
+Lorsqu'une fiche privée rejoint une campagne, son association à un portrait
+Media privé est retirée atomiquement avec le rattachement : un asset sans
+campagne ne peut pas être lu sous la nouvelle campagne. Le propriétaire peut
+ensuite associer un portrait de campagne dont Media confirme la propriété.

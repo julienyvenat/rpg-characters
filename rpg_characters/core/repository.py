@@ -552,6 +552,9 @@ class CharacterRepository(StateHistory):
                 Character.id == character_id, Character.owner_sub == actor,
                 Character.version == value.expected_version, Character.campaign_ref.is_(None)).values(
                     campaign_ref=value.campaign_ref, universe_ref=universe_ref,
+                    # Private Media assets are bound to campaign_ref=None and
+                    # cannot be read as campaign assets after this transition.
+                    portrait_asset=None,
                     version=value.expected_version + 1, updated_at=datetime.now(timezone.utc)))
             if changed.rowcount != 1:
                 raise VersionConflict('Stale version')
