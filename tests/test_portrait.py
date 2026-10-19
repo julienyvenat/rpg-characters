@@ -6,9 +6,27 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from rpg_characters.api.app import create_app
+from rpg_characters.config import Settings
 from rpg_characters.core.character import Character
 from test_api_characters import CatalogTransport, CurrentAccess, create, headers
 from test_skeleton import identity
+
+
+def test_media_settings_from_env_startup(monkeypatch, tmp_path):
+    for name in ('CHARACTERS_MECHANICS_VERSION', 'CHARACTERS_MEDIA_ORIGIN', 'CHARACTERS_MEDIA_TOKEN_FILE'):
+        monkeypatch.delenv(name, raising=False)
+    defaults = Settings.from_env()
+    assert defaults.mechanics_version == '1.2.0'
+    assert defaults.media_origin == 'https://media.jdr.yvenat.eu'
+    assert defaults.media_token_file is None
+    monkeypatch.setenv('CHARACTERS_MECHANICS_VERSION', '1.3.1')
+    monkeypatch.setenv('CHARACTERS_MEDIA_ORIGIN', 'http://localhost:8003')
+    monkeypatch.setenv('CHARACTERS_MEDIA_TOKEN_FILE', str(tmp_path / 'media.token'))
+    monkeypatch.setenv('CHARACTERS_DEVELOPMENT', 'true')
+    configured = Settings.from_env()
+    assert configured.mechanics_version == '1.3.1'
+    assert configured.media_origin == 'http://localhost:8003'
+    assert configured.media_token_file == tmp_path / 'media.token'
 
 
 def test_portrait_attestation_owner_cas_replay_and_refusals(identity, progression_snapshot, tmp_path):
