@@ -29,9 +29,9 @@ ne reçoit pas de jeton service media et n'utilise pas l'URL d'asset comme image
 
 Tests ciblés initiaux : 31 PASS (progression), 17 PASS (portrait, progression,
 Chromium). Revue indépendante : sonde de rejeu 1 PASS et tests UI portrait
-2 PASS. Le test d'intégration Hub/media réel n'a pas pu être collecté par le
-reviewer dans son venv sans Pillow (`PIL`) ; la suite dédiée du ticket15 était
-précédemment PASS. Voir les résultats finaux de la suite UI dans le ticket09.
+2 PASS. La suite UI élargie a passé 93 tests en 62,46 s. Le reviewer a relancé
+l'intégration réelle Hub/media avec le venv de rpg-media : 1 PASS. Le venv
+characters seul manque Pillow (`PIL`) pour collecter ce test inter-repos.
 
 Le fichier `.aiderignore` non suivi préexistant n'est pas inclus dans ces
 commits.
