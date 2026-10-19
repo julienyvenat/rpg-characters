@@ -94,7 +94,7 @@ déclarer de repos sur sa propre fiche.
 
 Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
 session), grant/use de capacités (codex 14), portrait (vérification de
-propriété côté media à trancher) et ajout/retrait d'objet (politique de don à
+propriété côté media décidée, contrat media11 attendu) et ajout/retrait d'objet (politique de don à
 trancher, refus 422 maintenu).
 
 Validation : `.venv/bin/python -m pytest -q`. Intégration hub réel quand le

@@ -131,7 +131,10 @@ appliquée dans le repository avant sérialisation/count/pagination. 404 pour
 fiche invisible. Portrait demandé par propriétaire : contrôle owner puis
 job media avec identité de destination rpg-media validée côté serveur ;
 aucun token rpg-characters retransmis à media. Référence finale seulement si
-job terminé et asset autorisé, pas d'URL fournie par le navigateur.
+job terminé, asset autorisé et propriété du portrait vérifiée côté media
+contre le propriétaire de la fiche (décision Julien 2026-10-19, media11).
+La lisibilité d'un asset révélé ne prouve pas sa propriété ; aucune URL
+fournie par le navigateur.
 
 Toutes mutations demandent expected_version et operation_id UUID. Transaction
 atomique : contrôle de version, validation/calcul, état/inventaire, événement
