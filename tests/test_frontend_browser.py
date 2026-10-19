@@ -62,6 +62,17 @@ def test_chromium_profile_form_mobile_and_escaping(browser_server):
         assert page.get_by_role('heading', name='Portrait mobile').is_visible()
         assert page.locator('#profile textarea[name="description"]').input_value() == private
         assert page.evaluate('window.PROFILE_XSS') is None
+        page.get_by_text('Associer un portrait', exact=True).click()
+        portrait = page.locator('#portrait input[name="asset_ref"]')
+        portrait.fill('media:asset/00000000-0000-0000-0000-000000000000')
+        assert portrait.is_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+        assert page.locator('#portrait').get_attribute('action').endswith('/portrait?lang=fr')
+        page.locator('a.language').click()
+        page.get_by_text('Associate a portrait', exact=True).click()
+        assert page.locator('#portrait input[name="asset_ref"]').is_visible()
+        page.emulate_media(media='print')
+        assert not page.locator('#portrait').is_visible()
         assert jwt not in page.content() and cookie not in page.content()
         context.close()
         browser.close()

@@ -27,6 +27,9 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
   classe et dés de vie après repos court. Les actions exigeant un contexte de
   combat restent signalées sans commande dépourvue de preuve serveur.
 - Repos déclaré par le MJ de campagne ; rattachement d'une fiche à une campagne.
+- Formulaire FR/EN pour associer un portrait existant via la route REST attestée
+  par media ; contrôle du propriétaire dans media, confirmation de version et
+  reçu REST conservés. La fiche n'affiche pas le fichier privé directement.
 
 Les formulaires n'acceptent ni JSON d'état libre ni propriétaire/derived/
 provenance fournis par le navigateur. Un retry UI/REST partage son receipt.
@@ -75,9 +78,9 @@ utilise l'univers fourni par le hub et les autorisations courantes ; une
 erreur de dépendance n'enregistre aucune mutation.
 
 L'assistant expose les jets serveur, achats, dons d'origine et choix dépendants
-(livraison `4a97dc1`). Les portraits asynchrones et opérations de ressources
-exigeant un contexte de combat attesté ne sont pas encore proposés par ces
-écrans. Les fiches déjà initialisées sur l'ancien catalogue 1.2 n'offrent pas
+(livraison `4a97dc1`). Le lancement de la génération de portrait depuis Characters et les
+opérations de ressources exigeant un contexte de combat attesté ne sont pas
+encore proposés par ces écrans. Les fiches déjà initialisées sur l'ancien catalogue 1.2 n'offrent pas
 la progression, refusée par le core ; aucune migration silencieuse vers 1.3.
 Les versions compatibles adoptées explicitement restent gouvernées par le core.
 Ces limites et les dépendances 07/08 empêchent un PASS du ticket 09 complet.

@@ -1,0 +1,12 @@
+{% if profile_owner %}
+<details class="no-print"><summary>{{ t.portrait_associate }}</summary>
+{% if character.portrait_asset %}<p>{{ t.portrait_current }} : <code>{{ character.portrait_asset }}</code></p>{% endif %}
+<p id="portrait-note">{{ t.portrait_note }}</p>
+<form id="portrait" method="post" action="/characters/{{ ident }}/portrait?lang={{ lang }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="operation_id" value="{{ new_operation_id() }}">
+<input type="hidden" name="expected_version" value="{{ character.version }}">
+<label>{{ t.portrait_asset }}<input name="asset_ref" value="{{ character.portrait_asset or '' }}" maxlength="48" placeholder="media:asset/00000000-0000-0000-0000-000000000000" aria-describedby="portrait-note" required></label>
+<button>{{ t.save }}</button>
+</form></details>
+{% endif %}

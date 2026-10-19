@@ -17,6 +17,7 @@ from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
 from rpg_characters.core.sso import csrf
 from .frontend_forms import creation_form, label, submitted_choices
+from .frontend_portrait import register_portrait, PORTRAIT_TEXT
 from .frontend_progression import progression_form, submitted_progression
 from .frontend_state import permissions, game_context, state_body, rest_body, last_short_rest
 
@@ -102,6 +103,10 @@ TEXT['fr'].update({'resources': 'Ressources', 'temporary_hp': 'Points de vie tem
     'legacy_recovery': 'La récupération et les ressources de classe ne sont pas disponibles pour cette ancienne fiche.', 'remaining': 'Restants',
     'campaign': 'Campagne', 'unattached': 'Aucune campagne', 'attach': 'Rejoindre une campagne', 'campaign_bound': 'L’univers est fourni par la campagne.',
     'resources_intro': 'Suivez les ressources dépensées et les états actuels. Chaque changement est conservé dans l’historique de la fiche.'})
+
+
+for lang, entries in PORTRAIT_TEXT.items():
+    TEXT[lang].update(entries)
 
 
 def register_frontend(app, settings):
@@ -393,3 +398,6 @@ def register_frontend(app, settings):
         status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/level-up', body=body, form=form)
         if status != 200: return failure(request, status, actor)
         return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
+
+    register_portrait(app, principal=principal, form_data=form_data, one=one, rest=rest,
+                      failure=failure, language=language, headers=HEADERS)

@@ -5,6 +5,7 @@
 <label>{{ t.name }}<input name="name" value="{{ character.name }}" minlength="1" maxlength="200" required></label>
 <label>{{ t.description }}<textarea name="description" maxlength="16000" rows="5">{{ character.description }}</textarea></label>
 <label>{{ t.description_public }}<textarea name="description_public" maxlength="8000" rows="3">{{ character.description_public }}</textarea></label><button>{{ t.save }}</button></form></details>{% endif %}
+{% include 'portrait.html' %}
 {% if not character.get('owner_sub') %}<p class="muted">{{ t.public }}</p><p>{{ character.description_public }}</p><dl><dt>{{ t.level }}</dt><dd>{{ character.level }}</dd><dt>{{ t.class }}</dt><dd>{{ label(character.class_ref, labels) }}</dd><dt>{{ t.species }}</dt><dd>{{ label(character.species_ref, labels) }}</dd></dl>
 {% else %}<p class="muted">{{ t.campaign }} : {{ character.campaign_ref or t.unattached }}</p>
 {% if profile_owner and not character.campaign_ref %}<details class="no-print"><summary>{{ t.attach }}</summary><p>{{ t.campaign_bound }}</p><form method="post" action="/characters/{{ ident }}/campaign?lang={{ lang }}"><input name="csrf_token" type="hidden" value="{{ csrf_token }}"><input name="operation_id" type="hidden" value="{{ new_operation_id() }}"><input name="expected_version" type="hidden" value="{{ character.version }}"><label>{{ t.campaign }}<select name="campaign_ref" required>{% for ref in actor.campaigns %}<option value="{{ ref }}">{{ ref }}</option>{% endfor %}</select></label><button>{{ t.attach }}</button></form></details>{% endif %}
