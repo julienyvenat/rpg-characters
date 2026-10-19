@@ -1,5 +1,25 @@
-{% extends 'base.html' %}{% block content %}<h1>{{ character.name }} · {{ t.progression }}</h1>{% set owner = true %}{% include 'character_nav.html' %}
-{% if choices %}<h2>{{ t.level }} {{ choices.level }}</h2><form method="post" action="/characters/{{ ident }}/level-up?lang={{ lang }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ operation_id }}"><input type="hidden" name="expected_version" value="{{ character.version }}">
-{% if choices.subclasses %}<label>{{ t.subclass }}<select name="subclass_ref" required>{% for ref in choices.subclasses %}<option value="{{ ref }}">{{ label(ref, labels) }}</option>{% endfor %}</select></label>{% endif %}
-{% if choices.mastery %}<label>{{ t.mastery }} · {{ t.count }} {{ choices.mastery_count }}<select name="weapon_mastery" multiple size="5">{% for ref in choices.mastery %}<option value="{{ ref }}" {% if loop.index <= choices.mastery_count %}selected{% endif %}>{{ label(ref, labels) }}</option>{% endfor %}</select></label>{% endif %}
-{% if choices.asi %}<label>{{ t.asi }}<select name="ability" required>{% for ability in choices.asi %}<option value="{{ ability }}">{{ t[ability] }}</option>{% endfor %}</select></label>{% endif %}<button>{{ t.save }}</button></form>{% else %}<p>{{ t.progression_limited }}</p>{% endif %}{% endblock %}
+{% extends 'base.html' %}{% block content %}
+<h1>{{ character.name }} · {{ t.progression }}</h1>
+{% set owner = true %}{% include 'character_nav.html' %}
+{% if choices %}
+<h2>{{ t.level }} {{ choices.level }} · {{ label(choices.class_ref, labels) }} {{ choices.class_level }}</h2>
+<p>{% if lang == 'fr' %}Choisissez votre classe, sous-classe, don et options, puis actualisez les choix dépendants avant de confirmer. Les conditions et budgets sont vérifiés à l’enregistrement.{% else %}Choose your class, subclass, feat and options, then refresh dependent choices before confirming. Prerequisites and budgets are checked when saving.{% endif %}</p>
+<form method="post" action="/characters/{{ ident }}/level-up?lang={{ lang }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="operation_id" value="{{ operation_id }}">
+<input type="hidden" name="expected_version" value="{{ character.version }}">
+{% for field in choices.fields %}
+<label>{{ label(field.name.replace('.', ' / '), labels) }}{% if field.count is not none %} · {{ t.count }} {{ field.count }}{% endif %}
+{% if field.kind == 'number' %}
+<input type="number" name="{{ field.name }}" value="{{ field.selected }}" min="{{ field.minimum }}" max="{{ field.maximum }}" required>
+{% else %}
+<select name="{{ field.name }}" {% if field.kind == 'multiple' %}multiple size="{{ [field.options|length, 6]|min }}"{% else %}required{% endif %}>
+{% for option in field.options %}<option value="{{ option }}" {% if (field.kind == 'multiple' and option in field.selected) or option == field.selected %}selected{% endif %}>{{ label(option, labels) }}</option>{% endfor %}
+</select>
+{% endif %}</label>
+{% endfor %}
+<button type="submit" name="action" value="preview" formnovalidate>{% if lang == 'fr' %}Actualiser les choix{% else %}Refresh choices{% endif %}</button>
+<button type="submit" name="action" value="save">{{ t.save }}</button>
+</form>
+{% else %}<p>{{ t.progression_limited }}</p>{% endif %}
+{% endblock %}

@@ -20,15 +20,20 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
 - Assistant de création : classe/espèce/historique, choix structurés,
   tableau standard ou achat de points, compétences/langues/sorts/dons.
   Les choix initiaux affichés sont explicites et revérifiés par le core.
-- Progression du guerrier mono-classe : maîtrise d'armes, sous-classe au niveau
-  requis, augmentations +2 via un don de caractéristique validé.
-- Initialisation d'état, dégâts et soins de quantités déjà arbitrées.
+- Progression des 12 classes et multiclasse : sous-classes, sorts, invocations,
+  dons et augmentations réparties, avec actualisation des choix dépendants.
+  La validation REST conserve les prérequis et budgets du catalogue épinglé.
+- Ressources : PV temporaires, emplacements, états, épuisement, ressources de
+  classe et dés de vie après repos court. Les actions exigeant un contexte de
+  combat restent signalées sans commande dépourvue de preuve serveur.
+- Repos déclaré par le MJ de campagne ; rattachement d'une fiche à une campagne.
 
 Les formulaires n'acceptent ni JSON d'état libre ni propriétaire/derived/
 provenance fournis par le navigateur. Un retry UI/REST partage son receipt.
 Campagne : lecture autorisée complète ou publique selon les droits actuels.
-Le propriétaire peut modifier son profil ; les commandes d'état de campagne
-disponibles dans REST restent à intégrer dans ces écrans.
+Le propriétaire peut modifier son profil et progresser en campagne. Les commandes
+d'état suivent les droits propriétaire/MJ ; seul le MJ non propriétaire déclare
+un repos, conformément à la classification des acteurs par REST.
 
 ## Ressources et configuration
 
@@ -65,17 +70,13 @@ distincts ; aucun navigateur hub de production n'est utilisé.
 
 ## Périmètre restant
 
-Création réelle bloquée tant que codex n'expose pas le contrat d'univers autorisé.
-Le champ d'identifiant sera remplacé par un sélecteur lorsque le catalogue
-univers sera disponible. Une erreur de dépendance n'enregistre aucune fiche.
+La création privée ne requiert pas d'univers. Le rattachement en campagne
+utilise l'univers fourni par le hub et les autorisations courantes ; une
+erreur de dépendance n'enregistre aucune mutation.
 
-Création avancée encore à compléter dans l'UI : jets serveur, achats/alternatives
-d'équipement, don d'origine humain autre que Skilled et dépendances entre choix
-expertise/grimoire/options conditionnelles. La richesse de départ est affichée
-explicitement ; aucun équipement ou don non validé n'est supposé accordé.
-
-Progression des autres classes, autres dons/augmentations, portraits asynchrones,
-repos/preuves serveur et ressources de classe ne sont pas exposés par ces
+L'assistant expose les jets serveur, achats, dons d'origine et choix dépendants
+(livraison `4a97dc1`). Les portraits asynchrones et opérations de ressources
+exigeant un contexte de combat attesté ne sont pas encore proposés par ces
 écrans. Les fiches déjà initialisées sur l'ancien catalogue 1.2 n'offrent pas
 la progression, refusée par le core ; aucune migration silencieuse vers 1.3.
 Les versions compatibles adoptées explicitement restent gouvernées par le core.

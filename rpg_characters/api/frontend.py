@@ -17,6 +17,8 @@ from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
 from rpg_characters.core.sso import csrf
 from .frontend_forms import creation_form, label, submitted_choices
+from .frontend_progression import progression_form, submitted_progression
+from .frontend_state import permissions, game_context, state_body, rest_body, last_short_rest
 
 ROOT = Path(__file__).resolve().parents[1] / 'web'
 TEXT = {
@@ -78,6 +80,29 @@ TEXT['fr'].update({'ability_method': 'Détermination des caractéristiques', 'cl
 HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
            'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
 
+TEXT['en'].update({'resources': 'Resources', 'temporary_hp': 'Temporary hit points', 'spell_slots': 'Spell slots',
+    'spend': 'Spend', 'pact': 'Pact magic', 'exhaustion': 'Exhaustion', 'change': 'Change', 'add_condition': 'Add condition',
+    'remove_condition': 'Remove condition', 'hit_dice': 'Hit dice', 'rest': 'Declare a rest', 'short': 'Short rest', 'long': 'Long rest',
+    'started_at': 'Start — campaign time in seconds', 'ended_at': 'End — campaign time in seconds',
+    'initial_hp': 'Hit points at the start', 'sleep_seconds': 'Sleep (seconds)', 'light_activity_seconds': 'Light activity (seconds)',
+    'interruptions': 'Interruptions — one per line', 'resumed': 'Rest resumed after interruption', 'yes': 'Yes', 'no': 'No',
+    'rest_note': 'The GM declares the elapsed campaign time and activities. Recovery is validated against the rules.',
+    'context_required': 'Requires an action or turn validated by the table.', 'hit_die_note': 'Hit dice can be spent immediately after a completed short rest.',
+    'legacy_recovery': 'Recovery and class resources are unavailable for this older character.', 'remaining': 'Remaining',
+    'campaign': 'Campaign', 'unattached': 'No campaign', 'attach': 'Join a campaign', 'campaign_bound': 'The universe is provided by the campaign.',
+    'resources_intro': 'Track spent resources and current conditions. Every change is recorded in the character history.'})
+TEXT['fr'].update({'resources': 'Ressources', 'temporary_hp': 'Points de vie temporaires', 'spell_slots': 'Emplacements de sorts',
+    'spend': 'Dépenser', 'pact': 'Magie de pacte', 'exhaustion': 'Épuisement', 'change': 'Modifier', 'add_condition': 'Ajouter un état',
+    'remove_condition': 'Retirer un état', 'hit_dice': 'Dés de vie', 'rest': 'Déclarer un repos', 'short': 'Repos court', 'long': 'Repos long',
+    'started_at': 'Début — temps de campagne en secondes', 'ended_at': 'Fin — temps de campagne en secondes',
+    'initial_hp': 'Points de vie au début', 'sleep_seconds': 'Sommeil (secondes)', 'light_activity_seconds': 'Activité légère (secondes)',
+    'interruptions': 'Interruptions — une par ligne', 'resumed': 'Repos repris après interruption', 'yes': 'Oui', 'no': 'Non',
+    'rest_note': 'Le MJ déclare le temps écoulé et les activités dans la campagne. La récupération est validée contre les règles.',
+    'context_required': 'Nécessite une action ou un tour validé par la table.', 'hit_die_note': 'Les dés de vie se dépensent juste après un repos court terminé.',
+    'legacy_recovery': 'La récupération et les ressources de classe ne sont pas disponibles pour cette ancienne fiche.', 'remaining': 'Restants',
+    'campaign': 'Campagne', 'unattached': 'Aucune campagne', 'attach': 'Rejoindre une campagne', 'campaign_bound': 'L’univers est fourni par la campagne.',
+    'resources_intro': 'Suivez les ressources dépensées et les états actuels. Chaque changement est conservé dans l’historique de la fiche.'})
+
 
 def register_frontend(app, settings):
     templates = Jinja2Templates(directory=ROOT / 'templates')
@@ -105,12 +130,12 @@ def register_frontend(app, settings):
                    'csrf_token': csrf(request.cookies.get(app.state.sso.settings.cookie, '')),
                    'actor': actor, 'hub_origin': app.state.sso.settings.hub_origin,
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
-                   'operation_id': str(uuid4()), **values}
+                   'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()), **values}
         return templates.TemplateResponse(request=request, name=template, context=context,
                                           status_code=status, headers=HEADERS)
 
     async def names(request, character=None):
-        version = (character or {}).get('adapter_version', PROGRESSION_VERSION)
+        version = (character or {}).get('adapter_version', settings.mechanics_version)
         try:
             catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request),
                                              version=version, request_id=request.state.request_id)
@@ -209,10 +234,8 @@ def register_frontend(app, settings):
         if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
-        owner = character.get('owner_sub') == actor['sub'] and character.get('campaign_ref') is None
-        profile_owner = character.get('owner_sub') == actor['sub'] and 'characters:write' in actor['scope']
-        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), owner=owner,
-                      profile_owner=profile_owner, labels=await names(request, character))
+        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident),
+                      **permissions(character, actor), labels=await names(request, character))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)
     async def profile(request: Request, ident: UUID):
@@ -241,20 +264,59 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
-        owner = character.get('owner_sub') == actor['sub'] and character.get('campaign_ref') is None
-        return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident), owner=owner, labels=await names(request, character))
+        return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident),
+                      **permissions(character, actor), labels=await names(request, character))
+
+    @app.get('/characters/{ident}/resources', include_in_schema=False)
+    async def resources(request: Request, ident: UUID):
+        actor = actor_or_login(request)
+        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        path = '/api/v1/characters/' + str(ident)
+        status, result = await rest(request, 'GET', path + '/export')
+        if status != 200: return failure(request, status, actor)
+        character = result['character']
+        catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request),
+                      version=character['adapter_version'], request_id=request.state.request_id)
+        context = game_context(character, catalog)
+        short_rest = None
+        if context['recovery'] and character.get('state'):
+            status, history = await rest(request, 'GET', path + '/history', params={'limit': 200})
+            if status != 200: return failure(request, status, actor)
+            if history['total'] > 200:
+                status, history = await rest(request, 'GET', path + '/history', params={'limit': 200, 'offset': history['total'] - 200})
+                if status != 200: return failure(request, status, actor)
+            short_rest = last_short_rest(history['items'])
+        return render(request, 'resources.html', actor=actor, character=character, ident=str(ident),
+                      **permissions(character, actor), **context, short_rest=short_rest)
+
+    @app.post('/characters/{ident}/rest', include_in_schema=False)
+    async def declare_rest(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        try: body = rest_body(form, one)
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/rest', body=body, form=form)
+        if status != 200: return failure(request, status, actor)
+        return RedirectResponse('/characters/' + str(ident) + '/resources?lang=' + language(request), 303, headers=HEADERS)
+
+    @app.post('/characters/{ident}/campaign', include_in_schema=False)
+    async def attach_campaign(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'expected_version', 'campaign_ref'}: return failure(request, 422, actor)
+        try:
+            body = {'operation_id': one(form, 'operation_id'), 'expected_version': int(one(form, 'expected_version')),
+                    'campaign_ref': one(form, 'campaign_ref')}
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'PATCH', '/api/v1/characters/' + str(ident) + '/campaign', body=body, form=form)
+        if status != 200: return failure(request, status, actor)
+        return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
 
     @app.post('/characters/{ident}/state', include_in_schema=False)
     async def state(request: Request, ident: UUID):
         actor = principal(request)
         form = await form_data(request)
-        allowed = {'csrf_token', 'operation_id', 'expected_version', 'kind', 'amount'}
-        if set(form) - allowed: return failure(request, 422, actor)
-        try:
-            kind = one(form, 'kind')
-            if kind not in ('initialize', 'damage', 'heal'): raise ValueError()
-            body = {'kind': kind, 'operation_id': one(form, 'operation_id'), 'expected_version': int(one(form, 'expected_version'))}
-            if kind != 'initialize': body['amount'] = int(one(form, 'amount'))
+        try: body = state_body(form, one)
         except ValueError: return failure(request, 422, actor)
         status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/state', body=body, form=form)
         if status != 200: return failure(request, status, actor)
@@ -275,23 +337,17 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return RedirectResponse('/characters/' + str(ident) + '/inventory?lang=' + language(request), 303, headers=HEADERS)
 
-    async def progression_context(request, ident, actor):
+    async def progression_context(request, ident, actor, selections=None):
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/export')
         if status != 200: return status, None, None, None
         character = character['character']
-        if character['owner_sub'] != actor['sub'] or character['campaign_ref'] is not None: return 403, None, None, None
+        if character['owner_sub'] != actor['sub'] or 'characters:write' not in actor['scope']: return 403, None, None, None
         if character['state'] and character['adapter_version'] != GAME_VERSION:
             return 200, character, None, None
         catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request), version=character['adapter_version'], request_id=request.state.request_id)
         data = character['data'].get('progression', {})
-        levels = data.get('class_levels', [])
-        if not levels or set(levels) != {'class/fighter'} or len(levels) >= 20: return 200, character, None, None
-        level = len(levels) + 1
-        cls = catalog['data']['mechanics']['rules']['progression_choices']['classes']['class/fighter']
-        mastery = cls.get('weapon_mastery', {})
-        context = {'level': level, 'mastery': mastery.get('options', []), 'mastery_count': mastery.get('counts_by_class_level', {}).get(str(level), 0),
-                   'subclasses': cls.get('subclass', {}).get('options', []) if level == 3 else [],
-                   'asi': [key for key, score in data['abilities'].items() if score <= 18] if str(level) in cls['feat_grants_by_class_level'] else []}
+        try: context = progression_form(catalog, data, selections)
+        except (ValueError, KeyError, IndexError): return 422, None, None, None
         return 200, character, context, catalog['data']['labels']
 
     @app.get('/characters/{ident}/level-up', include_in_schema=False)
@@ -306,17 +362,16 @@ def register_frontend(app, settings):
     async def level_up(request: Request, ident: UUID):
         actor = principal(request)
         form = await form_data(request)
-        if set(form) - {'csrf_token', 'operation_id', 'expected_version', 'weapon_mastery', 'subclass_ref', 'ability'}: return failure(request, 422, actor)
-        status, character, choices, labels = await progression_context(request, ident, actor)
+        status, character, choices, labels = await progression_context(request, ident, actor, form)
         if status != 200: return failure(request, status, actor)
         if choices is None: return failure(request, 422, actor)
         try:
-            change = {'class_ref': 'class/fighter', 'choices': {}, 'weapon_mastery': form.get('weapon_mastery', [])}
-            if choices['subclasses']: change['subclass_ref'] = one(form, 'subclass_ref')
-            if choices['asi']:
-                ability = one(form, 'ability')
-                if ability not in choices['asi']: raise ValueError()
-                change['feat'] = {'ref': 'feat/ability-score-improvement', 'choices': {}, 'spells': {}, 'increases': {ability: 2}}
+            action = one(form, 'action') if 'action' in form else 'save'
+            if action not in ('preview', 'save'): raise ValueError()
+            if action == 'preview':
+                return render(request, 'level.html', actor=actor, character=character,
+                              choices=choices, labels=labels or {}, ident=str(ident))
+            change = submitted_progression(choices, form)
             body = {'expected_version': int(one(form, 'expected_version')), 'operation_id': one(form, 'operation_id'), 'change': change}
         except ValueError: return failure(request, 422, actor)
         status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/level-up', body=body, form=form)

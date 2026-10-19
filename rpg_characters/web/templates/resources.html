@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% macro mutation(kind, resource=false) %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ new_operation_id() }}"><input type="hidden" name="expected_version" value="{{ character.version }}"><input type="hidden" name="kind" value="{{ kind }}">
+{% endmacro %}
+{% block content %}
+<div class="heading"><h1>{{ character.name }} · {{ t.resources }}</h1><button type="button" data-print>{{ t.print }}</button></div>
+{% include 'character_nav.html' %}<p class="muted">{{ t.resources_intro }}</p>
+{% set state = character.state %}
+{% if not state %}
+{% if owner and can_state and 'characters:write' in actor.scope %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('initialize') }}<button>{{ t.initialize }}</button></form>{% endif %}
+{% else %}
+<section class="cards stats"><article><h2>{{ t.hp }}</h2><p class="number">{{ state.hp_current }} / {{ character.derived.hit_points }}</p></article><article><h2>{{ t.temporary_hp }}</h2><p class="number">{{ state.hp_temporary }}</p></article><article><h2>{{ t.exhaustion }}</h2><p class="number">{{ state.exhaustion }}</p></article></section>
+{% if can_state %}<div class="cards no-print">
+{% for kind in ['damage', 'heal', 'temporary_hp'] %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}"><h2>{{ t[kind] }}</h2>{{ mutation(kind) }}<label>{{ t.amount }}<input name="amount" type="number" min="1" max="1000000" required></label><button>{{ t.save }}</button></form>{% endfor %}
+{% if recovery %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}"><h2>{{ t.exhaustion }}</h2>{{ mutation('exhaustion') }}<label>{{ t.change }}<input name="delta" type="number" min="-6" max="6" value="1" required></label><button>{{ t.save }}</button></form>{% endif %}
+</div>{% endif %}
+<section><h2>{{ t.conditions }}</h2><div class="cards">
+{% for ref in state.conditions %}<article><h3>{{ label(ref, labels) }}</h3>{% if can_state %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('remove_condition') }}<input name="ref" type="hidden" value="{{ ref }}"><button>{{ t.remove_condition }}</button></form>{% endif %}</article>{% else %}<p>—</p>{% endfor %}
+</div>{% if can_state %}<form class="no-print" method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('add_condition') }}<label>{{ t.add_condition }}<select name="ref" required>{% for ref in conditions if ref not in state.conditions %}<option value="{{ ref }}">{{ label(ref, labels) }}</option>{% endfor %}</select></label><button>{{ t.save }}</button></form>{% endif %}</section>
+<section><h2>{{ t.spell_slots }}</h2><div class="cards">
+{% for maximum in character.derived.spell_slots %}{% if maximum %}{% set level = loop.index %}<article><h3>{{ t.level }} {{ level }}</h3><p class="number">{{ state.spell_slots[level-1] }} / {{ maximum }}</p>{% if can_state and state.spell_slots[level-1] %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('spend_slot') }}<input name="pool" type="hidden" value="spellcasting"><input name="level" type="hidden" value="{{ level }}"><button>{{ t.spend }}</button></form>{% endif %}</article>{% endif %}{% endfor %}
+{% if character.derived.pact_magic %}<article><h3>{{ t.pact }} · {{ t.level }} {{ character.derived.pact_magic.level }}</h3><p class="number">{{ state.pact_slots }} / {{ character.derived.pact_magic.count }}</p>{% if can_state and state.pact_slots %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('spend_slot') }}<input name="pool" type="hidden" value="pact"><input name="level" type="hidden" value="{{ character.derived.pact_magic.level }}"><button>{{ t.spend }}</button></form>{% endif %}</article>{% endif %}
+</div></section>
+<section><h2>{{ t.resources }}</h2><div class="cards">{% for resource in resources %}<article><h3>{{ label(resource.ref, labels) }}</h3><p>{{ t.remaining }} : {{ resource.remaining }}</p>{% if resource.contextual %}<p class="muted">{{ t.context_required }}</p>{% elif can_state and resource.remaining %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('spend_resource') }}<input name="ref" type="hidden" value="{{ resource.ref }}"><label>{{ t.amount }}<input name="amount" type="number" min="1" max="{{ resource.remaining }}" value="1" required></label><button>{{ t.spend }}</button></form>{% endif %}</article>{% else %}<p>—</p>{% endfor %}</div></section>
+<section><h2>{{ t.hit_dice }}</h2><p class="muted">{{ t.hit_die_note }}</p><div class="cards">{% for die, remaining in state.hit_dice.items() %}<article><h3>d{{ die }}</h3><p>{{ t.remaining }} : {{ remaining }}</p>{% if recovery and can_state and short_rest and remaining %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('spend_hit_die') }}<input name="rest_operation_id" type="hidden" value="{{ short_rest }}"><input name="die" type="hidden" value="{{ die }}"><button>{{ t.spend }}</button></form>{% endif %}</article>{% endfor %}</div></section>
+{% if not recovery %}<p class="muted">{{ t.legacy_recovery }}</p>{% elif can_rest %}
+<section class="no-print"><h2>{{ t.rest }}</h2><p>{{ t.rest_note }}</p><form id="rest" method="post" action="/characters/{{ ident }}/rest?lang={{ lang }}">
+<input name="csrf_token" type="hidden" value="{{ csrf_token }}"><input name="operation_id" type="hidden" value="{{ new_operation_id() }}"><input name="expected_version" type="hidden" value="{{ character.version }}">
+<label>{{ t.rest }}<select name="kind"><option value="short">{{ t.short }}</option><option value="long">{{ t.long }}</option></select></label>
+<div class="chooser">{% for key in ['started_at','ended_at','initial_hp','sleep_seconds','light_activity_seconds'] %}<label>{{ t[key] }}<input name="{{ key }}" type="number" min="0" step="1" value="{{ state.hp_current if key == 'initial_hp' else '' }}" required></label>{% endfor %}</div>
+<label>{{ t.interruptions }}<textarea name="interruptions" rows="2" maxlength="2079" aria-describedby="rest-interruptions"></textarea></label><p id="rest-interruptions" class="muted">{% for ref in interruptions %}{{ ref }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+<label>{{ t.resumed }}<select name="resumed"><option value="false">{{ t.no }}</option><option value="true">{{ t.yes }}</option></select></label><button>{{ t.save }}</button></form></section>{% endif %}
+<p class="muted">{{ t.version }} {{ character.version }}</p>
+{% endif %}{% endblock %}

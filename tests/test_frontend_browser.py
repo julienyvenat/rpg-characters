@@ -80,7 +80,7 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
         page.on('console', lambda message: errors.append(message.text) if message.type == 'error' else None)
         page.on('request', lambda request: external.append(request.url) if urlsplit(request.url).netloc != urlsplit(origin).netloc else None)
         for path in ['/characters?lang=fr', '/characters/' + ident + '?lang=fr', '/characters/' + ident + '/inventory?lang=fr',
-                     '/characters/' + ident + '/history?lang=fr', '/characters/' + ident + '/level-up?lang=fr', '/characters/new?lang=fr']:
+                     '/characters/' + ident + '/resources?lang=fr', '/characters/' + ident + '/history?lang=fr', '/characters/' + ident + '/level-up?lang=fr', '/characters/new?lang=fr']:
             response = page.goto(origin + path)
             assert response.status == 200
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), path
@@ -88,7 +88,7 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
             assert page.evaluate('window.PRIVATE_XSS') is None
         assert page.evaluate('window.PRIVATE_XSS') is None
         page.select_option('select[name="class_ref"]', 'class/wizard')
-        page.get_by_role('button', name='Actualiser les choix').click()
+        page.get_by_role('button', name='Actualiser les choix', exact=True).click()
         page.wait_for_url('**class_ref=class%2Fwizard**')
         assert page.locator('#wizard input[name="class_ref"]').get_attribute('value') == 'class/wizard'
         page.locator('a.language').click()
