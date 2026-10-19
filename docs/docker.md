@@ -2,7 +2,7 @@
 
 L'image installe le wheel et ses dépendances dans une étape finale sans accès
 à l'index Python. L'étape builder effectue les téléchargements. La roue rpg-kit
-vendue (`vendor/rpg_kit-0.1.0-py3-none-any.whl`) est contrôlée par `sha256sum -c` puis installée par son chemin
+vendue (`vendor/rpg_kit-0.1.1-py3-none-any.whl`) est contrôlée par `sha256sum -c` puis installée par son chemin
 exact (`--no-index --no-deps --force-reinstall`) ; `/wheels` et `/vendor` sont supprimés. Le processus
 utilise l'utilisateur `characters` (UID/GID 10001 par défaut) et un umask 077.
 `/healthz` est contrôlé par le HEALTHCHECK ; le port interne est 8002.
