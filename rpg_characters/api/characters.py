@@ -13,13 +13,15 @@ from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
+from rpg_characters.core.media import PortraitMedia
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
 from rpg_characters.core.sso import csrf
 
 
-def register_characters(app, settings, rules, *, access=None):
+def register_characters(app, settings, rules, *, access=None, media_transport=None):
     access = access or AccessGateway(settings)
+    media = PortraitMedia(settings, transport=media_transport)
     # Establish the catalog cache schema before concurrent requests reach lazy reads.
     SQLModel.metadata.create_all(rules.engine, tables=[PinnedMechanics.__table__])
     engine = create_engine('sqlite:///' + str(settings.data_dir / 'characters.sqlite'),
@@ -27,6 +29,7 @@ def register_characters(app, settings, rules, *, access=None):
     repository = CharacterRepository(engine, access, combat_catalog=lambda character: get_mechanics(
         rules, character.edition_id, 'en', version=character.adapter_version))
     app.state.characters = repository
+    app.state.media = media
 
     catalog_lock = Lock()
 
@@ -122,6 +125,15 @@ def register_characters(app, settings, rules, *, access=None):
         version = authorize(request, principal, ident)
         return repository.update_metadata(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
 
+    @app.patch('/api/v1/characters/{ident}/portrait')
+    def portrait(request: Request, ident: UUID, value: UpdatePortrait,
+                 lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        context = repository.portrait_context(principal, character_id, value)
+        media.verify(value.asset_ref, context[0], context[1], request.state.request_id)
+        return repository.update_portrait(principal, character_id, value,
+                                          snapshot(request, lang, context[2]), context)
+
     @app.patch('/api/v1/characters/{ident}/campaign')
     def campaign(request: Request, ident: UUID, value: SetCharacterCampaign,
                  lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
@@ -206,6 +218,12 @@ def register_characters(app, settings, rules, *, access=None):
                         raise ValueError('Missing campaign history')
                     item.update(campaign_ref=binding.campaign_ref, universe_ref=binding.universe_ref,
                                 previous_universe_ref=binding.previous_universe_ref)
+                if row.kind == 'portrait':
+                    receipt = session.get(PortraitReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.result.get('version') != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing portrait history')
+                    item['portrait_asset'] = receipt.result.get('portrait_asset')
                 items.append(item)
             return {'items': items,
                     'total': len(rows), 'limit': limit, 'offset': offset}

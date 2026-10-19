@@ -28,6 +28,8 @@ class Settings:
     codex_origin: str = 'https://codex.jdr.yvenat.eu'
     hub_token_file: Path | None = None
     codex_token_file: Path | None = None
+    media_origin: str = 'https://media.jdr.yvenat.eu'
+    media_token_file: Path | None = None
 
     mechanics_version: str = '1.2.0'
 
@@ -37,6 +39,7 @@ class Settings:
         trusted_origin(self.rules_origin, self.development)
         trusted_origin(self.hub_origin, self.development)
         trusted_origin(self.codex_origin, self.development)
+        trusted_origin(self.media_origin, self.development)
         if self.rules_transport not in ('rest', 'mcp') or not 0 <= self.cache_ttl <= 3600:
             raise ValueError('Invalid rules configuration')
         if self.jwks_file and not self.development:
@@ -61,4 +64,6 @@ class Settings:
                    os.environ.get('CHARACTERS_CODEX_ORIGIN', 'https://codex.jdr.yvenat.eu'),
                    Path(os.environ['CHARACTERS_HUB_TOKEN_FILE']) if os.environ.get('CHARACTERS_HUB_TOKEN_FILE') else None,
                    Path(os.environ['CHARACTERS_CODEX_TOKEN_FILE']) if os.environ.get('CHARACTERS_CODEX_TOKEN_FILE') else None,
-                   os.environ.get('CHARACTERS_MECHANICS_VERSION', '1.2.0'))
+                   os.environ.get('CHARACTERS_MECHANICS_VERSION', '1.2.0'),
+                   os.environ.get('CHARACTERS_MEDIA_ORIGIN', 'https://media.jdr.yvenat.eu'),
+                   Path(os.environ['CHARACTERS_MEDIA_TOKEN_FILE']) if os.environ.get('CHARACTERS_MEDIA_TOKEN_FILE') else None)

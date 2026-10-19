@@ -27,6 +27,7 @@ services:
       CHARACTERS_CACHE_TTL: ${CHARACTERS_CACHE_TTL:-300}
       CHARACTERS_HUB_ORIGIN: ${CHARACTERS_HUB_ORIGIN:-https://hub.jdr.yvenat.eu}
       CHARACTERS_CODEX_ORIGIN: ${CHARACTERS_CODEX_ORIGIN:-https://codex.jdr.yvenat.eu}
+      CHARACTERS_MEDIA_ORIGIN: ${CHARACTERS_MEDIA_ORIGIN:-https://media.jdr.yvenat.eu}
       CHARACTERS_UI_ORIGIN: ${CHARACTERS_UI_ORIGIN:-https://characters.jdr.yvenat.eu}
     volumes:
       - characters_data:/var/lib/characters

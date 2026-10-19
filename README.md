@@ -33,6 +33,7 @@ Comportements changés par la migration (codes et messages clients inchangés :
   aucune partie privée), statut 200 seul, réponse compressée refusée ; jeton mal
   formé refusé sans appel réseau.
 - Fichiers de jeton (`CHARACTERS_HUB_TOKEN_FILE`, `CHARACTERS_CODEX_TOKEN_FILE`,
+  `CHARACTERS_MEDIA_TOKEN_FILE`,
   `RPG_TOKEN_FILE` du MCP stdio) : en plus des contrôles existants, dossier contenant
   non lien symbolique, appartenant à l'UID du processus ou à root, sans écriture
   groupe/autres ; chemins avec composant `.`, `..` ou vide (`./t`) refusés ; jeton

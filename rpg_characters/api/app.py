@@ -16,7 +16,7 @@ from rpg_characters.core.observability import LOGGER, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
 
 
-def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None):
+def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None, media_transport=None):
     settings = settings or Settings.from_env()
     configure_logging()
     identity = IdentityVerifier(settings, transport=identity_transport)
@@ -149,7 +149,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
         return error(request, 422)
 
     from rpg_characters.api.characters import register_characters
-    register_characters(app, settings, rules, access=access_gateway)
+    register_characters(app, settings, rules, access=access_gateway, media_transport=media_transport)
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.routing import Route
     from rpg_characters.mcp.server import create_mcp

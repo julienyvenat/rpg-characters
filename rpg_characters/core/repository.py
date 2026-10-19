@@ -4,7 +4,7 @@ import json
 import secrets
 from time import time
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from typing import Annotated, Literal
 
@@ -93,7 +93,26 @@ class UpdateMetadata(Mutation):
         return self
 
 
+class UpdatePortrait(Mutation):
+    asset_ref: str = Field(pattern=r'^media:asset/[0-9a-f-]{36}$', max_length=48)
+
+    @model_validator(mode='after')
+    def canonical_asset(self):
+        asset_id = self.asset_ref.removeprefix('media:asset/')
+        if self.asset_ref != 'media:asset/' + str(UUID(asset_id)):
+            raise ValueError('Invalid asset reference')
+        self.operation()
+        return self
+
+
 class MetadataReceipt(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
+
+
+class PortraitReceipt(SQLModel, table=True):
     id: str = SQLField(primary_key=True)
     request_sha256: str
     result: dict = SQLField(sa_column=Column(JSON, nullable=False))
@@ -114,7 +133,7 @@ class CharacterRepository(StateHistory):
         self.access = access
         self.combat_catalog = combat_catalog
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, CampaignReceipt.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -249,6 +268,59 @@ class CharacterRepository(StateHistory):
             self._append(session, character, actor, operation, 'metadata', request_hash)
             result = self.full(character)
             session.add(MetadataReceipt(id=receipt_id, request_sha256=request_hash,
+                                        result=result, result_sha256=self._digest(result)))
+            session.commit()
+            return result
+
+    def portrait_context(self, principal, character_id, value):
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
+            if source != 'player':
+                raise PermissionError('Forbidden')
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.operation_id == value.operation_id)).first()
+            if previous is None and character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            return actor, character.campaign_ref, character.adapter_version
+
+    def update_portrait(self, principal, character_id, value, catalog, context):
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'portrait', **value.model_dump()})
+        receipt_id = character_id + '/' + operation
+        owner, campaign, adapter_version = context
+        with Session(self.engine) as session:
+            # Fresh authorization after media I/O, with compare-and-swap at the write boundary.
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
+            if (source != 'player' or actor != owner or character.owner_sub != owner
+                    or character.campaign_ref != campaign or character.adapter_version != adapter_version):
+                raise VersionConflict('Character changed during attestation')
+            adapter = self._trusted(character, catalog)
+            self._replay(session, character, adapter)
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.operation_id == operation)).first()
+            if previous:
+                receipt = session.get(PortraitReceipt, receipt_id)
+                if (previous.kind != 'portrait' or previous.actor_sub != actor
+                        or previous.request_sha256 != request_hash or receipt is None
+                        or receipt.request_sha256 != request_hash
+                        or self._digest(receipt.result) != receipt.result_sha256):
+                    raise VersionConflict('Conflicting operation')
+                return deepcopy(receipt.result)
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            changed = session.execute(update(Character).where(Character.id == character_id,
+                                      Character.owner_sub == owner,
+                                      Character.campaign_ref == campaign,
+                                      Character.version == value.expected_version).values(
+                                          portrait_asset=value.asset_ref,
+                                          version=value.expected_version + 1,
+                                          updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'portrait', request_hash)
+            result = self.full(character)
+            session.add(PortraitReceipt(id=receipt_id, request_sha256=request_hash,
                                         result=result, result_sha256=self._digest(result)))
             session.commit()
             return result

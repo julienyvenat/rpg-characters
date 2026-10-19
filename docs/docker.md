@@ -35,7 +35,7 @@ strictement positifs sont obligatoires ; l'image refuse une identité root.
 Le mode développement reste désactivé. Les JWT sont vérifiés pour l'émetteur hub
 configuré, l'audience characters et leurs scopes ; aucun JWKS local, token ou clé
 privée n'est incorporé. Les routes privées refusent une identité absente ou invalide.
-Les origines HTTPS de hub/rules/codex et le callback SSO se configurent dans `.env`.
+Les origines HTTPS de hub/rules/codex/media et le callback SSO se configurent dans `.env`.
 L'authentification SSO avec cookies Secure exige un accès HTTPS cohérent avec
 `CHARACTERS_UI_ORIGIN` ; le contrôle local HTTP de santé ne nécessite pas de login.
 Une éventuelle intégration HTTPS/Traefik relève d'une configuration distincte.
@@ -43,7 +43,7 @@ Une éventuelle intégration HTTPS/Traefik relève d'une configuration distincte
 Les secrets de service optionnels doivent rester dans des fichiers privés montés
 en lecture seule, lisibles par l’UID du conteneur avec des permissions 0600,
 et référencés par les paramètres `CHARACTERS_HUB_TOKEN_FILE` et
-`CHARACTERS_CODEX_TOKEN_FILE` via une surcharge locale. Ils ne figurent ni dans
+`CHARACTERS_CODEX_TOKEN_FILE` et `CHARACTERS_MEDIA_TOKEN_FILE` via une surcharge locale. Ils ne figurent ni dans
 l'image ni dans le Compose de base. Sans eux, les autorisations externes
 correspondantes restent refusées.
 
