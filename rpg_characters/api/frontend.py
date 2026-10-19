@@ -337,11 +337,23 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return RedirectResponse('/characters/' + str(ident) + '/inventory?lang=' + language(request), 303, headers=HEADERS)
 
-    async def progression_context(request, ident, actor, selections=None):
+    async def progression_context(request, ident, actor, selections=None, expected_version=None):
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/export')
         if status != 200: return status, None, None, None
         character = character['character']
         if character['owner_sub'] != actor['sub'] or 'characters:write' not in actor['scope']: return 403, None, None, None
+        if expected_version is not None:
+            if expected_version < 1: return 422, None, None, None
+            if expected_version > character['version']: return 409, None, None, None
+            if expected_version != character['version']:
+                # Translate retries against their original revision, then let REST
+                # check the receipt, payload, current permissions and version.
+                status, history = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/history',
+                                             params={'offset': expected_version - 1, 'limit': 1})
+                if status != 200: return status, None, None, None
+                rows = history['items']
+                if not rows or rows[0]['version'] != expected_version: return 409, None, None, None
+                character = {**character, **rows[0]['snapshot'], 'version': expected_version}
         if character['state'] and character['adapter_version'] != GAME_VERSION:
             return 200, character, None, None
         catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request), version=character['adapter_version'], request_id=request.state.request_id)
@@ -362,12 +374,16 @@ def register_frontend(app, settings):
     async def level_up(request: Request, ident: UUID):
         actor = principal(request)
         form = await form_data(request)
-        status, character, choices, labels = await progression_context(request, ident, actor, form)
-        if status != 200: return failure(request, status, actor)
-        if choices is None: return failure(request, 422, actor)
         try:
             action = one(form, 'action') if 'action' in form else 'save'
             if action not in ('preview', 'save'): raise ValueError()
+            expected_version = int(one(form, 'expected_version'))
+        except ValueError: return failure(request, 422, actor)
+        status, character, choices, labels = await progression_context(
+            request, ident, actor, form, expected_version=expected_version if action == 'save' else None)
+        if status != 200: return failure(request, status, actor)
+        if choices is None: return failure(request, 422, actor)
+        try:
             if action == 'preview':
                 return render(request, 'level.html', actor=actor, character=character,
                               choices=choices, labels=labels or {}, ident=str(ident))
