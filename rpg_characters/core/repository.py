@@ -45,6 +45,10 @@ class SetCharacterCampaign(Mutation):
     campaign_ref: str = Field(pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
 
 
+class DetachCharacterCampaign(Mutation):
+    pass
+
+
 class CampaignReceipt(SQLModel, table=True):
     __table_args__ = (UniqueConstraint('character_id', 'version'),)
     id: str = SQLField(primary_key=True)
@@ -54,6 +58,28 @@ class CampaignReceipt(SQLModel, table=True):
     campaign_ref: str
     universe_ref: str
     previous_universe_ref: str | None = None
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
+
+
+class DetachReceipt(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    campaign_ref: str
+    actor_sub: str
+    version: int
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
+
+
+class ArchiveReceipt(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    actor_sub: str
+    campaign_ref: str | None = None
+    version: int
     request_sha256: str
     result: dict = SQLField(sa_column=Column(JSON, nullable=False))
     result_sha256: str
@@ -194,10 +220,12 @@ class CharacterRepository(StateHistory):
         self.portrait_visibility = portrait_visibility
         self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, DetachReceipt.__table__, ArchiveReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
+        if character.archived_at is not None:
+            raise LookupError('Not found')
         if scope == 'characters:grant' and principal['token_use'] == 'service' and principal['sub'] != 'service/gm-agents':
             raise PermissionError('Forbidden')
         request_id = str(uuid4())
@@ -259,6 +287,8 @@ class CharacterRepository(StateHistory):
 
     def permission(self, character, principal, request_id):
         require_scope(principal, 'characters:read')
+        if character.archived_at is not None:
+            return None
         if character.campaign_ref is None:
             return 'full' if principal['token_use'] == 'user' and character.owner_sub == principal['sub'] else None
         claimed = principal['campaigns'].get(character.campaign_ref)
@@ -295,7 +325,7 @@ class CharacterRepository(StateHistory):
     def page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
         require_scope(principal, 'characters:read')
         with Session(self.engine) as session:
-            query = select(Character).order_by(Character.id)
+            query = select(Character).where(Character.archived_at.is_(None)).order_by(Character.id)
             if universe_ref is not None:
                 query = query.where(Character.universe_ref == universe_ref)
             if campaign_ref is not None:
@@ -352,7 +382,7 @@ class CharacterRepository(StateHistory):
             if actor_source != 'human_gm':
                 raise PermissionError('Human GM approval required')
             recipient = session.get(Character, value.recipient_id)
-            if (recipient is None or not source.campaign_ref
+            if (recipient is None or recipient.archived_at is not None or not source.campaign_ref
                     or recipient.campaign_ref != source.campaign_ref
                     or source.version != value.expected_version
                     or recipient.version != value.recipient_expected_version):
@@ -392,7 +422,7 @@ class CharacterRepository(StateHistory):
             if value.kind == 'reverse' and actor_source != 'human_gm':
                 raise PermissionError('Only a human GM may reverse a transfer')
             target = session.get(Character, value.recipient_id)
-            if (target is None or target.id == source.id or not source.campaign_ref
+            if (target is None or target.archived_at is not None or target.id == source.id or not source.campaign_ref
                     or target.campaign_ref != source.campaign_ref):
                 raise LookupError('Not found')
             if self.access.check({'sub': target.owner_sub}, target.campaign_ref, request_id) not in ('player', 'gm'):
@@ -685,6 +715,9 @@ class CharacterRepository(StateHistory):
             if previous:
                 if previous.request_sha256 != request_hash:
                     raise VersionConflict('Conflicting operation')
+                created = session.get(Character, previous.result.get('id'))
+                if created is None or created.archived_at is not None:
+                    raise LookupError('Not found')
                 self.authorize_creation(principal, value, str(uuid4()))
                 return deepcopy(previous.result)
             adapter = self._adapter(catalog, actor)
@@ -825,6 +858,10 @@ class CharacterRepository(StateHistory):
                 return deepcopy(receipt.result)
             if character.campaign_ref is not None:
                 raise VersionConflict('Character already attached')
+            historical_campaigns = {row.campaign_ref for row in session.exec(
+                select(DetachReceipt).where(DetachReceipt.character_id == character_id)).all()}
+            if historical_campaigns and historical_campaigns != {value.campaign_ref}:
+                raise VersionConflict('Character belongs to another campaign history')
             if character.universe_ref not in (None, universe_ref):
                 raise ValueError('Incompatible universe')
             if character.version != value.expected_version:
@@ -849,3 +886,147 @@ class CharacterRepository(StateHistory):
                 request_sha256=request_hash, result=result, result_sha256=self._digest(result)))
             session.commit()
             return result
+
+    def detach_campaign(self, principal, character_id, value, catalog, request_id):
+        """Return a sheet to private scope only after Hub proves it is unused."""
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'detach_campaign', **value.model_dump()})
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
+            if source != 'player' or character.owner_sub != actor:
+                raise LookupError('Not found')
+            prior = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                      Revision.operation_id == operation)).first()
+            receipt = session.get(DetachReceipt, character_id + '/' + operation) if prior else None
+            campaign_ref = character.campaign_ref if character.campaign_ref else receipt.campaign_ref if receipt else None
+            if campaign_ref is None:
+                raise VersionConflict('Character is not attached')
+
+            def guard():
+                claimed = principal.get('campaigns', {}).get(campaign_ref)
+                if claimed not in ('player', 'gm') or self.access.check(principal, campaign_ref, request_id) != claimed:
+                    raise LookupError('Not found')
+                if self.access.character_engagement(campaign_ref, character_id, request_id):
+                    raise VersionConflict('Character engaged in a session')
+                if self.access.character_assigned(campaign_ref, character_id, request_id):
+                    raise VersionConflict('Character assigned in Hub')
+
+            guard()
+            adapter = self._trusted(character, catalog)
+            self._replay(session, character, adapter)
+            if prior:
+                if (prior.kind != 'detach_campaign' or prior.actor_sub != actor
+                        or prior.request_sha256 != request_hash or receipt is None
+                        or receipt.actor_sub != actor or receipt.version != prior.version
+                        or receipt.request_sha256 != request_hash
+                        or self._digest(receipt.result) != receipt.result_sha256):
+                    raise VersionConflict('Conflicting operation')
+                guard()
+                return deepcopy(receipt.result)
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            # A private sheet has no universe. Codex and marked instances stay
+            # campaign-scoped; ordinary rules inventory may remain with its
+            # owner, but a detached sheet cannot enter a different campaign.
+            state = character.state or {}
+            if any(item.get('ref', '').startswith('codex:') or item.get('instance_id')
+                   for item in state.get('inventory', [])) or any(
+                       ability.get('source') == 'codex' for ability in state.get('abilities', [])):
+                raise VersionConflict('Campaign assets must be removed first')
+            guard()
+            changed = session.execute(update(Character).where(
+                Character.id == character_id, Character.owner_sub == actor,
+                Character.version == value.expected_version,
+                Character.campaign_ref == campaign_ref).values(
+                    campaign_ref=None, universe_ref=None, portrait_asset=None,
+                    version=value.expected_version + 1,
+                    updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'detach_campaign', request_hash)
+            result = self.full(character)
+            session.add(DetachReceipt(id=character_id + '/' + operation,
+                character_id=character_id, campaign_ref=campaign_ref, actor_sub=actor,
+                version=character.version, request_sha256=request_hash,
+                result=result, result_sha256=self._digest(result)))
+            session.commit()
+            return result
+
+    def archive(self, principal, character_id, value, catalog, request_id):
+        """Hide a sheet while preserving immutable history and transfer replay."""
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'archive', **value.model_dump()})
+        require_scope(principal, 'characters:write')
+        if principal.get('token_use') != 'user' or not principal.get('sub', '').startswith('user/'):
+            raise PermissionError('Forbidden')
+        actor = principal['sub']
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            if character is None or character.owner_sub != actor:
+                raise LookupError('Not found')
+            if self.access.check(principal, None, request_id) != 'active':
+                raise PermissionError('Forbidden')
+            campaign_ref = character.campaign_ref
+            if campaign_ref:
+                claimed = principal.get('campaigns', {}).get(campaign_ref)
+                if claimed not in ('gm', 'player') or self.access.check(principal, campaign_ref, request_id) != claimed:
+                    raise LookupError('Not found')
+
+            def guard():
+                if campaign_ref:
+                    if self.access.character_engagement(campaign_ref, character_id, request_id):
+                        raise VersionConflict('Character engaged in a session')
+                    if self.access.character_assigned(campaign_ref, character_id, request_id):
+                        raise VersionConflict('Character assigned in Hub')
+
+            guard()
+            adapter = self._trusted(character, catalog)
+            self._replay(session, character, adapter)
+            prior = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                      Revision.operation_id == operation)).first()
+            receipt = session.get(ArchiveReceipt, character_id + '/' + operation) if prior else None
+            if prior:
+                if (prior.kind != 'archive' or prior.actor_sub != actor
+                        or prior.request_sha256 != request_hash or receipt is None
+                        or receipt.actor_sub != actor or receipt.version != prior.version
+                        or receipt.request_sha256 != request_hash
+                        or self._digest(receipt.result) != receipt.result_sha256):
+                    raise VersionConflict('Conflicting operation')
+                guard()
+                return deepcopy(receipt.result)
+            if character.archived_at is not None:
+                raise LookupError('Not found')
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            if any(item.get('instance_id') for item in (character.state or {}).get('inventory', [])):
+                raise VersionConflict('Marked items must be transferred or confiscated first')
+            guard()
+            archived_at = datetime.now(timezone.utc)
+            changed = session.execute(update(Character).where(
+                Character.id == character_id, Character.owner_sub == actor,
+                Character.version == value.expected_version,
+                Character.archived_at.is_(None)).values(
+                    archived_at=archived_at, version=value.expected_version + 1,
+                    updated_at=archived_at))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'archive', request_hash)
+            result = {'id': character_id, 'archived': True, 'version': character.version}
+            session.add(ArchiveReceipt(id=character_id + '/' + operation,
+                character_id=character_id, actor_sub=actor, campaign_ref=campaign_ref,
+                version=character.version, request_sha256=request_hash,
+                result=result, result_sha256=self._digest(result)))
+            session.commit()
+            return result
+
+    def archive_context(self, principal, character_id):
+        require_scope(principal, 'characters:write')
+        if principal.get('token_use') != 'user':
+            raise PermissionError('Forbidden')
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            if character is None or character.owner_sub != principal.get('sub'):
+                raise LookupError('Not found')
+            return character.adapter_version

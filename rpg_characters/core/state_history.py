@@ -151,7 +151,7 @@ class StateHistory(ProgressionHistory):
         if not actor.startswith(prefix):
             raise PermissionError('Forbidden')
         character = session.get(Character, character_id)
-        if character is None:
+        if character is None or character.archived_at is not None:
             raise LookupError('Not found')
         # The provider refreshes account/membership and returns a server-derived
         # source. It is a callable dependency, never a body/JWT claim override.
@@ -385,9 +385,12 @@ class StateHistory(ProgressionHistory):
                     if request.kind.startswith('gift_') and request.binding == 'quest':
                         source_id = character.id if request.kind == 'gift_out' else request.peer_character
                         approval = session.get(QuestGiftApproval, source_id + '/' + row.operation_id)
+                        registered = session.get(ItemInstance, request.instance_id)
                         if (approval is None or approval.request_sha256 != request.approval_sha256
                                 or approval.recipient_id != (request.peer_character if request.kind == 'gift_out' else character.id)
-                                or approval.campaign_ref != character.campaign_ref
+                                or registered is None or registered.binding != 'quest'
+                                or registered.ref != request.ref
+                                or approval.campaign_ref != registered.campaign_ref
                                 or not approval.approver_sub.startswith('user/')):
                             raise ValueError('Missing quest gift approval')
                 if previous['state'] == {}:

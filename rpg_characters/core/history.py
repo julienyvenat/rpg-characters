@@ -62,8 +62,9 @@ class SheetHistory:
     def __init__(self, engine):
         self.engine = engine
         SQLModel.metadata.create_all(engine, tables=[Character.__table__, Revision.__table__])
-        from .schema import optional_character_universe
+        from .schema import optional_character_universe, optional_character_archive
         optional_character_universe(engine, Character.__table__)
+        optional_character_archive(engine)
 
     @staticmethod
     def _actor(principal, scope):
@@ -77,7 +78,7 @@ class SheetHistory:
     def _owned(self, session, character_id, principal, scope):
         actor = self._actor(principal, scope)
         character = session.get(Character, character_id)
-        if character is None or character.owner_sub != actor:
+        if character is None or character.archived_at is not None or character.owner_sub != actor:
             raise LookupError('Not found')
         if character.campaign_ref is not None:
             self._campaign_owner(principal, character, scope)
