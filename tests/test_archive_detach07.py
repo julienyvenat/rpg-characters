@@ -1,0 +1,190 @@
+"""REST detach/archive guards and tombstone behavior for task 07."""
+from uuid import uuid4
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+from sqlmodel import Session, select, create_engine
+from sqlalchemy import inspect
+from sqlalchemy.schema import CreateTable
+
+from rpg_characters.core.character import Character
+from rpg_characters.core.history import Revision
+from rpg_characters.core.repository import ArchiveReceipt, DetachReceipt, CharacterRepository
+from test_campaigns import member
+from rpg_characters.api.app import create_app
+from test_api_characters import api, create, headers, CurrentAccess, CatalogTransport
+from test_creation_complete import valid_choices
+from test_skeleton import identity
+
+
+def mutation(version):
+    return {'expected_version': version, 'operation_id': str(uuid4())}
+
+
+def test_detach_guards_hub_and_clears_campaign_identity(api):
+    client, token, store, access, snapshot, auth = member(api)
+    char, _ = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    attached = client.patch(path + '/campaign', headers=auth,
+        json={'campaign_ref': 'campaign/first', **mutation(1)}).json()
+    assert attached['version'] == 2
+    flags = {'engaged': True, 'assigned': False}
+    access.character_engagement = lambda *args: flags['engaged']
+    access.character_assigned = lambda *args: flags['assigned']
+    body = mutation(2)
+    assert client.post(path + '/campaign/detach', headers=auth, json=body).status_code == 409
+    flags['engaged'] = False
+    flags['assigned'] = True
+    assert client.post(path + '/campaign/detach', headers=auth, json=body).status_code == 409
+    flags['assigned'] = False
+    detached = client.post(path + '/campaign/detach', headers=auth, json=body)
+    assert detached.status_code == 200, detached.text
+    assert detached.json()['campaign_ref'] is None
+    assert detached.json()['universe_ref'] is None
+    assert detached.json()['version'] == 3
+    assert client.post(path + '/campaign/detach', headers=auth, json=body).json() == detached.json()
+    history = client.get(path + '/history', headers=auth).json()['items']
+    assert history[-1]['kind'] == 'detach_campaign'
+    assert history[-1]['previous_campaign_ref'] == 'campaign/first'
+    assert client.patch(path + '/campaign', headers=auth,
+        json={'campaign_ref': 'campaign/second', **mutation(3)}).status_code == 409
+    with Session(store.engine) as session:
+        assert session.exec(select(DetachReceipt)).one().version == 3
+    access.roles.pop(('user/alice', 'campaign/first'))
+    assert client.post(path + '/campaign/detach', headers=auth, json=body).status_code == 404
+
+
+def test_archive_hides_sheet_but_preserves_history_and_receipt(api):
+    client, token, store, access, snapshot = api
+    char, creation = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    body = mutation(1)
+    response = client.request('DELETE', path, headers=headers(token), json=body)
+    assert response.status_code == 200, response.text
+    assert response.json() == {'id': char['id'], 'archived': True, 'version': 2}
+    assert client.request('DELETE', path, headers=headers(token), json=body).json() == response.json()
+    assert client.get(path, headers=headers(token)).status_code == 404
+    assert client.get(path + '/export', headers=headers(token)).status_code == 404
+    assert client.get(path + '/history', headers=headers(token)).status_code == 404
+    assert client.get('/api/v1/characters', headers=headers(token)).json()['total'] == 0
+    assert client.post('/api/v1/characters', headers=headers(token), json=creation).status_code == 404
+    assert client.patch(path, headers=headers(token), json={'name': 'Return', **mutation(2)}).status_code == 404
+    with Session(store.engine) as session:
+        assert session.get(Character, char['id']).archived_at is not None
+        assert [row.kind for row in session.exec(select(Revision).where(Revision.character_id == char['id']).order_by(Revision.version))] == ['creation', 'archive']
+        assert session.exec(select(ArchiveReceipt)).one().version == 2
+    access.active = False
+    assert client.request('DELETE', path, headers=headers(token), json=body).status_code == 403
+
+
+def test_archive_campaign_requires_unassigned_and_unengaged(api):
+    client, token, store, access, snapshot, auth = member(api)
+    char, _ = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    attached = client.patch(path + '/campaign', headers=auth,
+        json={'campaign_ref': 'campaign/first', **mutation(1)}).json()
+    flags = {'engaged': True, 'assigned': False}
+    access.character_engagement = lambda *args: flags['engaged']
+    access.character_assigned = lambda *args: flags['assigned']
+    body = mutation(attached['version'])
+    assert client.request('DELETE', path, headers=auth, json=body).status_code == 409
+    flags['engaged'] = False
+    flags['assigned'] = True
+    assert client.request('DELETE', path, headers=auth, json=body).status_code == 409
+    flags['assigned'] = False
+    assert client.request('DELETE', path, headers=auth, json=body).status_code == 200
+    assert client.get(path, headers=auth).status_code == 404
+
+
+def test_created_in_campaign_cannot_move_to_another_campaign_after_detach(api):
+    client, token, store, access, snapshot, auth = member(api)
+    value = {'name': 'Campaign native', 'campaign_ref': 'campaign/first',
+             'expected_version': 0, 'operation_id': str(uuid4()),
+             'choices': valid_choices(snapshot)}
+    created = client.post('/api/v1/characters', headers=auth, json=value)
+    assert created.status_code == 201, created.text
+    path = '/api/v1/characters/' + created.json()['id'].split('/')[-1]
+    access.character_engagement = lambda *args: False
+    access.character_assigned = lambda *args: False
+    detached = client.post(path + '/campaign/detach', headers=auth, json=mutation(1))
+    assert detached.status_code == 200, detached.text
+    assert client.patch(path + '/campaign', headers=auth,
+        json={'campaign_ref': 'campaign/second', **mutation(2)}).status_code == 409
+    assert client.patch(path + '/campaign', headers=auth,
+        json={'campaign_ref': 'campaign/first', **mutation(2)}).status_code == 200
+
+
+def test_existing_sqlite_character_rows_gain_archive_column(tmp_path):
+    engine = create_engine('sqlite:///' + str(tmp_path / 'prearchive.sqlite'))
+    ddl = str(CreateTable(Character.__table__).compile(engine)).replace(
+        '\tarchived_at DATETIME, \n', '')
+    with engine.begin() as connection:
+        connection.exec_driver_sql(ddl)
+        connection.exec_driver_sql("""INSERT INTO character (
+            id, owner_sub, campaign_ref, universe_ref, edition_id, adapter_version,
+            mechanics_sha256, name, description, description_public, portrait_asset,
+            version, created_at, updated_at, data, derived, state)
+            VALUES ('character/old', 'user/alice', NULL, NULL, 'dnd5e-srd-5.2.1',
+            '1.2.0', 'old', 'Old', '', '', NULL, 1,
+            '2026-10-01 00:00:00', '2026-10-01 00:00:00', '{}', '{}', '{}')""")
+    from test_api_characters import CurrentAccess
+    CharacterRepository(engine, CurrentAccess())
+    CharacterRepository(engine, CurrentAccess())
+    assert 'archived_at' in {column['name'] for column in inspect(engine).get_columns('character')}
+    with Session(engine) as session:
+        old = session.get(Character, 'character/old')
+        assert old.name == 'Old' and old.archived_at is None
+    engine.dispose()
+
+
+def test_quest_gift_replays_after_detach_and_donor_archive(identity, game_snapshot):
+    settings, token = identity
+    settings = replace(settings, mechanics_version=game_snapshot['data']['version'])
+    access = CurrentAccess()
+    campaign = 'campaign/' + str(uuid4())
+    for user in ('alice', 'bob'):
+        access.roles[('user/' + user, campaign)] = 'player'
+    access.roles[('user/gm', campaign)] = 'gm'
+    access.character_engagement = lambda *args: False
+    access.character_assigned = lambda *args: False
+    with TestClient(create_app(settings, rules_transport=CatalogTransport(game_snapshot),
+                               access_gateway=access)) as client:
+        sheets = {}
+        for name in ('alice', 'bob'):
+            auth = headers(token, sub='user/' + name, campaigns={campaign: 'player'})
+            created = client.post('/api/v1/characters', headers=auth, json={
+                'name': name, 'campaign_ref': campaign, 'expected_version': 0,
+                'operation_id': str(uuid4()), 'choices': valid_choices(game_snapshot)})
+            assert created.status_code == 201, created.text
+            path = '/api/v1/characters/' + created.json()['id'].split('/')[-1]
+            initialized = client.post(path + '/state', headers=auth, json={
+                'kind': 'initialize', 'expected_version': 1, 'operation_id': str(uuid4())})
+            assert initialized.status_code == 200, initialized.text
+            sheets[name] = (created.json()['id'], path, auth)
+        alice, a_path, a_auth = sheets['alice']
+        bob, b_path, b_auth = sheets['bob']
+        gm = {'Authorization': 'Bearer ' + token(sub='user/gm',
+            scope=['characters:read', 'characters:state', 'characters:grant'],
+            campaigns={campaign: 'gm'})}
+        instance = str(uuid4())
+        grant = client.post(a_path + '/inventory/grants', headers=gm, json={
+            'kind': 'grant_item', 'ref': 'equipment/rope', 'quantity': 1,
+            'binding': 'quest', 'instance_id': instance, 'reason': 'Quest',
+            'expected_version': 2, 'operation_id': str(uuid4())})
+        assert grant.status_code == 200, grant.text
+        gift = {'kind': 'gift', 'recipient_id': bob, 'ref': 'equipment/rope',
+                'quantity': 1, 'instance_id': instance, 'expected_version': 3,
+                'recipient_expected_version': 2, 'operation_id': str(uuid4())}
+        assert client.post(a_path + '/inventory/quest-gift-approvals',
+                           headers=gm, json=gift).status_code == 200
+        moved = client.post(a_path + '/inventory/transfers', headers=a_auth, json=gift)
+        assert moved.status_code == 200, moved.text
+        detached = client.post(a_path + '/campaign/detach', headers=a_auth,
+            json=mutation(4))
+        assert detached.status_code == 200, detached.text
+        assert client.get(a_path, headers=a_auth).status_code == 200
+        archived = client.request('DELETE', a_path, headers=a_auth,
+            json=mutation(detached.json()['version']))
+        assert archived.status_code == 200, archived.text
+        assert client.get(b_path, headers=b_auth).status_code == 200
+        assert client.get(b_path + '/inventory', headers=b_auth).status_code == 200

@@ -65,6 +65,10 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
                   'operation_id':str(uuid4())}
         q = client.post(a_path+'/inventory/grants',headers=gm,json=marked)
         assert q.status_code == 200, q.text
+        access.character_engagement = lambda *args: False
+        access.character_assigned = lambda *args: False
+        assert client.request('DELETE', a_path, headers=a_h, json={
+            'expected_version':5, 'operation_id':str(uuid4())}).status_code == 409
         agent = {'Authorization': 'Bearer ' + token(sub='service/gm-agents',token_use='service',roles=['service'],
                     scope=['characters:read','characters:state','characters:grant'],campaigns={campaign:'gm'})}
         access.roles[('service/gm-agents',campaign)] = 'gm'
