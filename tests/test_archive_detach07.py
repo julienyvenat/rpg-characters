@@ -188,3 +188,90 @@ def test_quest_gift_replays_after_detach_and_donor_archive(identity, game_snapsh
         assert archived.status_code == 200, archived.text
         assert client.get(b_path, headers=b_auth).status_code == 200
         assert client.get(b_path + '/inventory', headers=b_auth).status_code == 200
+
+
+def test_listing_filters_archived_rows_in_sql_before_permission_and_pagination(api):
+    """page() must exclude tombstones itself; permission() would hide them too, so
+    also assert it is never even consulted for an archived row."""
+    client, token, store, access, snapshot = api
+    ids = [create(client, token, snapshot)[0]['id'] for _ in range(4)]
+    for archived in (ids[0], ids[2]):
+        path = '/api/v1/characters/' + archived.split('/')[-1]
+        assert client.request('DELETE', path, headers=headers(token), json=mutation(1)).status_code == 200
+    kept = sorted(ids[1:2] + ids[3:4])
+    seen = []
+    original = store.permission
+    store.permission = lambda row, principal, request_id: (seen.append(row.id), original(row, principal, request_id))[1]
+    try:
+        first = client.get('/api/v1/characters?limit=1&offset=0', headers=headers(token)).json()
+        second = client.get('/api/v1/characters?limit=1&offset=1', headers=headers(token)).json()
+        beyond = client.get('/api/v1/characters?limit=1&offset=2', headers=headers(token)).json()
+    finally:
+        store.permission = original
+    assert first['total'] == second['total'] == beyond['total'] == 2
+    assert [first['items'][0]['id'], second['items'][0]['id']] == kept
+    assert beyond['items'] == []
+    assert not {ids[0], ids[2]} & set(seen)
+
+
+def test_core_history_ownership_guard_refuses_archived_sheet(api):
+    """_owned() is shared by get/list/rollback/level-up/choices; call it directly so
+    no route-level check can mask a missing tombstone guard."""
+    import pytest
+    from rpg_characters.core.history import Rollback
+    from rpg_characters.core.progression_history import LevelUp
+    from rpg_characters.core.repository import UpdateChoices
+    client, token, store, access, snapshot = api
+    char, creation = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    assert client.request('DELETE', path, headers=headers(token), json=mutation(1)).status_code == 200
+    principal = {'sub': 'user/alice', 'token_use': 'user', 'scope': ['characters:read', 'characters:write'],
+                 'campaigns': {}}
+    with Session(store.engine) as session:
+        row = session.get(Character, char['id'])
+        assert row.archived_at is not None and row.owner_sub == 'user/alice'
+    calls = [
+        lambda: store.get(principal, char['id']),
+        lambda: store.list(principal, char['id']),
+        lambda: store.rollback(principal, char['id'], Rollback(target_version=1, **mutation(2)), None),
+        lambda: store.level_up(principal, char['id'], LevelUp(change={}, **mutation(2)), None),
+        lambda: store.update_choices(principal, char['id'],
+            UpdateChoices(choices=creation["choices"], **mutation(2)), None),
+    ]
+    for call in calls:
+        with pytest.raises(LookupError):
+            call()
+
+
+def test_postgres_archive_migration_statement_and_idempotence_without_server():
+    """No PostgreSQL server is available here: check the generated SQL against the model
+    type and that the migration issues only idempotent statements (IF NOT EXISTS)."""
+    from sqlalchemy.dialects import postgresql
+    from rpg_characters.core.schema import optional_character_archive, postgres_archive_statement
+    dialect = postgresql.dialect()
+
+    class Engine:
+        pass
+    fake = Engine()
+    fake.dialect = dialect
+    statement = postgres_archive_statement(fake, Character.__table__)
+    assert statement == 'ALTER TABLE character ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITH TIME ZONE'
+    model_ddl = str(CreateTable(Character.__table__).compile(dialect=dialect))
+    assert '\tarchived_at TIMESTAMP WITH TIME ZONE,' in model_ddl
+
+    executed = []
+
+    class Connection:
+        def exec_driver_sql(self, sql):
+            executed.append(sql)
+
+    class Begin:
+        def __enter__(self):
+            return Connection()
+
+        def __exit__(self, *args):
+            return False
+    fake.begin = Begin
+    optional_character_archive(fake)
+    optional_character_archive(fake)
+    assert executed == ["SET LOCAL lock_timeout = '10s'", statement] * 2
