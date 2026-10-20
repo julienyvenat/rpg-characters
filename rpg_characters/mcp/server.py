@@ -18,7 +18,8 @@ from rpg_characters.core.observability import LOGGER
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
          'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
-         'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character'}
+         'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
+         'operate_ability', 'get_abilities'}
 
 
 def envelope(code, request_id, lang='en'):
@@ -231,6 +232,15 @@ def create_mcp(app, *, transport='http'):
                             offset: Annotated[int, Field(strict=True, ge=0)] = 0, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_inventory', 'GET', '/api/v1/characters/' + str(ident) + '/inventory',
                                    params={'limit': limit, 'offset': offset}, lang=lang)
+
+    @server.tool(description='Octroyer, utiliser, retirer ou restaurer une capacité. Corps REST strict kind/ref/version/operation_id ; octroi/restauration MJ avec characters:grant, retrait confirmé par le propriétaire, usage characters:state.')
+    async def operate_ability(ident: UUID, body: dict, ctx: Context,
+                              lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'operate_ability', 'POST', '/api/v1/characters/' + str(ident) + '/abilities/operations', body=body, lang=lang)
+
+    @server.tool(description='Lire les capacités privées et leurs charges, propriétaire ou MJ, characters:read.')
+    async def get_abilities(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_abilities', 'GET', '/api/v1/characters/' + str(ident) + '/abilities', lang=lang)
 
     @server.tool(description='Lire le journal privé append-only paginé, propriétaire/MJ seulement ; characters:read.')
     async def get_history(ident: UUID, ctx: Context, limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,

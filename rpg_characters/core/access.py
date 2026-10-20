@@ -72,6 +72,41 @@ class AccessGateway:
         if not isinstance(body, dict) or body.get('id') != ref.removeprefix('codex:') or body.get('edition_id') != edition:
             raise ValueError('Invalid universe')
 
+    def ability(self, character, ref, catalog, request_id):
+        """Pin rule abilities locally; read codex abilities through the campaign grant."""
+        if not character.campaign_ref:
+            raise ValueError('A campaign is required')
+        if ref.startswith('rules:'):
+            local = ref.removeprefix('rules:')
+            entity = catalog['data']['mechanics']['entities'].get(local)
+            if entity is None or entity['type'] != 'feat':
+                raise ValueError('Unknown rules ability')
+            return {'ref': ref, 'source': 'rules', 'max_uses': None, 'recharge': None}
+        if not ref.startswith('codex:ability/') or not character.universe_ref:
+            raise ValueError('Invalid ability reference')
+        slug = ref.removeprefix('codex:ability/')
+        import re
+        if not re.fullmatch(r'[a-z0-9]+(?:[-_][a-z0-9]+)*', slug):
+            raise ValueError('Invalid ability reference')
+        universe = character.universe_ref.removeprefix('codex:universe/')
+        body = bounded_read(self.codex_origin,
+                            '/api/v1/universes/' + universe + '/entities/ability/' + slug,
+                            service_token(self.codex_token_file), request_id, self.transport,
+                            params={'campaign_ref': character.campaign_ref})
+        if not isinstance(body, dict) or body.get('id') != 'ability/' + slug or body.get('universe_id') != 'universe/' + universe:
+            raise ValueError('Invalid codex ability')
+        data = body.get('data')
+        if not isinstance(data, dict):
+            raise ValueError('Invalid codex ability')
+        usage = data.get('usage')
+        if usage is not None and (not isinstance(usage, dict) or set(usage) != {'max_uses', 'recharge'}
+                                  or type(usage['max_uses']) is not int or not 1 <= usage['max_uses'] <= 1000
+                                  or usage['recharge'] not in ('short_rest', 'long_rest', 'none')):
+            raise ValueError('Invalid codex ability usage')
+        return {'ref': ref, 'source': 'codex',
+                'max_uses': usage['max_uses'] if usage else None,
+                'recharge': usage['recharge'] if usage else None}
+
     def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
         if principal.get('token_use') != 'user':
             raise PermissionError('Forbidden')

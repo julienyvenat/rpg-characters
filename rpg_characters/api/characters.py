@@ -15,6 +15,7 @@ from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.media import PortraitMedia
 from rpg_characters.core.media_jobs import CharacterPortraitMedia
+from rpg_characters.core.game_state import AbilityOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
@@ -176,11 +177,39 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     @app.post('/api/v1/characters/{ident}/state')
     def state(request: Request, ident: UUID, value: dict, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
-        if value.get('kind') in ('equip', 'add_item', 'remove_item'):
+        if value.get('kind') in ('equip', 'add_item', 'remove_item', 'grant_ability',
+                                 'use_ability', 'remove_ability', 'restore_ability'):
             raise HTTPException(422)
         scope = 'characters:write' if value.get('kind') == 'initialize' else 'characters:state'
         version = authorize(request, principal, ident, scope)
         return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/abilities/operations')
+    def ability_operation(request: Request, ident: UUID, value: AbilityOperation,
+                          lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        scope = ('characters:grant' if value.kind in ('grant_ability', 'restore_ability') else
+                 'characters:write' if value.kind == 'remove_ability' else 'characters:state')
+        character, source = repository.ability_context(principal, character_id, scope)
+        if value.kind in ('grant_ability', 'restore_ability') and source not in ('human_gm', 'agent'):
+            raise PermissionError('Forbidden')
+        if value.kind == 'remove_ability' and source != 'player':
+            raise PermissionError('Forbidden')
+        catalog = snapshot(request, lang, character.adapter_version)
+        evidence = None
+        if value.kind == 'grant_ability':
+            ability = access.ability(character, value.ref, catalog, request.state.request_id)
+            evidence = {'ability': {**ability, 'granted_by': principal['sub'], 'spent': 0}}
+        return repository.operate(principal, character_id, value.model_dump(), catalog,
+                                  server_context=evidence,
+                                  require_sources={'human_gm', 'agent'} if value.kind in ('grant_ability', 'restore_ability')
+                                  else {'player'} if value.kind == 'remove_ability' else None)
+
+    @app.get('/api/v1/characters/{ident}/abilities')
+    def abilities(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+                  principal=Depends(read_principal)):
+        value = repository.visible(principal, 'character/' + str(ident), request.state.request_id, full=True)
+        return {'items': value['state'].get('abilities', [])}
 
     @app.post('/api/v1/characters/{ident}/rest')
     def rest(request: Request, ident: UUID, value: RestDeclaration, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):

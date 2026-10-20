@@ -19,6 +19,40 @@ class GameItem(StrictModel):
     ref: Reference
     quantity: Positive
     equipped: bool = False
+    binding: Literal['free', 'quest', 'bound'] = 'free'
+    instance_id: UUID | None = None
+
+    @model_validator(mode='after')
+    def identity(self):
+        if self.binding != 'free' and (self.instance_id is None or self.quantity != 1):
+            raise ValueError('A marked item must have one instance')
+        if self.instance_id is not None and self.quantity != 1:
+            raise ValueError('An item instance has quantity one')
+        return self
+
+    @model_serializer(mode='wrap')
+    def compact_legacy(self, handler):
+        value = handler(self)
+        if value['binding'] == 'free':
+            value.pop('binding')
+        if value['instance_id'] is None:
+            value.pop('instance_id')
+        return value
+
+
+class GameAbility(StrictModel):
+    ref: Reference
+    source: Literal['rules', 'codex']
+    granted_by: str = Field(min_length=5, max_length=128)
+    max_uses: int | None = Field(default=None, ge=1, le=1000)
+    recharge: Literal['short_rest', 'long_rest', 'none'] | None = None
+    spent: Count = 0
+
+    @model_validator(mode='after')
+    def valid_usage(self):
+        if (self.max_uses is None) != (self.recharge is None):
+            raise ValueError('Incomplete ability usage')
+        return self
 
 
 class SpentCounters(StrictModel):
@@ -36,7 +70,7 @@ class SpentCounters(StrictModel):
 
 
 class GameState(StrictModel):
-    schema_version: Literal['1', '2'] = '1'
+    schema_version: Literal['1', '2', '3'] = '1'
     spent: SpentCounters | None = None
     hp_current: Count
     hp_temporary: Count = 0
@@ -47,23 +81,33 @@ class GameState(StrictModel):
     exhaustion: Count = 0
     class_resources: dict[Reference, Count] = Field(default_factory=dict, max_length=128)
     inventory: list[GameItem] = Field(default_factory=list, max_length=200)
+    abilities: list[GameAbility] = Field(default_factory=list, max_length=128)
+    ability_debts: dict[Reference, Count] = Field(default_factory=dict, max_length=128)
 
     @model_serializer(mode='wrap')
     def preserve_legacy_format(self, handler):
         value = handler(self)
         if self.schema_version == '1':
             value.pop('spent', None)
+        if self.schema_version in ('1', '2'):
+            value.pop('abilities', None)
+            value.pop('ability_debts', None)
         return value
 
     @model_validator(mode='after')
     def distinct(self):
-        if (self.schema_version == '2') != (self.spent is not None):
+        if (self.schema_version in ('2', '3')) != (self.spent is not None):
             raise ValueError('Invalid versioned spent counters')
         if type(self.exhaustion) is not int:
             raise ValueError('Invalid exhaustion')
-        for refs in (self.conditions, [item.ref for item in self.inventory]):
+        for refs in (self.conditions, [(item.ref, item.instance_id) for item in self.inventory],
+                     [ability.ref for ability in self.abilities]):
             if len(refs) != len(set(refs)):
                 raise ValueError('Duplicate state reference')
+        if self.schema_version != '3' and (self.abilities or self.ability_debts):
+            raise ValueError('Abilities require schema 3')
+        if any(self.ability_debts.get(ability.ref, 0) != ability.spent for ability in self.abilities):
+            raise ValueError('Ability debt mismatch')
         return self
 
 
@@ -97,6 +141,21 @@ class EquipOperation(Mutation):
     kind: Literal['equip']
     ref: Reference
     equipped: bool
+
+
+class AbilityOperation(Mutation):
+    kind: Literal['grant_ability', 'use_ability', 'remove_ability', 'restore_ability']
+    ref: Reference
+    amount: Positive = 1
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def fields(self):
+        if self.kind in ('grant_ability', 'remove_ability', 'restore_ability') and self.amount != 1:
+            raise ValueError('Invalid ability amount')
+        if self.kind == 'restore_ability' and not self.reason:
+            raise ValueError('Restoration reason required')
+        return self
 
 
 class StateAdapter:
@@ -172,7 +231,7 @@ class StateAdapter:
             effect = exhaustion_effects(self.catalog, state.exhaustion)
             if effect['dead'] and state.hp_current != 0:
                 raise ValueError('Dead character has hit points')
-        if state.schema_version == '2':
+        if state.schema_version in ('2', '3'):
             if self.game is None:
                 raise UnsupportedMechanics('spent_counter_rules')
             spent = state.spent
@@ -210,7 +269,7 @@ class StateAdapter:
 
     def remaining(self, state):
         """Debt survives missing/shrunken pools; only audited recovery clears it."""
-        if state['schema_version'] != '2':
+        if state['schema_version'] not in ('2', '3'):
             return state
         spent = state['spent']
         state['hp_current'] = max(0, self.derived['hit_points'] - spent['hp_damage'])
@@ -268,7 +327,7 @@ class StateAdapter:
     def reconcile(self, value, previous):
         """Preserve spent resources and damage while adopting validated maxima."""
         state = previous.validate(value)
-        if state['schema_version'] == '2':
+        if state['schema_version'] in ('2', '3'):
             # HP are a real bounded counter, unlike discrete resource uses.
             # Keep current HP across level changes; never hide negative HP or
             # heal merely because a maximum grows or an old level is restored.
@@ -297,7 +356,7 @@ class StateAdapter:
             }
         if self.game and exhaustion_effects(self.catalog, state['exhaustion'])['dead']:
             state['hp_current'] = 0
-            if state['schema_version'] == '2':
+            if state['schema_version'] in ('2', '3'):
                 state['spent']['hp_damage'] = self.derived['hit_points']
         training = self.armor_training()
         for item in state['inventory']:
@@ -395,6 +454,38 @@ class StateAdapter:
                     if recharge and level >= recharge.get('minimum_class_level', 1):
                         spent['class_resources'][ref] = (0 if recharge['amount'] == 'all' else
                             max(0, spent['class_resources'].get(ref, 0) - recharge['amount']))
+            for ability in state.get('abilities', []):
+                if ability['recharge'] == kind or (kind == 'long_rest' and ability['recharge'] == 'short_rest'):
+                    ability['spent'] = 0
+                    state['ability_debts'][ability['ref']] = 0
+        elif kind in ('grant_ability', 'use_ability', 'remove_ability', 'restore_ability'):
+            ability = next((row for row in state.get('abilities', []) if row['ref'] == request.ref), None)
+            if kind == 'grant_ability':
+                if ability is not None:
+                    raise ValueError('Ability already granted')
+                if not isinstance(evidence, dict) or set(evidence) != {'ability'}:
+                    raise ValueError('Missing ability source')
+                granted = GameAbility.model_validate(evidence['ability']).model_dump()
+                if granted['ref'] != request.ref:
+                    raise ValueError('Wrong ability source')
+                state['schema_version'] = '3'
+                state.setdefault('ability_debts', {})
+                granted['spent'] = state['ability_debts'].get(request.ref, 0)
+                state['ability_debts'][request.ref] = granted['spent']
+                state.setdefault('abilities', []).append(granted)
+                state['abilities'].sort(key=lambda row: row['ref'])
+            elif ability is None:
+                raise ValueError('Ability not granted')
+            elif kind == 'use_ability':
+                if ability['max_uses'] is not None and ability['spent'] + request.amount > ability['max_uses']:
+                    raise ValueError('Insufficient ability uses')
+                ability['spent'] += request.amount
+                state['ability_debts'][request.ref] = ability['spent']
+            elif kind == 'remove_ability':
+                state['abilities'].remove(ability)
+            else:
+                ability['spent'] = 0
+                state['ability_debts'][request.ref] = 0
         elif kind == 'damage':
             absorbed = min(request.amount, state['hp_temporary'])
             state['hp_temporary'] -= absorbed
@@ -478,6 +569,6 @@ class HitDieOperation(Mutation):
 
 
 Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
-                                  InventoryOperation | EquipOperation | ResourceOperation |
+                                  InventoryOperation | EquipOperation | AbilityOperation | ResourceOperation |
                                   ExhaustionOperation | RestOperation | HitDieOperation,
                                   Field(discriminator='kind')])

@@ -141,6 +141,8 @@ class CharacterRepository(StateHistory):
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
+        if scope == 'characters:grant' and principal['token_use'] == 'service' and principal['sub'] != 'service/gm-agents':
+            raise PermissionError('Forbidden')
         request_id = str(uuid4())
         if self.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
@@ -152,7 +154,7 @@ class CharacterRepository(StateHistory):
             return None
         if self.access.check(principal, character.campaign_ref, request_id) != claimed:
             return None
-        if human_owner:
+        if human_owner and scope != 'characters:grant':
             return 'player'
         if claimed == 'gm':
             return 'human_gm' if principal['token_use'] == 'user' else 'agent'
@@ -277,6 +279,13 @@ class CharacterRepository(StateHistory):
         self._actor(principal, scope)
         if self.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
+
+    def ability_context(self, principal, character_id, scope):
+        with Session(self.engine) as session:
+            character, _, source = self._state_owned(session, character_id, principal, scope)
+            if character.campaign_ref is None:
+                raise LookupError('Not found')
+            return character, source
 
     def update_metadata(self, principal, character_id, value, catalog):
         operation = value.operation()

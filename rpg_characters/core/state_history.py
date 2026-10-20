@@ -14,7 +14,7 @@ from sqlmodel import SQLModel, Field as SQLField, Session, select
 
 from .character import Character, UnsupportedMechanics
 from .creation import CreationValidationError
-from .game_state import Operation, StateAdapter
+from .game_state import Operation, StateAdapter, GameAbility
 from .history import Revision, VersionConflict, Rollback
 from .progression_history import ProgressionHistory, LevelUp
 from .progression_adapter import ProgressionAdapter
@@ -202,6 +202,13 @@ class StateHistory(ProgressionHistory):
         return payload
 
     def _evidence_for(self, session, character, request, adapter, server_context):
+        if request.kind == 'grant_ability':
+            if not isinstance(server_context, dict) or set(server_context) != {'ability'}:
+                raise ValueError('Trusted ability source required')
+            ability = GameAbility.model_validate(server_context['ability']).model_dump()
+            if ability['ref'] != request.ref:
+                raise ValueError('Wrong ability source')
+            return {'ability': ability}
         if adapter.game is None:
             return None
         if request.kind == 'spend_resource':
@@ -427,7 +434,9 @@ class StateHistory(ProgressionHistory):
         request_hash = self._digest(payload)
         with Session(self.engine) as session:
             # Inventory requires write; game counters require state.
-            scope = 'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else 'characters:state'
+            scope = ('characters:grant' if request.kind in ('grant_ability', 'restore_ability') else
+                     'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item', 'remove_ability') else
+                     'characters:state')
             character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
             if require_sources is not None and actor_source not in require_sources:
                 raise PermissionError('Forbidden')
