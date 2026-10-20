@@ -144,6 +144,11 @@ allocation GM courante dans la campagne ; sans cela le retrait échoue fermé.
 L'approbation MJ d'un don `quest` doit encore être courante au moment du commit ;
 une fois le don commité, son reçu garde cette preuve historique et reste
 idempotent si le donneur possède toujours ses droits courants.
+La provenance d'un objet est dans les événements, audits et reçus liés aux
+versions, plutôt que dans deux champs du slot : une pile libre peut réunir des
+unités issues de plusieurs octrois ou dons, et un seul `granted_by`/`transfer_id`
+sur cette pile serait ambigu. Les instances marquées restent identifiées par
+leur UUID unique et leur chaîne de transferts auditée.
 
 Validation : `.venv/bin/python -m pytest -q`. Intégration hub réel quand le
 dépôt frère rpg-hub est présent et les dépendances de l'extra `[integration]`

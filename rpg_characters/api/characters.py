@@ -248,9 +248,15 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         evidence = None
         if value.kind == 'grant_item' and value.ref.startswith('codex:item/'):
             evidence = {'codex_item': access.item(character, value.ref, catalog, request.state.request_id)}
-        return repository.operate(principal, character_id, value.model_dump(mode='json'),
-                                  catalog, server_context=evidence,
-                                  require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
+        try:
+            return repository.operate(principal, character_id, value.model_dump(mode='json'),
+                                      catalog, server_context=evidence,
+                                      require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
+        except IntegrityError:
+            # Concurrent instance issuance or identical idempotent receipt.
+            return repository.operate(principal, character_id, value.model_dump(mode='json'),
+                                      catalog, server_context=evidence,
+                                      require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
 
     @app.post('/api/v1/characters/{ident}/inventory/transfers')
     def transfer_item(request: Request, ident: UUID, value: TransferItem,
