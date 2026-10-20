@@ -116,8 +116,9 @@ sans modification automatique de leur univers.
 
 Le formulaire de création permet une campagne optionnelle et un univers
 optionnel ; sans ces deux champs il produit une fiche privée. Ce delta ne clôt
-ni le ticket07 général, ni08, ni les parcours UI complets, ni les contrats de
-transfert/détachement ou de fiche engagée dans une session.
+ni le ticket07 général, ni08, ni les parcours UI complets, ni le contrat de
+transfert ; le détachement et l'archivage sous contrôle de la fiche engagée en
+session sont décrits dans `characters-rest.md`.
 
 ## Preuves
 

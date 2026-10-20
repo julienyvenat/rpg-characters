@@ -26,6 +26,9 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `list_systems`, `get_character_schema` : capacités/schema/attribution.
 - `create_character`, `list_characters`, `list_party`, `get_character`.
 - `update_choices`, `level_up`, `update_state` : body identique à REST.
+- `detach_character_campaign`, `archive_character` : détachement de campagne et
+  archivage (suppression douce), propriétaire seul, gardes Hub (engagement en
+  session, affectation) fail closed ; voir `characters-rest.md`.
 - `apply_damage`, `heal`, `spend_slot`, `add_condition`, `rest` : opérations
   d'état avec UUID de fiche, expected_version et operation_id UUID explicites.
 - `equip_item`, `get_inventory`, `get_history`, `export_character`.
@@ -73,7 +76,7 @@ Protocole SDK HTTP réel par socket et stdio par sous-processus ; concordance
 REST, receipts partagés, fresh hub/revocation, scopes, masquage, FR/EN, absence
 de secret, tokenfile relu/FIFO refusé et logs corrélés.
 
-Restent bloqués : détachement/suppression (hub 11), grant/use (codex 14),
+Restent bloqués : grant/use (codex 14),
 affichage/génération du portrait dans l'interface (outil `set_character_portrait` livré en tâche 15), skill checks (règle manquante).
 Revue indépendante requise avant tout PASS.
 

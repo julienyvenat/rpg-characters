@@ -103,9 +103,57 @@ Repos : `initial_hp` est une déclaration du MJ, non prouvée par le serveur.
 Un MJ humain qui possède la fiche est classé « player » et ne peut donc pas
 déclarer de repos sur sa propre fiche.
 
-Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
-session). Les opérations de capacité et d'inventaire de campagne sont décrites
+Détachement et archivage : voir la section suivante (livrés, hub 11 consommé).
+Les opérations de capacité et d'inventaire de campagne sont décrites
 ci-dessous.
+
+## Détachement de campagne et archivage (tâche 07)
+
+`POST /api/v1/characters/{uuid}/campaign/detach` et
+`DELETE /api/v1/characters/{uuid}` (corps JSON obligatoire, comme les autres
+mutations : `{"expected_version": n, "operation_id": "<uuid>"}`, champs
+supplémentaires refusés en 422). Outils MCP équivalents :
+`detach_character_campaign` et `archive_character` (même corps, mêmes reçus).
+Scope `characters:write`, **propriétaire humain seulement** : MJ, service,
+joueur tiers et admin global reçoivent 403/404 ; un MJ qui possède la fiche est
+classé « player » (comme pour le repos). Les identités sont revérifiées en direct
+(compte actif, membership concordant au claim) à chaque appel, rejeu compris.
+
+Gardes Hub, évaluées avant toute écriture et refaites au rejeu (fail closed) :
+
+1. engagement : `GET hub /api/v1/campaigns/{uuid}/character-engagement?character_ref=characters:character/<uuid>`
+   (jeton service `hub:read`, alloué gm ; réponse exacte
+   `{campaign_ref, character_ref, engaged:bool}`, toute autre forme est refusée).
+   `engaged=true` (participant actif d'une session `open`/`running`, verrou qui
+   survit à l'expiration de présence) donne **409** ;
+2. affectation : le roster `GET hub /campaigns/{uuid}/members` (paginé, borné,
+   cohérence totale/doublons vérifiée) ne doit plus référencer la fiche comme
+   `character_ref` d'un membre, sinon **409** (le membre doit d'abord choisir
+   une autre fiche : sinon Hub garderait une référence orpheline).
+
+Hub injoignable, réponse invalide, jeton absent ou refusé : **503**, sans aucun
+changement. Fiche inconnue, non possédée ou campagne révoquée : 404. Version
+périmée, `operation_id` rejoué avec un autre contenu, fiche non attachée : 409.
+Un rejeu identique renvoie le reçu d'origine après nouvelle vérification des
+droits et de Hub.
+
+Détachement : refusé (409) si la fiche porte des objets/capacités Codex ou des
+objets marqués (`instance_id`), qui appartiennent à la campagne. Il remet
+`campaign_ref`, `universe_ref` et `portrait_asset` à `null` (comme l'attache pose
+déjà le portrait à `null`), incrémente la version, ajoute la révision
+`detach_campaign` (avec `previous_campaign_ref`) et un reçu. La fiche redevient
+privée. Elle ne peut être ré-associée qu'à la **même** campagne que celle de
+son historique de détachement (409 sinon), via `PATCH .../campaign`.
+
+Archivage (suppression douce) : refusé (409) si la fiche porte des objets
+marqués (à transférer ou confisquer d'abord). Pose `archived_at`, révision
+`archive` et reçu `{id, archived: true, version}` ; le journal et les transferts
+restent rejouables (un don de quête déjà exécuté se rejoue après archivage du
+donneur). Une fiche archivée est introuvable (404) pour tous les lecteurs
+(propriétaire, MJ, joueurs, public), absente des listes, de l'export, de
+l'historique et refuse toute écriture ou transfert ; elle n'est pas
+restaurable par l'API. Colonne `archived_at` ajoutée automatiquement aux bases
+SQLite existantes.
 
 ## Dons, objets marqués et capacités (tâche 16)
 
