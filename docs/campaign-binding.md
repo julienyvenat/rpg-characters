@@ -120,6 +120,12 @@ ni le ticket07 général, ni08, ni les parcours UI complets, ni le contrat de
 transfert ; le détachement et l'archivage sous contrôle de la fiche engagée en
 session sont décrits dans `characters-rest.md`.
 
+Limite connue (TOCTOU) : la garde « fiche non engagée » interroge le Hub avant
+l'écriture locale, sans verrou côté Hub ; une session ouverte pendant l'appel
+(quelques ms à 5 s) n'est pas détectée. Atténuation : garde rappelée juste avant
+l'UPDATE et compare-and-swap sur la version locale (qui ne couvre pas l'état Hub).
+Détails et conséquences dans `characters-rest.md`.
+
 ## Preuves
 
 `tests/test_campaigns.py` couvre politique stricte, tiers et admin nonmembre,

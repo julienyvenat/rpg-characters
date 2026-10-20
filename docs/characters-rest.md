@@ -155,6 +155,56 @@ l'historique et refuse toute écriture ou transfert ; elle n'est pas
 restaurable par l'API. Colonne `archived_at` ajoutée automatiquement aux bases
 SQLite existantes.
 
+### Migration de la colonne `archived_at` (déploiement)
+
+Au démarrage, `optional_character_archive` ajoute `archived_at` (nullable, sans
+défaut) aux tables `character` existantes, car `create_all` ne modifie jamais une
+table déjà créée. **Aujourd'hui characters tourne sur SQLite (volume
+`characters_data`, moteur codé en dur dans `api/characters.py`)** : la branche
+SQLite (`ALTER TABLE character ADD COLUMN archived_at DATETIME`) est celle qui
+s'applique en production, au premier démarrage du nouveau conteneur, sans action
+opérateur. Le service n'a pas encore de chemin PostgreSQL (la base `characters`
+est provisionnée mais inutilisée, cf. `docs/deployment.md` de la plateforme) ;
+une branche PostgreSQL est néanmoins prête pour la migration SQLite -> Postgres.
+
+Branche PostgreSQL (`ALTER TABLE character ADD COLUMN IF NOT EXISTS archived_at
+TIMESTAMP WITH TIME ZONE`, type déduit du modèle, `lock_timeout` 10 s,
+idempotente, métadonnées seules) : le rôle applicatif doit être propriétaire de
+la table (il l'a créée via `create_all`) ; sinon exécuter en opérateur :
+
+    psql -h <hôte> -U rpg_admin -d characters -c 'ALTER TABLE character ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITH TIME ZONE;'
+
+Vérification : `psql -d characters -c '\d character'` doit lister `archived_at |
+timestamp with time zone`, et `SELECT count(*) FROM character WHERE archived_at IS
+NOT NULL;` doit renvoyer 0 avant tout archivage.
+
+Rollback : redéployer l'image précédente est sans danger (la colonne nullable
+supplémentaire est ignorée par l'ancien code ; SQLModel n'y lit que ses colonnes).
+Le retrait n'est nécessaire que pour purger : seulement si aucune fiche n'a été
+archivée (`SELECT count(*) ... archived_at IS NOT NULL` = 0), puis
+`ALTER TABLE character DROP COLUMN IF EXISTS archived_at;` (SQLite >= 3.35 :
+même commande sans `IF EXISTS`). Sinon, conserver la colonne : la supprimer
+ressusciterait les fiches archivées.
+
+Non vérifié contre un vrai serveur PostgreSQL (aucun disponible dans
+l'environnement de développement, pas de pilote installé) : le SQL généré et
+l'idempotence sont testés par `tests/test_archive_detach07.py`, pas son exécution.
+
+### Limite connue : fenêtre TOCTOU avec les sessions Hub
+
+La garde « fiche non engagée » est une lecture Hub (`character-engagement`)
+faite **avant** l'UPDATE local, sans verrou côté Hub : une session peut s'ouvrir
+(participant actif) pendant l'appel (quelques ms, jusqu'au délai HTTP de 5 s) et
+la fiche serait quand même détachée ou archivée. Atténuations : la garde est
+rappelée juste avant l'écriture (après lecture de la fiche, du reçu et de la
+version), et l'UPDATE est une compare-and-swap sur `version` (et `archived_at IS
+NULL`) qui échoue en 409 si la fiche a bougé localement entre-temps. Cette CAS ne
+protège pas contre un engagement côté Hub. Conséquence si la fenêtre est perdue :
+la session voit une fiche détachée/archivée (404/403 aux lectures suivantes) ;
+l'archivage n'est pas restaurable par l'API (correction opérateur en base).
+Fermer complètement la fenêtre exige un verrou ou une réservation côté Hub
+(hors périmètre de cette tâche, Hub inchangé).
+
 ## Dons, objets marqués et capacités (tâche 16)
 
 `POST /characters/{id}/inventory/grants` permet au MJ (`characters:grant`,
