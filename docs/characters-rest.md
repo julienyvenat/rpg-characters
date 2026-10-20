@@ -186,19 +186,77 @@ restauration revalide fail closed, avant toute écriture :
    (mêmes gardes que l'archivage).
 
 Sinon **409** (membre exclu/rôle changé, campagne ou univers différent, fiche
-engagée ou affectée) ; **503** si Hub/Codex sont injoignables ou refusent la
-lecture de la campagne (une campagne supprimée est lue comme une dépendance
-indisponible, la lecture Hub ne distinguant pas 404 de panne). La fiche reste
-archivée et aucune révision n'est écrite : jamais de fiche restaurée référençant
-une campagne dont son propriétaire est exclu. Les enveloppes d'erreur étant
-volontairement génériques, le motif n'est pas dans le corps : il se déduit du
-contexte (cette section et la description de l'outil MCP). Conduite à tenir :
-se faire réintégrer dans la campagne ou attendre la fin de la session / libérer
-l'affectation, puis relancer avec un nouvel `operation_id`. Limite connue :
-« détacher d'abord » n'est pas possible tant que la fiche est archivée (détacher
-exige une fiche visible et un membership courant) ; si la campagne a disparu
-définitivement, la fiche reste archivée (correction opérateur en base). Même
-fenêtre TOCTOU Hub que ci-dessous.
+engagée ou affectée) ; **503** si Hub/Codex sont injoignables ou répondent de
+façon inexploitable. La fiche reste archivée et aucune révision n'est écrite :
+jamais de fiche restaurée référençant une campagne dont son propriétaire est
+exclu. Les enveloppes d'erreur étant volontairement génériques, le motif n'est
+pas dans le corps : il se déduit du contexte (cette section et la description
+de l'outil MCP). Même fenêtre TOCTOU Hub que ci-dessous.
+
+#### Impasse résolue : restauration avec détachement d'office (opt-in)
+
+Avant, une fiche archivée gardait son `campaign_ref` : si la campagne avait
+disparu, si l'édition/l'univers ne correspondaient plus ou si le propriétaire
+en avait été exclu, `restore` était refusé (409) et `detach` impossible sur une
+fiche archivée. L'archivage n'était pas réversible. Corps de `restore`
+(champ optionnel, `false` par défaut, booléen strict, REST et MCP) :
+
+```json
+{"expected_version": 2, "operation_id": "<uuid>", "detach_if_campaign_invalid": true}
+```
+
+Le détachement n'est **jamais implicite** : sans cette option, rien ne change
+(409). Avec elle, et **seulement sur une preuve explicite** du Hub/Codex, la
+fiche est restaurée *détachée* dans la même transaction :
+
+- preuve acceptée : le Hub répond que le propriétaire n'est plus membre
+  (`identity/check` : `active: false`, motif `owner_not_member`) ; ou la
+  campagne est absente (propriétaire non membre **et** réponse HTTP 404 explicite
+  du Hub sur les ressources de la campagne, motif `campaign_absent`, le contrôle
+  d'identité ayant prouvé que le service y est alloué) ; ou le Hub/Codex ont lu
+  la campagne et son édition ou son univers diffèrent de ceux de la fiche
+  (motif `campaign_incompatible`) ;
+- **aucune panne n'est une preuve** : Hub/Codex injoignables, 401/403/5xx,
+  réponse mal formée, jeton invalide, ou 404 alors que le propriétaire est
+  toujours membre : **503** fail closed, même avec l'option, état inchangé. Le
+  claim de jeton périmé alors que le Hub dit « membre » reste un 409 simple ;
+- garde-fous conservés, option ou non : **409** si la fiche est engagée dans une
+  session ou affectée à un membre dans le Hub ; **409** si elle porte des
+  objets/capacités Codex ou des objets marqués (`instance_id`), même règle que
+  `detach_campaign`, qu'elle ne contourne pas ;
+- seul le propriétaire humain peut l'utiliser (service 403, MJ/admin/autre
+  joueur 404, comme pour toute restauration).
+
+Effet, comme `detach_campaign` : `campaign_ref`, `universe_ref` et
+`portrait_asset` à `null`, `archived_at` à `null`, **une seule** version + 1, une
+seule révision `restore` et un reçu haché. La réponse est la fiche complète plus
+`detached: true`, `previous_campaign_ref`, `previous_universe_ref` et
+`detach_reason` ; ces champs figurent aussi dans le reçu haché et dans
+`/history` (entrée `restore` avec `restored: true`, `detached: true`,
+`previous_campaign_ref`). Rejeu avec le même `operation_id` et le même corps :
+même reçu, sans revérifier la campagne (la fiche est privée) ; avec une option
+ou un contenu différent : 409. Avec l'option, une campagne valide est restaurée
+normalement (rattachée) : l'option ne détache jamais une fiche utilisable. Sans
+option, le hachage du reçu est celui d'avant l'ajout du champ.
+
+Ensuite la fiche est une fiche privée ordinaire. Une fiche n'étant associée
+qu'à **une** campagne, elle ne peut être ré-associée (`PATCH .../campaign`)
+qu'à la même campagne (le détachement d'office compte dans l'historique, 409
+pour une autre), et seulement si celle-ci redevient valide (le propriétaire y
+est réinvité, l'édition/univers corrects).
+
+Conduite à tenir quand `restore` renvoie 409 sans qu'on sache pourquoi : (1)
+réessayer plus tard si la fiche est engagée/affectée ; (2) si la campagne est
+inutilisable pour de bon, relancer avec `detach_if_campaign_invalid: true` ;
+(3) si cela renvoie encore 409, la fiche porte des objets/capacités Codex ou
+des objets marqués : ils appartiennent à la campagne et une fiche archivée est
+en lecture seule, donc seule voie : se faire réintégrer dans la campagne
+(réinvitation), restaurer normalement, retirer ces objets/capacités (MJ), puis
+détacher normalement. Limite connue : si la campagne a définitivement disparu
+et que la fiche porte de tels objets, elle reste archivée (correction opérateur
+en base). Ce détachement ne contourne pas la politique « une campagne par
+fiche ». Les erreurs étant génériques, un 409 ne dit pas laquelle des causes
+s'applique.
 
 Lister ses fiches archivées : `GET /api/v1/characters?archived=only` (défaut
 `archived=exclude`) ; MCP `list_characters` avec `archived: "only"`. Réservé au

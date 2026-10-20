@@ -32,7 +32,13 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `restore_character` : annule l'archivage (REST `POST /characters/{id}/restore`),
   propriétaire humain seul, version + UUID idempotent ; une fiche de campagne est
   revalidée auprès du Hub (membre courant, campagne existante, fiche non
-  engagée/affectée) sinon 409/503. La fiche à restaurer se trouve avec
+  engagée/affectée) sinon 409/503. Option du corps
+  `detach_if_campaign_invalid: true` (explicite, `false` par défaut) : si le Hub
+  prouve explicitement que la campagne est inutilisable (propriétaire exclu,
+  campagne absente, édition/univers changés), la fiche est restaurée détachée
+  (`detached: true`, `previous_campaign_ref`) ; jamais sur simple panne (503),
+  ni si engagée/affectée ou chargée d'objets/capacités Codex (409). Même réponse
+  et même reçu que REST. La fiche à restaurer se trouve avec
   `list_characters` et `archived: "only"` (ses seules fiches archivées, résumé
   avec `version`) ; voir `characters-rest.md`.
 - `apply_damage`, `heal`, `spend_slot`, `add_condition`, `rest` : opérations
