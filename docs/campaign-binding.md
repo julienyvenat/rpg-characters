@@ -128,11 +128,13 @@ devient incohérente (édition/univers) ou si le propriétaire en est exclu,
 `restore` était donc refusé sans issue. `restore` accepte maintenant l'option
 explicite `detach_if_campaign_invalid` (propriétaire seul, défaut `false`) :
 sur preuve **explicite** du Hub/Codex (propriétaire non membre, campagne absente
-= 404 après contrôle d'identité réussi, édition/univers différents) la fiche est
+= 404 après contrôle d'identité réussi, édition/univers différents dans des
+réponses bien formées) la fiche est
 restaurée détachée dans la même transaction (`campaign_ref`, `universe_ref`,
 `portrait_asset` à `null`, comme `detach_campaign`), avec `detached: true` et
 l'ancienne campagne dans la réponse, le reçu et l'historique. Une panne ou une
-réponse inexploitable reste un 503, une fiche engagée/affectée ou portant des
+réponse ambiguë ou mal formée (corps sans les champs attendus, `id` différent)
+reste un 503 (jamais un détachement), une fiche engagée/affectée ou portant des
 objets/capacités Codex ou marqués reste un 409 (règle de `detach_campaign`
 inchangée). La fiche détachée reste soumise à « une seule campagne » : elle ne
 se ré-associe qu'à la même, si elle redevient valide. Contrat Hub exploité :

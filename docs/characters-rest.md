@@ -214,10 +214,12 @@ fiche est restaurée *détachée* dans la même transaction :
   campagne est absente (propriétaire non membre **et** réponse HTTP 404 explicite
   du Hub sur les ressources de la campagne, motif `campaign_absent`, le contrôle
   d'identité ayant prouvé que le service y est alloué) ; ou le Hub/Codex ont lu
-  la campagne et son édition ou son univers diffèrent de ceux de la fiche
-  (motif `campaign_incompatible`) ;
+  la campagne, **avec des corps bien formés**, et son édition ou son univers
+  diffèrent de ceux de la fiche (motif `campaign_incompatible`) ;
 - **aucune panne n'est une preuve** : Hub/Codex injoignables, 401/403/5xx,
-  réponse mal formée, jeton invalide, ou 404 alors que le propriétaire est
+  réponse ambiguë ou mal formée (corps Hub sans `id`/`universe_ref`/`edition_id`
+  texte, ou `id` d'une autre campagne ; corps Codex sans `id` identique ou sans
+  `edition_id` texte), jeton invalide, ou 404 alors que le propriétaire est
   toujours membre : **503** fail closed, même avec l'option, état inchangé. Le
   claim de jeton périmé alors que le Hub dit « membre » reste un 409 simple ;
 - garde-fous conservés, option ou non : **409** si la fiche est engagée dans une

@@ -9,7 +9,7 @@ import httpx
 import pytest
 from sqlmodel import Session, select
 
-from rpg_characters.core.access import AccessGateway, DependencyNotFound, DependencyUnavailable
+from rpg_characters.core.access import AccessGateway, CampaignIncompatible, DependencyNotFound, DependencyUnavailable
 from rpg_characters.core.character import Character
 from rpg_characters.core.history import Revision
 from rpg_characters.core.repository import RestoreReceipt
@@ -38,7 +38,7 @@ def invalidate(access, kind):
         access.character_engagement = raiser(DependencyNotFound())
         access.character_assigned = raiser(DependencyNotFound())
     elif kind == 'incompatible':
-        access.campaign = raiser(ValueError('Incompatible campaign universe'))
+        access.campaign = raiser(CampaignIncompatible('Incompatible campaign universe'))
     else:
         raise AssertionError(kind)
 
@@ -317,3 +317,102 @@ def test_gateway_distinguishes_an_explicit_404_from_every_other_failure(gateway,
     with pytest.raises(DependencyUnavailable) as raised:
         gw.character_assigned('campaign/' + CAMPAIGN_ID, 'character/' + CHARACTER_ID, str(uuid4()))
     assert isinstance(raised.value, DependencyNotFound) == (expected is not None)
+
+
+EDITION = 'dnd5e-srd-5.2.1'
+HUB_OK = {'id': 'campaign/first', 'universe_ref': 'codex:universe/test', 'edition_id': EDITION}
+CODEX_OK = {'data': {'id': 'universe/test', 'edition_id': EDITION}}
+
+
+def stale_claims_do_not_prove_exclusion(api, claims):
+    client, token, store, access, auth, char, path, version = prepared(api)
+    assert access.roles['user/alice', 'campaign/first'] == 'player'  # Hub: still a member
+    before = snapshot_of(store, char)
+    assert before[1] is not None and before[2] == 'campaign/first'  # archived and attached
+    stale = headers(token, campaigns=claims)
+    body = {**mutation(version), **OPT}
+    # A JWT issued before the membership / role change is stale, not proof of exclusion.
+    assert client.post(path + '/restore', headers=stale, json=body).status_code == 409
+    assert client.post(path + '/restore', headers=stale, json=mutation(version)).status_code == 409
+    assert snapshot_of(store, char) == before
+    # With a fresh claim the same request restores normally, attached (nothing was invalid).
+    fresh = client.post(path + '/restore', headers=auth, json=body)
+    assert fresh.status_code == 200 and fresh.json()['campaign_ref'] == 'campaign/first'
+    assert 'detached' not in fresh.json()
+
+
+def test_stale_token_claim_never_detaches_a_member_owner_with_opt_in(api):
+    stale_claims_do_not_prove_exclusion(api, {})
+
+
+def test_different_token_role_never_detaches_a_member_owner_with_opt_in(api):
+    stale_claims_do_not_prove_exclusion(api, {'campaign/first': 'gm'})
+
+
+@pytest.fixture
+def real_reads(api, identity, tmp_path):
+    """Route the fake access' campaign read through the real AccessGateway.campaign/universe."""
+    client, token, store, access, auth, char, path, version = prepared(api)
+    settings, _ = identity
+    files = {}
+    for name in ('hub', 'codex'):
+        files[name] = tmp_path / (name + '-service-token')
+        files[name].write_text(name + '-service-credential')
+        files[name].chmod(0o600)
+    answers = {'hub': dict(HUB_OK), 'codex': dict(CODEX_OK)}
+
+    def handler(request):
+        key = 'hub' if request.url.path == '/api/v1/campaigns/first' else 'codex'
+        assert request.url.path in ('/api/v1/campaigns/first', '/api/v1/universes/test')
+        return httpx.Response(200, json=answers[key])
+    gw = AccessGateway(replace(settings, hub_token_file=files['hub'], codex_token_file=files['codex']),
+                       transport=httpx.MockTransport(handler))
+    gw.check = access.check
+    access.campaign = gw.campaign
+    access.universe = gw.universe
+    return client, store, auth, char, path, version, answers
+
+
+@pytest.mark.parametrize('side,body', [
+    ('hub', {}), ('hub', 'text'), ('hub', [HUB_OK]),
+    ('hub', {'universe_ref': 'codex:universe/test', 'edition_id': EDITION}),
+    ('hub', {'id': 'campaign/first', 'edition_id': EDITION}),
+    ('hub', {'id': 'campaign/first', 'universe_ref': 5, 'edition_id': EDITION}),
+    ('hub', {'id': 'campaign/second', 'universe_ref': 'codex:universe/test', 'edition_id': EDITION}),
+    ('hub', {'id': 'campaign/first', 'universe_ref': 'codex:universe/test'}),
+    ('codex', {}), ('codex', 'text'), ('codex', {'data': 'text'}), ('codex', {'data': None}),
+    ('codex', {'data': {'edition_id': EDITION}}),
+    ('codex', {'data': {'id': 'universe/other', 'edition_id': EDITION}}),
+    ('codex', {'data': {'id': 'universe/test'}}),
+    ('codex', {'id': 'universe/other', 'edition_id': EDITION})])
+def test_malformed_or_ambiguous_body_is_503_never_a_detach(real_reads, side, body):
+    client, store, auth, char, path, version, answers = real_reads
+    answers[side] = body
+    before = snapshot_of(store, char)
+    for extra in ({}, OPT):
+        assert client.post(path + '/restore', headers=auth,
+                           json={**mutation(version), **extra}).status_code == 503
+    assert snapshot_of(store, char) == before
+
+
+@pytest.mark.parametrize('side,change', [
+    ('hub', {'edition_id': 'other-edition'}),
+    ('hub', {'universe_ref': 'codex:universe/other'}),
+    ('codex', {'data': {'id': 'universe/test', 'edition_id': 'other-edition'}})])
+def test_real_incoherence_detaches_only_with_opt_in(real_reads, side, change):
+    client, store, auth, char, path, version, answers = real_reads
+    answers[side] = {**answers[side], **change}
+    before = snapshot_of(store, char)
+    body = mutation(version)
+    assert client.post(path + '/restore', headers=auth, json=body).status_code == 409
+    assert snapshot_of(store, char) == before
+    restored = client.post(path + '/restore', headers=auth, json={**body, **OPT})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()['detached'] is True and restored.json()['campaign_ref'] is None
+    assert restored.json()['detach_reason'] == 'campaign_incompatible'
+
+
+def test_well_formed_gateway_answers_pass_through(real_reads):
+    client, store, auth, char, path, version, answers = real_reads
+    restored = client.post(path + '/restore', headers=auth, json={**mutation(version), **OPT})
+    assert restored.status_code == 200 and 'detached' not in restored.json()

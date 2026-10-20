@@ -13,7 +13,7 @@ from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
 
 from .character import Character, StrictModel, UnsupportedMechanics
-from .access import DependencyNotFound, DependencyUnavailable
+from .access import CampaignIncompatible, DependencyNotFound, DependencyUnavailable
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
@@ -1125,8 +1125,12 @@ class CharacterRepository(StateHistory):
                     except LookupError:
                         # Membership changed under us: not an explicit proof of anything.
                         raise VersionConflict('Campaign membership changed') from None
+                    except CampaignIncompatible:
+                        # Only well-formed Hub/Codex bodies whose edition/universe differ.
+                        reason = 'campaign_incompatible'
                     except ValueError:
-                        reason = 'campaign_incompatible'  # Hub/Codex answered: edition/universe differ
+                        # Any other ValueError is ambiguous: fail closed, never a detach.
+                        raise DependencyUnavailable() from None
                 try:
                     engaged = self.access.character_engagement(campaign_ref, character_id, request_id)
                     assigned = self.access.character_assigned(campaign_ref, character_id, request_id)

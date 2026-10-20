@@ -24,6 +24,12 @@ class DependencyNotFound(DependencyUnavailable):
     then answers 404 on campaign reads only because the campaign is gone."""
 
 
+class CampaignIncompatible(ValueError):
+    """Hub and Codex answered with well-formed bodies, and the campaign's edition or
+    universe differs from the sheet's. A ValueError (422 for attach); never raised for
+    an ambiguous or malformed body, which is a DependencyUnavailable (503)."""
+
+
 def service_token(path):
     """Strict private token file (rpg_kit.secrets), re-read on every call for rotation."""
     try:
@@ -82,8 +88,12 @@ class AccessGateway:
                             params={'campaign_ref': campaign_ref} if campaign_ref else None)
         if isinstance(body, dict):
             body = body.get('data', body)
-        if not isinstance(body, dict) or body.get('id') != ref.removeprefix('codex:') or body.get('edition_id') != edition:
-            raise ValueError('Invalid universe')
+        # Malformed or ambiguous (not a dict, another id, no str edition): 503, never an incompatibility.
+        if (not isinstance(body, dict) or body.get('id') != ref.removeprefix('codex:')
+                or not isinstance(body.get('edition_id'), str)):
+            raise DependencyUnavailable()
+        if body['edition_id'] != edition:
+            raise CampaignIncompatible('Incompatible universe edition')
 
     def ability(self, character, ref, catalog, request_id):
         """Pin rule abilities locally; read codex abilities through the campaign grant."""
@@ -249,13 +259,15 @@ class AccessGateway:
                                 service_token(self.hub_token_file), request_id, self.transport)
         if (not isinstance(campaign, dict) or campaign.get('id') != campaign_ref
                 or not isinstance(campaign.get('universe_ref'), str)
-                or campaign.get('edition_id') != edition):
-            raise ValueError('Incompatible campaign edition')
+                or not isinstance(campaign.get('edition_id'), str)):
+            raise DependencyUnavailable()
+        if campaign['edition_id'] != edition:
+            raise CampaignIncompatible('Incompatible campaign edition')
         ref = campaign['universe_ref']
         import re
         if not re.fullmatch(r'codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*', ref) or len(ref) > 128:
             raise DependencyUnavailable()
         if universe_ref is not None and universe_ref != ref:
-            raise ValueError('Incompatible campaign universe')
+            raise CampaignIncompatible('Incompatible campaign universe')
         self.universe(ref, edition, request_id, campaign_ref=campaign_ref)
         return ref
