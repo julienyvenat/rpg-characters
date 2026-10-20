@@ -48,8 +48,25 @@ def optional_character_universe(engine, table):
             connection.commit()
 
 
+def postgres_archive_statement(engine, table):
+    """ADD COLUMN statement for the nullable tombstone, typed from the model column."""
+    column = table.c.archived_at
+    return ('ALTER TABLE ' + engine.dialect.identifier_preparer.format_table(table)
+            + ' ADD COLUMN IF NOT EXISTS archived_at ' + column.type.compile(dialect=engine.dialect))
+
+
 def optional_character_archive(engine):
-    """Add the nullable tombstone field to preexisting SQLite character rows."""
+    """Add the nullable tombstone field to preexisting character rows (SQLite, PostgreSQL)."""
+    if engine.dialect.name == 'postgresql':
+        from .character import Character
+        # Idempotent and metadata-only (nullable, no default): safe if several
+        # replicas start together. lock_timeout fails fast instead of queueing
+        # behind a long transaction; the app role must own the table (it created
+        # it through create_all), otherwise run the statement as the operator.
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+            connection.exec_driver_sql(postgres_archive_statement(engine, Character.__table__))
+        return
     if engine.dialect.name != 'sqlite':
         return
     with engine.begin() as connection:
