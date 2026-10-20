@@ -176,6 +176,56 @@ class AccessGateway:
             raise DependencyUnavailable()
         return players
 
+    def character_engagement(self, campaign_ref, character_id, request_id):
+        """Hub's durable open/running session lock, independent of presence expiry."""
+        from uuid import UUID
+        campaign_id = campaign_ref.removeprefix('campaign/')
+        character_uuid = character_id.removeprefix('character/')
+        if (campaign_ref != 'campaign/' + str(UUID(campaign_id))
+                or character_id != 'character/' + str(UUID(character_uuid))):
+            raise ValueError('Invalid character engagement context')
+        ref = 'characters:' + character_id
+        body = bounded_read(self.hub_origin,
+            '/api/v1/campaigns/' + campaign_id + '/character-engagement',
+            service_token(self.hub_token_file), request_id, self.transport,
+            params={'character_ref': ref})
+        if (not isinstance(body, dict) or body.get('campaign_ref') != campaign_ref
+                or body.get('character_ref') != ref or type(body.get('engaged')) is not bool):
+            raise DependencyUnavailable()
+        return body['engaged']
+
+    def character_assigned(self, campaign_ref, character_id, request_id):
+        """Refuse to orphan a current Hub membership's character reference."""
+        from uuid import UUID
+        campaign_id = campaign_ref.removeprefix('campaign/')
+        if campaign_ref != 'campaign/' + str(UUID(campaign_id)):
+            raise ValueError('Invalid campaign')
+        token = service_token(self.hub_token_file)
+        ref = 'characters:' + character_id
+        seen, offset, total = set(), 0, None
+        assigned = False
+        while total is None or offset < total:
+            body = bounded_read(self.hub_origin, '/api/v1/campaigns/' + campaign_id + '/members',
+                token, request_id, self.transport, params={'limit': 200, 'offset': offset})
+            if (not isinstance(body, dict) or type(body.get('total')) is not int
+                    or not 0 <= body['total'] <= 10000 or not isinstance(body.get('items'), list)
+                    or len(body['items']) > 200 or (total is not None and body['total'] != total)):
+                raise DependencyUnavailable()
+            total = body['total']
+            for member in body['items']:
+                if (not isinstance(member, dict) or not isinstance(member.get('user_id'), str)
+                        or not isinstance(member.get('character_ref'), (str, type(None)))
+                        or member['user_id'] in seen):
+                    raise DependencyUnavailable()
+                seen.add(member['user_id'])
+                assigned |= member['character_ref'] == ref
+            if not body['items'] and offset < total:
+                raise DependencyUnavailable()
+            offset += len(body['items'])
+        if len(seen) != total:
+            raise DependencyUnavailable()
+        return assigned
+
     def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
         if principal.get('token_use') != 'user':
             raise PermissionError('Forbidden')
