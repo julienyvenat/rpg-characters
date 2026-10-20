@@ -118,7 +118,9 @@ Le formulaire de création permet une campagne optionnelle et un univers
 optionnel ; sans ces deux champs il produit une fiche privée. Ce delta ne clôt
 ni le ticket07 général, ni08, ni les parcours UI complets, ni le contrat de
 transfert ; le détachement et l'archivage sous contrôle de la fiche engagée en
-session sont décrits dans `characters-rest.md`.
+session, ainsi que la restauration d'une fiche archivée (revalidation de la
+campagne, jamais de fiche restaurée vers une campagne dont le propriétaire est
+exclu), sont décrits dans `characters-rest.md`.
 
 Limite connue (TOCTOU) : la garde « fiche non engagée » interroge le Hub avant
 l'écriture locale, sans verrou côté Hub ; une session ouverte pendant l'appel

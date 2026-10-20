@@ -29,6 +29,12 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `detach_character_campaign`, `archive_character` : détachement de campagne et
   archivage (suppression douce), propriétaire seul, gardes Hub (engagement en
   session, affectation) fail closed ; voir `characters-rest.md`.
+- `restore_character` : annule l'archivage (REST `POST /characters/{id}/restore`),
+  propriétaire humain seul, version + UUID idempotent ; une fiche de campagne est
+  revalidée auprès du Hub (membre courant, campagne existante, fiche non
+  engagée/affectée) sinon 409/503. La fiche à restaurer se trouve avec
+  `list_characters` et `archived: "only"` (ses seules fiches archivées, résumé
+  avec `version`) ; voir `characters-rest.md`.
 - `apply_damage`, `heal`, `spend_slot`, `add_condition`, `rest` : opérations
   d'état avec UUID de fiche, expected_version et operation_id UUID explicites.
 - `equip_item`, `get_inventory`, `get_history`, `export_character`.

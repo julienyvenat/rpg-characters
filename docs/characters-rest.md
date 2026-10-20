@@ -103,7 +103,7 @@ Repos : `initial_hp` est une déclaration du MJ, non prouvée par le serveur.
 Un MJ humain qui possède la fiche est classé « player » et ne peut donc pas
 déclarer de repos sur sa propre fiche.
 
-Détachement et archivage : voir la section suivante (livrés, hub 11 consommé).
+Détachement, archivage et restauration : voir la section suivante (livrés, hub 11 consommé).
 Les opérations de capacité et d'inventaire de campagne sont décrites
 ci-dessous.
 
@@ -113,7 +113,8 @@ ci-dessous.
 `DELETE /api/v1/characters/{uuid}` (corps JSON obligatoire, comme les autres
 mutations : `{"expected_version": n, "operation_id": "<uuid>"}`, champs
 supplémentaires refusés en 422). Outils MCP équivalents :
-`detach_character_campaign` et `archive_character` (même corps, mêmes reçus).
+`detach_character_campaign` et `archive_character` (même corps, mêmes reçus) ;
+la restauration est décrite plus bas.
 Scope `characters:write`, **propriétaire humain seulement** : MJ, service,
 joueur tiers et admin global reçoivent 403/404 ; un MJ qui possède la fiche est
 classé « player » (comme pour le repos). Les identités sont revérifiées en direct
@@ -151,9 +152,65 @@ marqués (à transférer ou confisquer d'abord). Pose `archived_at`, révision
 restent rejouables (un don de quête déjà exécuté se rejoue après archivage du
 donneur). Une fiche archivée est introuvable (404) pour tous les lecteurs
 (propriétaire, MJ, joueurs, public), absente des listes, de l'export, de
-l'historique et refuse toute écriture ou transfert ; elle n'est pas
-restaurable par l'API. Colonne `archived_at` ajoutée automatiquement aux bases
-SQLite existantes.
+l'historique et refuse toute écriture ou transfert, sauf la restauration
+ci-dessous. L'archivage est **réversible** par son propriétaire. Colonne
+`archived_at` ajoutée automatiquement aux bases SQLite existantes.
+
+### Restauration d'une fiche archivée
+
+`POST /api/v1/characters/{uuid}/restore` (outil MCP `restore_character`), corps
+`{"expected_version": n, "operation_id": "<uuid>"}` (version = celle de la fiche
+archivée, 422 si champ en trop). Mêmes contrôles serveur que l'archivage :
+`characters:write`, **propriétaire humain courant uniquement**, compte revérifié
+en direct. Service : 403 ; MJ non propriétaire, admin global, autre joueur :
+404 identique à un identifiant inconnu (aucune fuite d'existence : la fiche
+archivée reste introuvable pour tous, propriétaire compris, sur toute autre
+route). Effet : `archived_at` remis à `null`, `version` + 1, révision `restore`
+(visible dans `/history` avec `restored: true`, après `archive`) et reçu ; la
+réponse est la fiche privée complète du propriétaire. Fiche non archivée,
+version périmée, `operation_id` rejoué avec un autre contenu ou déjà utilisé
+par une autre opération : 409. Rejeu identique : même reçu (les droits et, pour
+une fiche de campagne, Hub sont revérifiés avant de le servir). Cycle
+archive -> restore -> archive possible indéfiniment.
+
+Fiche de campagne : l'archivage ne détache pas, la fiche archivée reste donc
+rattachée à sa campagne (`campaign_ref`, `universe_ref` conservés ; elle ne
+peut de toute façon être ré-associée qu'à cette seule campagne). La
+restauration revalide fail closed, avant toute écriture :
+
+1. le claim de campagne du jeton doit correspondre au rôle Hub courant (le
+   propriétaire est toujours membre) ;
+2. la campagne existe encore côté Hub, avec la même édition, et l'univers Codex
+   de la fiche est toujours celui de la campagne (même lecture que l'attache) ;
+3. la fiche n'est ni engagée dans une session, ni affectée à un membre Hub
+   (mêmes gardes que l'archivage).
+
+Sinon **409** (membre exclu/rôle changé, campagne ou univers différent, fiche
+engagée ou affectée) ; **503** si Hub/Codex sont injoignables ou refusent la
+lecture de la campagne (une campagne supprimée est lue comme une dépendance
+indisponible, la lecture Hub ne distinguant pas 404 de panne). La fiche reste
+archivée et aucune révision n'est écrite : jamais de fiche restaurée référençant
+une campagne dont son propriétaire est exclu. Les enveloppes d'erreur étant
+volontairement génériques, le motif n'est pas dans le corps : il se déduit du
+contexte (cette section et la description de l'outil MCP). Conduite à tenir :
+se faire réintégrer dans la campagne ou attendre la fin de la session / libérer
+l'affectation, puis relancer avec un nouvel `operation_id`. Limite connue :
+« détacher d'abord » n'est pas possible tant que la fiche est archivée (détacher
+exige une fiche visible et un membership courant) ; si la campagne a disparu
+définitivement, la fiche reste archivée (correction opérateur en base). Même
+fenêtre TOCTOU Hub que ci-dessous.
+
+Lister ses fiches archivées : `GET /api/v1/characters?archived=only` (défaut
+`archived=exclude`) ; MCP `list_characters` avec `archived: "only"`. Réservé au
+propriétaire humain authentifié : n'expose que **ses** fiches archivées (filtre
+SQL sur le propriétaire, compte revérifié, aucune vérification de campagne pour
+qu'il puisse choisir), service 403, aucun autre rôle n'en voit une seule. Même
+pagination et filtres `campaign_ref`/`universe_ref` ; chaque entrée est un
+résumé (`id`, `name`, `level`, `class_ref`, `species_ref`, `description_public`,
+`campaign_ref`, `universe_ref`, `version`, `archived: true`, `archived_at`), pas
+la fiche complète. La liste normale, son total, l'export, la présence, les dons
+et transferts et les lectures d'autres services ignorent toujours les fiches
+archivées.
 
 ### Migration de la colonne `archived_at` (déploiement)
 
@@ -201,7 +258,7 @@ version), et l'UPDATE est une compare-and-swap sur `version` (et `archived_at IS
 NULL`) qui échoue en 409 si la fiche a bougé localement entre-temps. Cette CAS ne
 protège pas contre un engagement côté Hub. Conséquence si la fenêtre est perdue :
 la session voit une fiche détachée/archivée (404/403 aux lectures suivantes) ;
-l'archivage n'est pas restaurable par l'API (correction opérateur en base).
+le propriétaire peut ensuite restaurer une fiche archivée via `/restore`.
 Fermer complètement la fenêtre exige un verrou ou une réservation côté Hub
 (hors périmètre de cette tâche, Hub inchangé).
 
