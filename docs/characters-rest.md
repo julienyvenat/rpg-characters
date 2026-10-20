@@ -57,7 +57,7 @@ modifie les choix ou les métadonnées d'un propriétaire.
 
 - `CHARACTERS_HUB_ORIGIN` : origine fixe, HTTPS par défaut.
 - `CHARACTERS_HUB_TOKEN_FILE` : token machine **audience rpg-hub**, scope
-  `hub:membership`. Hub doit autoriser `global_membership` pour la vérification
+  `hub:membership` et `hub:read`. Hub doit autoriser `global_membership` pour la vérification
   du compte sans campagne et les campagnes pertinentes pour les lectures.
 - `CHARACTERS_CODEX_ORIGIN` : origine fixe pour la vérification d'univers.
 - `CHARACTERS_CODEX_TOKEN_FILE` : token d'audience **rpg-codex**, scope
@@ -104,8 +104,46 @@ Un MJ humain qui possède la fiche est classé « player » et ne peut donc pas
 déclarer de repos sur sa propre fiche.
 
 Restent bloqués : détachement/suppression logique (hub 11, fiche engagée en
-session), grant/use de capacités (codex 14) et ajout/retrait d'objet (politique de don à
-trancher, refus 422 maintenu).
+session). Les opérations de capacité et d'inventaire de campagne sont décrites
+ci-dessous.
+
+## Dons, objets marqués et capacités (tâche 16)
+
+`POST /characters/{id}/inventory/grants` permet au MJ (`characters:grant`,
+membership campagne frais) d'octroyer ou confisquer un item. `quest` et `bound`
+portent un `instance_id` UUID et une quantité 1 ; le registre des instances
+empêche qu'un même objet soit présent sur deux fiches. Les objets Codex
+`codex:item/<slug>` sont lus sous le grant service de l'univers en campagne,
+puis un instantané typé est épinglé dans le journal pour le replay hors réseau.
+Un item `rules:equipment` de Codex utilise la mécanique du catalogue épinglé ;
+un item homebrew reste descriptif. Le client ne peut pas ajouter/retirer un
+objet via l'ancienne opération d'état en campagne.
+
+`POST /characters/{id}/inventory/transfers` transfère immédiatement du
+propriétaire à une autre fiche de la même campagne (`kind=gift`) avec les deux
+versions attendues et un UUID idempotent ; les deux révisions, événements et le
+registre d'instance sont commités ensemble. Le MJ peut forcer (`kind=force`)
+ou, pour un MJ humain seulement, annuler un transfert antérieur
+(`kind=reverse`, `reverses_operation_id`),
+avec motif et lien au reçu initial. Un `quest` exige d'abord
+`POST /characters/{id}/inventory/quest-gift-approvals` par un MJ humain sur le
+don exact ; un `bound` exige un transfert forcé. Les retries recontrôlent Hub.
+
+`POST /characters/{id}/abilities/operations` gère `grant_ability`,
+`use_ability`, `remove_ability` et `restore_ability`. Les capacités rules sont
+les `rules:feat/*` et `rules:spell/*` présents dans le catalogue épinglé ; les
+`codex:ability/*` sont lus dans l'univers/campagne de la fiche. Leur usage est
+un compteur de charges, sans exécution d'effet ; les repos rechargent selon
+l'instantané, et un retrait/ré-octroi conserve la dette. L'octroi, le retrait
+et la restauration exigent un MJ (`characters:grant`), distinct du propriétaire.
+Un retrait exige d'abord `POST /characters/{id}/abilities/removal-approvals`
+par le propriétaire actif ou tous les joueurs actifs du roster Hub ; le service
+MJ ne peut jamais voter. Le roster est relu, paginé, au moment du retrait.
+Le token `CHARACTERS_HUB_TOKEN_FILE` doit donc avoir `hub:read` et une
+allocation GM courante dans la campagne ; sans cela le retrait échoue fermé.
+L'approbation MJ d'un don `quest` doit encore être courante au moment du commit ;
+une fois le don commité, son reçu garde cette preuve historique et reste
+idempotent si le donneur possède toujours ses droits courants.
 
 Validation : `.venv/bin/python -m pytest -q`. Intégration hub réel quand le
 dépôt frère rpg-hub est présent et les dépendances de l'extra `[integration]`

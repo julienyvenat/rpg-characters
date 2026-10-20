@@ -32,6 +32,11 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `check_bonus` : initiative, `ability/<a>`, `save/<a>` (REST `/check-bonus`) ;
   `skill/*` indisponible faute de table compétence→caractéristique.
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
+- `grant_item`, `transfer_item`, `approve_quest_gift` : octroi/confiscation,
+  don immédiat/force/annulation auditée, approbation préalable d'un don `quest`.
+- `operate_ability`, `get_abilities`, `approve_ability_removal` : capacités et
+  charges, vote humain préalable au retrait. Les outils suivent les mêmes
+  scopes, contrôles Hub frais et contrats de version que REST.
 
 Tous les outils privés exigent les scopes REST correspondants. La campagne
 est un filtre, jamais une preuve de droit. Joueur tiers : projection publique,

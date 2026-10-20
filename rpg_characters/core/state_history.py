@@ -81,6 +81,16 @@ class AbilityAudit(SQLModel, table=True):
     reason: str | None = None
 
 
+class ItemAudit(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    operation_id: str
+    version: int
+    request_id: str
+    service: str | None = None
+    reason: str | None = None
+
+
 class ItemInstance(SQLModel, table=True):
     id: str = SQLField(primary_key=True)
     campaign_ref: str = SQLField(index=True)
@@ -107,7 +117,7 @@ class StateHistory(ProgressionHistory):
             raise ValueError('Invalid state authorization provider')
         self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__])
 
     def _adapter(self, catalog, owner, character=None):
         version = catalog.get('data', {}).get('version')
@@ -330,6 +340,13 @@ class StateHistory(ProgressionHistory):
                             or audit.reason != request.reason
                             or audit.service != (event.actor_sub if event.actor_source == 'agent' else None)):
                         raise ValueError('Invalid ability audit')
+                if request.kind in ('grant_item', 'confiscate_item', 'gift_out', 'gift_in', 'force_out', 'force_in'):
+                    audit = session.get(ItemAudit, character.id + '/' + row.operation_id)
+                    if (audit is None or audit.version != row.version or audit.character_id != character.id
+                            or audit.operation_id != row.operation_id or not audit.request_id
+                            or audit.reason != request.reason
+                            or audit.service != (event.actor_sub if event.actor_source == 'agent' else None)):
+                        raise ValueError('Invalid item audit')
                 if (request.operation() != row.operation_id or event.operation_id != row.operation_id
                         or event.kind != request.kind or row.kind != 'state:' + request.kind
                         or event.actor_sub != row.actor_sub
@@ -598,6 +615,12 @@ class StateHistory(ProgressionHistory):
                                          request_id=request_id or str(uuid4()),
                                          service=actor if actor_source == 'agent' else None,
                                          reason=request.reason))
+            if request.kind in ('grant_item', 'confiscate_item'):
+                session.add(ItemAudit(id=character_id + '/' + operation, character_id=character_id,
+                                      operation_id=operation, version=character.version,
+                                      request_id=request_id or str(uuid4()),
+                                      service=actor if actor_source == 'agent' else None,
+                                      reason=request.reason))
             if evidence is not None:
                 session.add(StateEvidence(id='state-evidence/' + str(uuid4()), character_id=character_id,
                                           operation_id=operation, version=character.version,

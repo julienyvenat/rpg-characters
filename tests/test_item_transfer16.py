@@ -1,13 +1,14 @@
 """Two-sheet gifts commit and replay as one transaction."""
 from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from rpg_characters.api.app import create_app
 from rpg_characters.core.character import Character
-from rpg_characters.core.state_history import ItemInstance
+from rpg_characters.core.state_history import ItemInstance, ItemAudit
 from test_api_characters import CatalogTransport, CurrentAccess
 from test_creation_complete import valid_choices
 from test_skeleton import identity
@@ -64,6 +65,13 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
                   'operation_id':str(uuid4())}
         q = client.post(a_path+'/inventory/grants',headers=gm,json=marked)
         assert q.status_code == 200, q.text
+        agent = {'Authorization': 'Bearer ' + token(sub='service/gm-agents',token_use='service',roles=['service'],
+                    scope=['characters:read','characters:state','characters:grant'],campaigns={campaign:'gm'})}
+        access.roles[('service/gm-agents',campaign)] = 'gm'
+        assert client.post(a_path+'/inventory/transfers',headers=agent,json={
+            'kind':'force','recipient_id':bob,'ref':'equipment/dagger','quantity':1,
+            'instance_id':quest_id,'reason':'Unauthorized marked move','expected_version':5,
+            'recipient_expected_version':3,'operation_id':str(uuid4())}).status_code == 403
         assert client.post(b_path+'/inventory/grants',headers=gm,
                            json={**marked,'expected_version':3,'operation_id':str(uuid4())}).status_code in (409,422)
         quest_gift = {
@@ -74,7 +82,12 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
         assert denied.status_code == 403
         approved = client.post(a_path+'/inventory/quest-gift-approvals',headers=gm,json=quest_gift)
         assert approved.status_code == 200, approved.text
+        assert client.post(a_path+'/inventory/quest-gift-approvals',headers=agent,
+                           json={**quest_gift,'operation_id':str(uuid4())}).status_code == 403
         assert client.post(a_path+'/inventory/transfers',headers=a_h,json=quest_gift).status_code == 200
+        access.roles.pop(('user/gm', campaign))
+        assert client.post(a_path+'/inventory/transfers',headers=a_h,json=quest_gift).status_code == 200
+        access.roles[('user/gm', campaign)] = 'gm'
         forced = client.post(b_path+'/inventory/transfers',headers=gm,json={
             'kind':'reverse','recipient_id':alice,'ref':'equipment/dagger','quantity':1,
             'instance_id':quest_id,'reason':'Reverse quest gift','expected_version':4,
@@ -100,3 +113,15 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
             'kind':'damage','amount':1,'expected_version':6,'operation_id':str(uuid4())})
         assert later.status_code == 200, later.text
         assert any(item['ref']=='codex:item/lantern' for item in later.json()['state']['inventory'])
+        with Session(client.app.state.characters.engine) as session:
+            audits = session.exec(select(ItemAudit)).all()
+            assert audits and all(audit.request_id for audit in audits)
+            assert len([row for row in audits if row.service == 'service/gm-agents']) == 0
+        concurrent = [{
+            'kind':'gift','recipient_id':bob,'ref':'equipment/rope','quantity':1,
+            'expected_version':9,'recipient_expected_version':7,'operation_id':str(uuid4())}
+            for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda body: client.post(a_path+'/inventory/transfers',
+                                                                headers=a_h,json=body), concurrent))
+        assert sorted(response.status_code for response in responses) == [200,409]

@@ -18,7 +18,7 @@ from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
 from .mechanics import EDITION
-from .state_history import StateHistory, StateEvent, ItemInstance, QuestGiftApproval
+from .state_history import StateHistory, StateEvent, ItemInstance, QuestGiftApproval, ItemAudit
 from .game_state import TransferLeg
 
 
@@ -389,6 +389,8 @@ class CharacterRepository(StateHistory):
                 raise PermissionError('Forbidden')
             if value.kind in ('force', 'reverse') and actor_source not in ('human_gm', 'agent'):
                 raise PermissionError('Forbidden')
+            if value.kind == 'reverse' and actor_source != 'human_gm':
+                raise PermissionError('Only a human GM may reverse a transfer')
             target = session.get(Character, value.recipient_id)
             if (target is None or target.id == source.id or not source.campaign_ref
                     or target.campaign_ref != source.campaign_ref):
@@ -417,6 +419,8 @@ class CharacterRepository(StateHistory):
             slot = next((row for row in source.state.get('inventory', [])
                          if row['ref'] == value.ref and row.get('instance_id') == instance), None)
             binding = slot.get('binding', 'free') if slot else None
+            if value.kind in ('force', 'reverse') and binding in ('quest', 'bound') and actor_source != 'human_gm':
+                raise PermissionError('A human GM must move marked items')
             if value.kind == 'gift' and binding == 'quest':
                 approval = session.get(QuestGiftApproval, source.id + '/' + operation)
                 if (approval is None or approval.request_sha256 != request_hash
@@ -429,6 +433,16 @@ class CharacterRepository(StateHistory):
                 if (prior.request_sha256 != request_hash or prior.actor_sub != actor
                         or prior.recipient_id != target.id or self._digest(prior.result) != prior.result_sha256):
                     raise VersionConflict('Conflicting transfer')
+                historic = session.exec(select(StateEvent).where(
+                    StateEvent.character_id == source.id,
+                    StateEvent.operation_id == operation)).first()
+                if historic is None:
+                    raise ValueError('Missing transfer journal')
+                if historic.request.get('binding') == 'quest' and value.kind == 'gift':
+                    approval = session.get(QuestGiftApproval, receipt_id)
+                    if (approval is None or approval.request_sha256 != request_hash
+                            or not approval.approver_sub.startswith('user/')):
+                        raise ValueError('Missing historical GM approval')
                 return deepcopy(prior.result)
             if original_id is not None and session.get(TransferReversal, original_id) is not None:
                 raise VersionConflict('Transfer already reversed')
@@ -473,6 +487,11 @@ class CharacterRepository(StateHistory):
                                        version=current.version, actor_sub=actor,
                                        actor_source=actor_source, operation_id=operation,
                                        kind=leg.kind, request=payload))
+                session.add(ItemAudit(id=current.id + '/' + operation, character_id=current.id,
+                                      operation_id=operation, version=current.version,
+                                      request_id=request_id,
+                                      service=actor if actor_source == 'agent' else None,
+                                      reason=leg.reason))
             result = {'transfer_id': operation, 'reversed_transfer_id': value.reverses_operation_id,
                       'source': {'id': source.id, 'version': source.version},
                       'recipient': {'id': target.id, 'version': target.version}}
