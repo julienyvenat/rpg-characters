@@ -90,6 +90,16 @@ class ItemInstance(SQLModel, table=True):
     retired: bool = False
 
 
+class QuestGiftApproval(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    source_id: str
+    recipient_id: str
+    campaign_ref: str
+    operation_id: str
+    request_sha256: str
+    approver_sub: str
+
+
 
 class StateHistory(ProgressionHistory):
     def __init__(self, engine, *, state_authorizer=None):
@@ -97,7 +107,7 @@ class StateHistory(ProgressionHistory):
             raise ValueError('Invalid state authorization provider')
         self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemInstance.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__])
 
     def _adapter(self, catalog, owner, character=None):
         version = catalog.get('data', {}).get('version')
@@ -352,8 +362,17 @@ class StateHistory(ProgressionHistory):
                             or counterpart.actor_sub != event.actor_sub
                             or counterpart.request.get('peer_character') != character.id
                             or any(counterpart.request.get(key) != event.request.get(key)
-                                   for key in ('ref', 'quantity', 'binding', 'instance_id', 'codex_item', 'reason'))):
+                                   for key in ('ref', 'quantity', 'binding', 'instance_id', 'codex_item',
+                                               'reason', 'reverses_operation_id', 'approval_sha256'))):
                         raise ValueError('Invalid transfer counterpart')
+                    if request.kind.startswith('gift_') and request.binding == 'quest':
+                        source_id = character.id if request.kind == 'gift_out' else request.peer_character
+                        approval = session.get(QuestGiftApproval, source_id + '/' + row.operation_id)
+                        if (approval is None or approval.request_sha256 != request.approval_sha256
+                                or approval.recipient_id != (request.peer_character if request.kind == 'gift_out' else character.id)
+                                or approval.campaign_ref != character.campaign_ref
+                                or not approval.approver_sub.startswith('user/')):
+                            raise ValueError('Missing quest gift approval')
                 if previous['state'] == {}:
                     if request.kind != 'initialize':
                         raise ValueError('State initialization missing')

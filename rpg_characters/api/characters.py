@@ -259,6 +259,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                                         lambda version: snapshot(request, lang, version),
                                         request.state.request_id)
 
+    @app.post('/api/v1/characters/{ident}/inventory/quest-gift-approvals')
+    def approve_quest_gift(request: Request, ident: UUID, value: TransferItem,
+                           principal=Depends(mutation)):
+        return repository.approve_quest_gift(principal, 'character/' + str(ident),
+                                             value, request.state.request_id)
+
     @app.get('/api/v1/characters/{ident}/inventory')
     def inventory(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
                   limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):

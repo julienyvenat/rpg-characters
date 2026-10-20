@@ -210,6 +210,8 @@ class TransferLeg(Mutation):
     instance_id: str | None = Field(default=None, max_length=36)
     codex_item: CodexItemSnapshot | None = None
     reason: str | None = Field(default=None, min_length=1, max_length=500)
+    reverses_operation_id: str | None = Field(default=None, min_length=36, max_length=36)
+    approval_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
     @model_validator(mode='after')
     def identity(self):

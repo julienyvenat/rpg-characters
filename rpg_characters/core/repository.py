@@ -18,7 +18,7 @@ from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
 from .mechanics import EDITION
-from .state_history import StateHistory, StateEvent, ItemInstance
+from .state_history import StateHistory, StateEvent, ItemInstance, QuestGiftApproval
 from .game_state import TransferLeg
 
 
@@ -146,18 +146,23 @@ class ApproveAbilityRemoval(Mutation):
 
 
 class TransferItem(Mutation):
-    kind: Literal['gift', 'force']
+    kind: Literal['gift', 'force', 'reverse']
     recipient_id: str = Field(pattern=r'^character/[0-9a-f-]{36}$')
     recipient_expected_version: int = Field(ge=1)
     ref: str = Field(min_length=1, max_length=128)
     quantity: int = Field(ge=1, le=1000000)
     instance_id: str | None = Field(default=None, max_length=36)
     reason: str | None = Field(default=None, min_length=1, max_length=500)
+    reverses_operation_id: str | None = Field(default=None, min_length=36, max_length=36)
 
     @model_validator(mode='after')
     def forced_reason(self):
-        if self.kind == 'force' and not self.reason:
+        if self.kind in ('force', 'reverse') and not self.reason:
             raise ValueError('Forced transfer requires reason')
+        if (self.kind == 'reverse') != (self.reverses_operation_id is not None):
+            raise ValueError('Invalid reversal reference')
+        if self.reverses_operation_id and self.reverses_operation_id != str(UUID(self.reverses_operation_id)):
+            raise ValueError('Invalid reversal reference')
         if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
             raise ValueError('Invalid instance identifier')
         return self
@@ -176,6 +181,11 @@ class TransferReceipt(SQLModel, table=True):
     result_sha256: str
 
 
+class TransferReversal(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    reversing_receipt_id: str
+
+
 class CharacterRepository(StateHistory):
     def __init__(self, engine, access, combat_catalog=None, portrait_visibility=None,
                  portrait_visibility_batch=None):
@@ -184,7 +194,7 @@ class CharacterRepository(StateHistory):
         self.portrait_visibility = portrait_visibility
         self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -334,6 +344,39 @@ class CharacterRepository(StateHistory):
                 raise LookupError('Not found')
             return character, source
 
+    def approve_quest_gift(self, principal, source_id, value, request_id):
+        if value.kind != 'gift' or value.instance_id is None:
+            raise ValueError('A quest gift requires a marked instance')
+        with Session(self.engine) as session:
+            source, actor, actor_source = self._state_owned(session, source_id, principal, 'characters:grant')
+            if actor_source != 'human_gm':
+                raise PermissionError('Human GM approval required')
+            recipient = session.get(Character, value.recipient_id)
+            if (recipient is None or not source.campaign_ref
+                    or recipient.campaign_ref != source.campaign_ref
+                    or source.version != value.expected_version
+                    or recipient.version != value.recipient_expected_version):
+                raise VersionConflict('Stale or incompatible quest gift')
+            slot = next((item for item in source.state.get('inventory', [])
+                         if item['ref'] == value.ref and item.get('instance_id') == value.instance_id), None)
+            if slot is None or slot.get('binding') != 'quest' or value.quantity != 1:
+                raise ValueError('Quest instance not available')
+            if self.access.check({'sub': recipient.owner_sub}, source.campaign_ref, request_id) not in ('gm','player'):
+                raise LookupError('Not found')
+            key = source_id + '/' + value.operation()
+            digest = self._digest(value.model_dump(mode='json'))
+            existing = session.get(QuestGiftApproval, key)
+            if existing:
+                if existing.request_sha256 != digest or existing.approver_sub != actor:
+                    raise VersionConflict('Conflicting quest approval')
+            else:
+                session.add(QuestGiftApproval(id=key, source_id=source_id,
+                            recipient_id=recipient.id, campaign_ref=source.campaign_ref,
+                            operation_id=value.operation(), request_sha256=digest,
+                            approver_sub=actor))
+                session.commit()
+            return {'approved': True, 'operation_id': value.operation()}
+
     def transfer_item(self, principal, source_id, value, catalog_for, request_id):
         """Two linked state revisions and the instance registry commit together."""
         operation = value.operation()
@@ -344,7 +387,7 @@ class CharacterRepository(StateHistory):
                 'characters:write' if value.kind == 'gift' else 'characters:grant')
             if value.kind == 'gift' and actor_source != 'player':
                 raise PermissionError('Forbidden')
-            if value.kind == 'force' and actor_source not in ('human_gm', 'agent'):
+            if value.kind in ('force', 'reverse') and actor_source not in ('human_gm', 'agent'):
                 raise PermissionError('Forbidden')
             target = session.get(Character, value.recipient_id)
             if (target is None or target.id == source.id or not source.campaign_ref
@@ -356,6 +399,30 @@ class CharacterRepository(StateHistory):
             target_adapter = self._trusted(target, catalog_for(target.adapter_version))
             self._replay(session, source, source_adapter)
             self._replay(session, target, target_adapter)
+            original_receipt = None
+            original_id = None
+            if value.kind == 'reverse':
+                original_id = target.id + '/' + value.reverses_operation_id
+                original_receipt = session.get(TransferReceipt, original_id)
+                original_event = session.exec(select(StateEvent).where(
+                    StateEvent.character_id == target.id,
+                    StateEvent.operation_id == value.reverses_operation_id)).first()
+                if (original_receipt is None or original_event is None
+                        or original_receipt.recipient_id != source.id
+                        or original_event.kind not in ('gift_out', 'force_out')
+                        or any(original_event.request.get(key) != value.model_dump(mode='json').get(key)
+                               for key in ('ref', 'quantity', 'instance_id'))):
+                    raise ValueError('Invalid transfer to reverse')
+            instance = str(value.instance_id) if value.instance_id else None
+            slot = next((row for row in source.state.get('inventory', [])
+                         if row['ref'] == value.ref and row.get('instance_id') == instance), None)
+            binding = slot.get('binding', 'free') if slot else None
+            if value.kind == 'gift' and binding == 'quest':
+                approval = session.get(QuestGiftApproval, source.id + '/' + operation)
+                if (approval is None or approval.request_sha256 != request_hash
+                        or approval.recipient_id != target.id or approval.campaign_ref != source.campaign_ref
+                        or self.access.check({'sub': approval.approver_sub}, source.campaign_ref, request_id) != 'gm'):
+                    raise PermissionError('Current GM approval required')
             receipt_id = source.id + '/' + operation
             prior = session.get(TransferReceipt, receipt_id)
             if prior is not None:
@@ -363,15 +430,13 @@ class CharacterRepository(StateHistory):
                         or prior.recipient_id != target.id or self._digest(prior.result) != prior.result_sha256):
                     raise VersionConflict('Conflicting transfer')
                 return deepcopy(prior.result)
+            if original_id is not None and session.get(TransferReversal, original_id) is not None:
+                raise VersionConflict('Transfer already reversed')
             if source.version != value.expected_version or target.version != value.recipient_expected_version:
                 raise VersionConflict('Stale version')
-            instance = str(value.instance_id) if value.instance_id else None
-            slot = next((row for row in source.state.get('inventory', [])
-                         if row['ref'] == value.ref and row.get('instance_id') == instance), None)
             if slot is None or slot['quantity'] < value.quantity:
                 raise ValueError('Item not available')
-            binding = slot.get('binding', 'free')
-            if value.kind == 'gift' and binding != 'free':
+            if value.kind == 'gift' and binding == 'bound':
                 raise PermissionError('Marked item cannot be gifted')
             if instance:
                 registered = session.get(ItemInstance, instance)
@@ -384,10 +449,12 @@ class CharacterRepository(StateHistory):
             legs = []
             for current, peer, direction, adapter in (
                 (source, target, 'out', source_adapter), (target, source, 'in', target_adapter)):
-                leg = TransferLeg(kind=value.kind + '_' + direction, peer_character=peer.id,
+                leg = TransferLeg(kind=('force' if value.kind == 'reverse' else value.kind) + '_' + direction,
+                                  peer_character=peer.id,
                                   ref=value.ref, quantity=value.quantity, binding=binding,
                                   instance_id=value.instance_id, codex_item=slot.get('codex_item'),
-                                  reason=value.reason,
+                                  reason=value.reason, reverses_operation_id=value.reverses_operation_id,
+                                  approval_sha256=request_hash if value.kind == 'gift' and binding == 'quest' else None,
                                   expected_version=current.version, operation_id=operation)
                 payload = leg.model_dump(mode='json')
                 state = adapter.apply(current.state, leg)
@@ -406,7 +473,7 @@ class CharacterRepository(StateHistory):
                                        version=current.version, actor_sub=actor,
                                        actor_source=actor_source, operation_id=operation,
                                        kind=leg.kind, request=payload))
-            result = {'transfer_id': operation,
+            result = {'transfer_id': operation, 'reversed_transfer_id': value.reverses_operation_id,
                       'source': {'id': source.id, 'version': source.version},
                       'recipient': {'id': target.id, 'version': target.version}}
             session.add(TransferReceipt(id=receipt_id, source_id=source.id,
@@ -415,6 +482,8 @@ class CharacterRepository(StateHistory):
                                         recipient_version=target.version,
                                         request_sha256=request_hash, result=result,
                                         result_sha256=self._digest(result)))
+            if original_id is not None:
+                session.add(TransferReversal(id=original_id, reversing_receipt_id=receipt_id))
             session.commit()
             return result
 

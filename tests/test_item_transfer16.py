@@ -66,32 +66,37 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
         assert q.status_code == 200, q.text
         assert client.post(b_path+'/inventory/grants',headers=gm,
                            json={**marked,'expected_version':3,'operation_id':str(uuid4())}).status_code in (409,422)
-        denied = client.post(a_path+'/inventory/transfers',headers=a_h,json={
+        quest_gift = {
             'kind':'gift','recipient_id':bob,'ref':'equipment/dagger','quantity':1,
             'instance_id':quest_id,'expected_version':5,'recipient_expected_version':3,
-            'operation_id':str(uuid4())})
+            'operation_id':str(uuid4())}
+        denied = client.post(a_path+'/inventory/transfers',headers=a_h,json=quest_gift)
         assert denied.status_code == 403
-        forced = client.post(a_path+'/inventory/transfers',headers=gm,json={
-            'kind':'force','recipient_id':bob,'ref':'equipment/dagger','quantity':1,
-            'instance_id':quest_id,'reason':'GM transfer','expected_version':5,
-            'recipient_expected_version':3,'operation_id':str(uuid4())})
+        approved = client.post(a_path+'/inventory/quest-gift-approvals',headers=gm,json=quest_gift)
+        assert approved.status_code == 200, approved.text
+        assert client.post(a_path+'/inventory/transfers',headers=a_h,json=quest_gift).status_code == 200
+        forced = client.post(b_path+'/inventory/transfers',headers=gm,json={
+            'kind':'reverse','recipient_id':alice,'ref':'equipment/dagger','quantity':1,
+            'instance_id':quest_id,'reason':'Reverse quest gift','expected_version':4,
+            'recipient_expected_version':6,'operation_id':str(uuid4()),
+            'reverses_operation_id':quest_gift['operation_id']})
         assert forced.status_code == 200, forced.text
         with Session(client.app.state.characters.engine) as session:
             registry = session.get(ItemInstance,quest_id)
-            assert registry.holder_id == bob
+            assert registry.holder_id == alice
         assert client.get(a_path,headers=a_h).status_code == 200
         assert client.get(b_path,headers=b_h).status_code == 200
         access.item = lambda char, ref, catalog, req: {
             'id':'item/lantern','universe_id':'universe/test','category':'other','rules_ref':None}
         codex = client.post(a_path+'/inventory/grants',headers=gm,json={
             'kind':'grant_item','ref':'codex:item/lantern','quantity':1,'reason':'Codex grant',
-            'expected_version':6,'operation_id':str(uuid4())})
+            'expected_version':7,'operation_id':str(uuid4())})
         assert codex.status_code == 200, codex.text
         codex_gift = client.post(a_path+'/inventory/transfers',headers=a_h,json={
             'kind':'gift','recipient_id':bob,'ref':'codex:item/lantern','quantity':1,
-            'expected_version':7,'recipient_expected_version':4,'operation_id':str(uuid4())})
+            'expected_version':8,'recipient_expected_version':5,'operation_id':str(uuid4())})
         assert codex_gift.status_code == 200, codex_gift.text
         later = client.post(b_path+'/state',headers=b_h,json={
-            'kind':'damage','amount':1,'expected_version':5,'operation_id':str(uuid4())})
+            'kind':'damage','amount':1,'expected_version':6,'operation_id':str(uuid4())})
         assert later.status_code == 200, later.text
         assert any(item['ref']=='codex:item/lantern' for item in later.json()['state']['inventory'])

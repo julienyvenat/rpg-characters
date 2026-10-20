@@ -20,7 +20,7 @@ TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_charact
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
-         'grant_item', 'transfer_item'}
+         'grant_item', 'transfer_item', 'approve_quest_gift'}
 
 
 def envelope(code, request_id, lang='en'):
@@ -258,6 +258,12 @@ def create_mcp(app, *, transport='http'):
     async def transfer_item(ident: UUID, body: dict, ctx: Context,
                             lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'transfer_item', 'POST', '/api/v1/characters/' + str(ident) + '/inventory/transfers', body=body, lang=lang)
+
+    @server.tool(description='Approuver à l’avance un don immédiat d’objet quest précis ; MJ humain characters:grant, mêmes versions et UUID que le futur don.')
+    async def approve_quest_gift(ident: UUID, body: dict, ctx: Context,
+                                 lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'approve_quest_gift', 'POST',
+                                   '/api/v1/characters/' + str(ident) + '/inventory/quest-gift-approvals', body=body, lang=lang)
 
     @server.tool(description='Lire le journal privé append-only paginé, propriétaire/MJ seulement ; characters:read.')
     async def get_history(ident: UUID, ctx: Context, limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
