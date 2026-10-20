@@ -39,3 +39,13 @@ def test_marked_items_need_unique_single_instance(game_snapshot):
                                'binding': 'quest', 'instance_id': str(uuid4())})
     with pytest.raises(ValueError):
         adapter.validate(state)
+
+
+def test_unlimited_ability_use_only_writes_history_not_charges(game_snapshot):
+    adapter, _ = adapters(game_snapshot)
+    ref = 'rules:feat/alert'
+    state = adapter.apply(adapter.initial(), op('grant_ability', ref), evidence={
+        'ability': {'ref': ref, 'source': 'rules', 'granted_by': 'user/gm',
+                    'max_uses': None, 'recharge': None, 'spent': 0}})
+    used = adapter.apply(state, op('use_ability', ref, amount=3))
+    assert used['abilities'][0]['spent'] == used['ability_debts'][ref] == 0

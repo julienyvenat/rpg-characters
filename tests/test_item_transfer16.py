@@ -125,3 +125,12 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
             responses = list(pool.map(lambda body: client.post(a_path+'/inventory/transfers',
                                                                 headers=a_h,json=body), concurrent))
         assert sorted(response.status_code for response in responses) == [200,409]
+        rules_grant = client.post(a_path+'/inventory/grants',headers=gm,json={
+            'kind':'grant_item','ref':'rules:equipment/rope','quantity':1,'reason':'Rules item',
+            'expected_version':10,'operation_id':str(uuid4())})
+        assert rules_grant.status_code == 200, rules_grant.text
+        rules_gift = client.post(a_path+'/inventory/transfers',headers=a_h,json={
+            'kind':'gift','recipient_id':bob,'ref':'rules:equipment/rope','quantity':1,
+            'expected_version':11,'recipient_expected_version':8,'operation_id':str(uuid4())})
+        assert rules_gift.status_code == 200, rules_gift.text
+        assert client.get(b_path+'/inventory',headers=b_h).status_code == 200

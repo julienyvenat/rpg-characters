@@ -473,6 +473,16 @@ class CharacterRepository(StateHistory):
                 payload = leg.model_dump(mode='json')
                 state = adapter.apply(current.state, leg)
                 legs.append((current, state, leg, payload))
+            # Hub may revoke a campaign grant while catalogues and histories are read.
+            self._state_owned(session, source_id, principal,
+                              'characters:write' if value.kind == 'gift' else 'characters:grant')
+            if self.access.check({'sub': target.owner_sub}, target.campaign_ref, request_id) not in ('player', 'gm'):
+                raise LookupError('Not found')
+            if value.kind == 'gift' and binding == 'quest':
+                approval = session.get(QuestGiftApproval, source.id + '/' + operation)
+                if (approval is None or self.access.check({'sub': approval.approver_sub},
+                        source.campaign_ref, request_id) != 'gm'):
+                    raise PermissionError('Current GM approval required')
             for current, state, leg, payload in sorted(legs, key=lambda entry: entry[0].id):
                 updated = session.execute(update(Character).where(
                     Character.id == current.id, Character.version == leg.expected_version,

@@ -45,6 +45,13 @@ def test_ability_grant_requires_gm_and_owner_approval_before_removal(identity, g
         assert first.status_code == 200, first.text
         assert first.json()['state']['abilities'][0]['max_uses'] == 2
         assert client.post(path + '/abilities/operations', headers=gm, json=grant).json() == first.json()
+        access.roles[('user/alice', campaign)] = 'gm'
+        own_gm = {'Authorization': 'Bearer ' + token(scope=['characters:read','characters:write','characters:state','characters:grant'],
+                                                        campaigns={campaign:'gm'})}
+        assert client.post(path + '/abilities/operations', headers=own_gm, json={
+            'kind':'grant_ability','ref':'rules:spell/fireball','reason':'Self grant',
+            'expected_version':3,'operation_id':str(uuid4())}).status_code == 403
+        access.roles[('user/alice', campaign)] = 'player'
         use = {'kind': 'use_ability', 'ref': ref, 'amount': 1, 'expected_version': 3,
                'operation_id': str(uuid4())}
         assert client.post(path + '/abilities/operations', headers=owner, json=use).status_code == 200

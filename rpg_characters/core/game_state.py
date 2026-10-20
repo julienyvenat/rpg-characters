@@ -247,7 +247,7 @@ class StateAdapter:
             if snapshot.rules_ref and snapshot.rules_ref.startswith('rules:equipment/'):
                 return self.item(snapshot.rules_ref.removeprefix('rules:'))
             return {'category': 'other'}
-        base, _, variant = ref.partition('#')
+        base, _, variant = ref.removeprefix('rules:').partition('#')
         item = self.entities.get(base)
         if not item or item['type'] != 'equipment':
             raise ValueError('Unknown item')
