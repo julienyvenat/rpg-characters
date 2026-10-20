@@ -18,7 +18,7 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
 from rpg_characters.core.sso import csrf
 
 
@@ -115,7 +115,11 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                    universe_ref: str | None = Query(None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128),
                    campaign_ref: str | None = Query(None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128),
+                   archived: Literal['exclude', 'only'] = 'exclude',
                    principal=Depends(read_principal)):
+        if archived == 'only':
+            return repository.archived_page(principal, request.state.request_id, limit=limit, offset=offset,
+                                            universe_ref=universe_ref, campaign_ref=campaign_ref)
         return repository.page(principal, request.state.request_id, limit=limit, offset=offset,
                                universe_ref=universe_ref, campaign_ref=campaign_ref)
 
@@ -184,6 +188,19 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         except IntegrityError:
             version = repository.archive_context(principal, character_id)
             return repository.archive(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/restore')
+    def restore(request: Request, ident: UUID, value: RestoreCharacter,
+                lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        version = repository.archive_context(principal, character_id)
+        try:
+            return repository.restore(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+        except IntegrityError:
+            version = repository.archive_context(principal, character_id)
+            return repository.restore(principal, character_id, value,
                 snapshot(request, lang, version), request.state.request_id)
 
     @app.patch('/api/v1/characters/{ident}/choices')
@@ -339,6 +356,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                             or repository._digest(receipt.result) != receipt.result_sha256):
                         raise ValueError('Missing archive history')
                     item['archived'] = True
+                if row.kind == 'restore':
+                    receipt = session.get(RestoreReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.version != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing restore history')
+                    item['restored'] = True
                 if row.kind == 'portrait':
                     receipt = session.get(PortraitReceipt, character_id + '/' + row.operation_id)
                     if (receipt is None or receipt.result.get('version') != row.version

@@ -49,6 +49,10 @@ class DetachCharacterCampaign(Mutation):
     pass
 
 
+class RestoreCharacter(Mutation):
+    pass
+
+
 class CampaignReceipt(SQLModel, table=True):
     __table_args__ = (UniqueConstraint('character_id', 'version'),)
     id: str = SQLField(primary_key=True)
@@ -75,6 +79,17 @@ class DetachReceipt(SQLModel, table=True):
 
 
 class ArchiveReceipt(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    actor_sub: str
+    campaign_ref: str | None = None
+    version: int
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
+
+
+class RestoreReceipt(SQLModel, table=True):
     id: str = SQLField(primary_key=True)
     character_id: str = SQLField(index=True)
     actor_sub: str
@@ -220,7 +235,7 @@ class CharacterRepository(StateHistory):
         self.portrait_visibility = portrait_visibility
         self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, DetachReceipt.__table__, ArchiveReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, DetachReceipt.__table__, ArchiveReceipt.__table__, RestoreReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -321,6 +336,32 @@ class CharacterRepository(StateHistory):
             if permission != 'full':
                 raise PermissionError('Forbidden')
             return check_bonus(character, self.combat_catalog(character), check)
+
+    def archived_page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
+        """The human owner's own tombstones, so one can be chosen for restore.
+
+        Never reachable for another role: the SQL filter is the authenticated
+        owner, a live account check precedes it, and the normal listing (and its
+        total) keeps excluding every archived row."""
+        require_scope(principal, 'characters:read')
+        if principal.get('token_use') != 'user' or not principal.get('sub', '').startswith('user/'):
+            raise PermissionError('Forbidden')
+        if self.access.check(principal, None, request_id) != 'active':
+            raise PermissionError('Forbidden')
+        with Session(self.engine) as session:
+            query = select(Character).where(Character.archived_at.is_not(None),
+                                            Character.owner_sub == principal['sub']).order_by(Character.id)
+            if universe_ref is not None:
+                query = query.where(Character.universe_ref == universe_ref)
+            if campaign_ref is not None:
+                query = query.where(Character.campaign_ref == campaign_ref)
+            rows = session.exec(query).all()
+            items = [self.public(row, principal, request_id, portrait_revealed=False) | {
+                         'version': row.version, 'campaign_ref': row.campaign_ref,
+                         'universe_ref': row.universe_ref, 'archived': True,
+                         'archived_at': row.archived_at.isoformat() if row.archived_at else None}
+                     for row in rows[offset:offset + limit]]
+            return {'items': items, 'total': len(rows), 'limit': limit, 'offset': offset}
 
     def page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
         require_scope(principal, 'characters:read')
@@ -1015,6 +1056,83 @@ class CharacterRepository(StateHistory):
             self._append(session, character, actor, operation, 'archive', request_hash)
             result = {'id': character_id, 'archived': True, 'version': character.version}
             session.add(ArchiveReceipt(id=character_id + '/' + operation,
+                character_id=character_id, actor_sub=actor, campaign_ref=campaign_ref,
+                version=character.version, request_sha256=request_hash,
+                result=result, result_sha256=self._digest(result)))
+            session.commit()
+            return result
+
+    def restore(self, principal, character_id, value, catalog, request_id):
+        """Undo an archive. Owner only; a campaign sheet is revalidated fail closed.
+
+        The sheet stays attached to the campaign it had when archived. Restoring
+        it is refused (409, or 503 if Hub/Codex are unavailable) unless Hub still
+        has that campaign, the owner is still a current member, and the sheet is
+        neither engaged in a session nor assigned to a member."""
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'restore', **value.model_dump()})
+        require_scope(principal, 'characters:write')
+        if principal.get('token_use') != 'user' or not principal.get('sub', '').startswith('user/'):
+            raise PermissionError('Forbidden')
+        actor = principal['sub']
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            if character is None or character.owner_sub != actor:
+                raise LookupError('Not found')
+            if self.access.check(principal, None, request_id) != 'active':
+                raise PermissionError('Forbidden')
+            prior = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                      Revision.operation_id == operation)).first()
+            receipt = session.get(RestoreReceipt, character_id + '/' + operation) if prior else None
+            campaign_ref = character.campaign_ref
+            if prior and receipt is not None:
+                campaign_ref = receipt.campaign_ref
+
+            def guard():
+                if not campaign_ref:
+                    return
+                # A sheet must never come back referencing a campaign its owner left.
+                claimed = principal.get('campaigns', {}).get(campaign_ref)
+                if claimed not in ('gm', 'player') or self.access.check(principal, campaign_ref, request_id) != claimed:
+                    raise VersionConflict('Campaign membership lost; detach is impossible while archived')
+                try:
+                    self.access.campaign(principal, campaign_ref, character.edition_id, request_id,
+                                         universe_ref=character.universe_ref)
+                except (LookupError, ValueError):
+                    raise VersionConflict('Campaign no longer matches the sheet') from None
+                if self.access.character_engagement(campaign_ref, character_id, request_id):
+                    raise VersionConflict('Character engaged in a session')
+                if self.access.character_assigned(campaign_ref, character_id, request_id):
+                    raise VersionConflict('Character assigned in Hub')
+
+            adapter = self._trusted(character, catalog)
+            self._replay(session, character, adapter)
+            if prior:
+                if (prior.kind != 'restore' or prior.actor_sub != actor
+                        or prior.request_sha256 != request_hash or receipt is None
+                        or receipt.actor_sub != actor or receipt.version != prior.version
+                        or receipt.request_sha256 != request_hash
+                        or self._digest(receipt.result) != receipt.result_sha256):
+                    raise VersionConflict('Conflicting operation')
+                guard()
+                return deepcopy(receipt.result)
+            if character.archived_at is None:
+                raise VersionConflict('Character is not archived')
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            guard()
+            changed = session.execute(update(Character).where(
+                Character.id == character_id, Character.owner_sub == actor,
+                Character.version == value.expected_version,
+                Character.archived_at.is_not(None)).values(
+                    archived_at=None, version=value.expected_version + 1,
+                    updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'restore', request_hash)
+            result = self.full(character)
+            session.add(RestoreReceipt(id=character_id + '/' + operation,
                 character_id=character_id, actor_sub=actor, campaign_ref=campaign_ref,
                 version=character.version, request_sha256=request_hash,
                 result=result, result_sha256=self._digest(result)))

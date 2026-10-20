@@ -16,7 +16,7 @@ from rpg_kit.secrets import read_token_file
 from rpg_characters.core.observability import LOGGER
 
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
-         'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'set_character_portrait', 'update_choices', 'level_up',
+         'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
@@ -147,18 +147,24 @@ def create_mcp(app, *, transport='http'):
     async def archive_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'archive_character', 'DELETE', '/api/v1/characters/' + str(ident), body=body, lang=lang)
 
+    @server.tool(description='Restaurer sa fiche archivée (annule archive_character) ; la retrouver via list_characters archived=only. Propriétaire humain seul, version et UUID idempotent. Fiche de campagne : refus 409/503 si la campagne n’existe plus, si vous n’en êtes plus membre ou si la fiche est engagée/affectée.')
+    async def restore_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'restore_character', 'POST', '/api/v1/characters/' + str(ident) + '/restore', body=body, lang=lang)
+
     @server.tool(description='Associer un portrait media possédé à sa fiche ; body strict asset_ref/expected_version/operation_id. Preuve media et contrôle de version requis.')
     async def set_character_portrait(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'set_character_portrait', 'PATCH', '/api/v1/characters/' + str(ident) + '/portrait', body=body, lang=lang)
 
-    @server.tool(description='Lister seulement les fiches visibles ; projection publique des autres joueurs avant total/pagination. characters:read.')
+    @server.tool(description='Lister seulement les fiches visibles ; projection publique des autres joueurs avant total/pagination. characters:read. archived=only : vos propres fiches archivées (propriétaire humain seul), résumé avec version pour restore_character.')
     async def list_characters(ctx: Context, campaign_ref: str | None = None, universe_ref: str | None = None,
+                              archived: Literal['exclude', 'only'] = 'exclude',
                               limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
                               offset: Annotated[int, Field(strict=True, ge=0)] = 0,
                               lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         params = {'limit': limit, 'offset': offset}
         if campaign_ref is not None: params['campaign_ref'] = campaign_ref
         if universe_ref is not None: params['universe_ref'] = universe_ref
+        if archived != 'exclude': params['archived'] = archived
         return await bridge.invoke(ctx, 'list_characters', 'GET', '/api/v1/characters', params=params, lang=lang)
 
     @server.tool(description='Lire le groupe d’une campagne explicite, membership courant et projection publique contrôlés ; characters:read. Le total ne révèle aucune fiche invisible.')
