@@ -81,6 +81,15 @@ class AbilityAudit(SQLModel, table=True):
     reason: str | None = None
 
 
+class ItemInstance(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    campaign_ref: str = SQLField(index=True)
+    ref: str
+    binding: str
+    holder_id: str | None
+    retired: bool = False
+
+
 
 class StateHistory(ProgressionHistory):
     def __init__(self, engine, *, state_authorizer=None):
@@ -88,7 +97,7 @@ class StateHistory(ProgressionHistory):
             raise ValueError('Invalid state authorization provider')
         self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemInstance.__table__])
 
     def _adapter(self, catalog, owner, character=None):
         version = catalog.get('data', {}).get('version')
@@ -306,7 +315,8 @@ class StateHistory(ProgressionHistory):
                 if (request.operation() != row.operation_id or event.operation_id != row.operation_id
                         or event.kind != request.kind or row.kind != 'state:' + request.kind
                         or event.actor_sub != row.actor_sub
-                        or (event.actor_source == 'player' and event.actor_sub != character.owner_sub)
+                        or (event.actor_source == 'player' and event.actor_sub != character.owner_sub
+                            and request.kind != 'gift_in')
                         or (event.actor_source == 'human_gm' and not event.actor_sub.startswith('user/'))
                         or (event.actor_source == 'agent' and not event.actor_sub.startswith('service/'))
                         or event.actor_source not in ('player', 'human_gm', 'agent')
@@ -314,6 +324,28 @@ class StateHistory(ProgressionHistory):
                         or row.request_sha256 != self._digest(event.request)
                         or data != previous['data'] or derived != previous['derived']):
                     raise ValueError('Invalid state journal')
+                if request.kind in ('gift_out', 'gift_in', 'force_out', 'force_in'):
+                    counterpart = session.exec(select(StateEvent).where(
+                        StateEvent.character_id == request.peer_character,
+                        StateEvent.operation_id == row.operation_id)).first()
+                    peer = session.get(Character, request.peer_character)
+                    opposite = request.kind.rsplit('_', 1)[0] + ('_in' if request.kind.endswith('_out') else '_out')
+                    peer_revision = session.exec(select(Revision).where(
+                        Revision.character_id == request.peer_character,
+                        Revision.version == counterpart.version)).first() if counterpart else None
+                    if (counterpart is None or counterpart.kind != opposite
+                            or peer is None or peer_revision is None
+                            or (request.kind.startswith('gift_') and event.actor_sub !=
+                                (character.owner_sub if request.kind == 'gift_out' else peer.owner_sub))
+                            or peer_revision.kind != 'state:' + counterpart.kind
+                            or peer_revision.request_sha256 != self._digest(counterpart.request)
+                            or peer_revision.snapshot_sha256 != self._digest(peer_revision.snapshot)
+                            or peer_revision.operation_id != row.operation_id
+                            or counterpart.actor_sub != event.actor_sub
+                            or counterpart.request.get('peer_character') != character.id
+                            or any(counterpart.request.get(key) != event.request.get(key)
+                                   for key in ('ref', 'quantity', 'binding', 'instance_id', 'reason'))):
+                        raise ValueError('Invalid transfer counterpart')
                 if previous['state'] == {}:
                     if request.kind != 'initialize':
                         raise ValueError('State initialization missing')
@@ -455,12 +487,15 @@ class StateHistory(ProgressionHistory):
     def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None,
                  request_id=None):
         request = Operation.validate_python(value)
+        if request.kind in ('gift_out', 'gift_in', 'force_out', 'force_in'):
+            raise PermissionError('Transfer legs require atomic two-character operation')
         operation = request.operation()
         payload = request.model_dump()
         request_hash = self._digest(payload)
         with Session(self.engine) as session:
             # Inventory requires write; game counters require state.
-            scope = ('characters:grant' if request.kind in ('grant_ability', 'restore_ability', 'remove_ability') else
+            scope = ('characters:grant' if request.kind in ('grant_ability', 'restore_ability', 'remove_ability',
+                                                           'grant_item', 'confiscate_item') else
                      'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else
                      'characters:state')
             character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
@@ -487,6 +522,26 @@ class StateHistory(ProgressionHistory):
                 return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
             if character.version != request.expected_version:
                 raise VersionConflict('Stale version')
+            instance = str(request.instance_id) if request.kind in ('grant_item', 'confiscate_item') and request.instance_id else None
+            if request.kind in ('grant_item', 'confiscate_item') and instance:
+                existing_instance = session.get(ItemInstance, instance)
+                if request.kind == 'grant_item':
+                    if existing_instance is not None:
+                        raise ValueError('Item instance already issued')
+                    if character.campaign_ref is None:
+                        raise ValueError('Marked item requires campaign')
+                    session.add(ItemInstance(id=instance, campaign_ref=character.campaign_ref,
+                                             ref=request.ref, binding=request.binding,
+                                             holder_id=character_id))
+                elif (existing_instance is None or existing_instance.retired
+                      or existing_instance.holder_id != character_id
+                      or existing_instance.campaign_ref != character.campaign_ref
+                      or existing_instance.ref != request.ref or existing_instance.binding != request.binding):
+                    raise ValueError('Item instance registry mismatch')
+                else:
+                    existing_instance.holder_id = None
+                    existing_instance.retired = True
+                    session.add(existing_instance)
             evidence = self._evidence_for(session, character, request, adapter, server_context)
             if request.kind == 'initialize':
                 if character.state != {}:

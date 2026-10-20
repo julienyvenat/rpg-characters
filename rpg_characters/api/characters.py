@@ -15,10 +15,10 @@ from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.media import PortraitMedia
 from rpg_characters.core.media_jobs import CharacterPortraitMedia
-from rpg_characters.core.game_state import AbilityOperation
+from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
 from rpg_characters.core.sso import csrf
 
 
@@ -178,7 +178,9 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     @app.post('/api/v1/characters/{ident}/state')
     def state(request: Request, ident: UUID, value: dict, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         if value.get('kind') in ('equip', 'add_item', 'remove_item', 'grant_ability',
-                                 'use_ability', 'remove_ability', 'restore_ability'):
+                                 'use_ability', 'remove_ability', 'restore_ability',
+                                 'grant_item', 'confiscate_item', 'gift_out', 'gift_in',
+                                 'force_out', 'force_in'):
             raise HTTPException(422)
         scope = 'characters:write' if value.get('kind') == 'initialize' else 'characters:state'
         version = authorize(request, principal, ident, scope)
@@ -232,6 +234,26 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             raise HTTPException(422)
         version = authorize(request, principal, ident)
         return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/inventory/grants')
+    def item_grant(request: Request, ident: UUID, value: ItemGrantOperation,
+                   lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        character, source = repository.ability_context(principal, character_id, 'characters:grant')
+        if source not in ('human_gm', 'agent'):
+            raise PermissionError('Forbidden')
+        if value.kind == 'confiscate_item' and value.binding != 'free' and source != 'human_gm':
+            raise PermissionError('Forbidden')
+        return repository.operate(principal, character_id, value.model_dump(mode='json'),
+                                  snapshot(request, lang, character.adapter_version),
+                                  require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/inventory/transfers')
+    def transfer_item(request: Request, ident: UUID, value: TransferItem,
+                      lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        return repository.transfer_item(principal, 'character/' + str(ident), value,
+                                        lambda version: snapshot(request, lang, version),
+                                        request.state.request_id)
 
     @app.get('/api/v1/characters/{ident}/inventory')
     def inventory(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',

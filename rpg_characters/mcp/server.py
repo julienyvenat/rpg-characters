@@ -19,7 +19,8 @@ TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_charact
          'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
-         'operate_ability', 'get_abilities', 'approve_ability_removal'}
+         'operate_ability', 'get_abilities', 'approve_ability_removal',
+         'grant_item', 'transfer_item'}
 
 
 def envelope(code, request_id, lang='en'):
@@ -247,6 +248,16 @@ def create_mcp(app, *, transport='http'):
                                       lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'approve_ability_removal', 'POST',
                                    '/api/v1/characters/' + str(ident) + '/abilities/removal-approvals', body=body, lang=lang)
+
+    @server.tool(description='Octroyer ou confisquer un objet, avec binding/instance_id pour quest ou bound. MJ characters:grant et motif requis.')
+    async def grant_item(ident: UUID, body: dict, ctx: Context,
+                         lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'grant_item', 'POST', '/api/v1/characters/' + str(ident) + '/inventory/grants', body=body, lang=lang)
+
+    @server.tool(description='Don immédiat entre deux fiches de la même campagne ou transfert forcé MJ ; versions CAS des deux fiches et operation_id UUID requis.')
+    async def transfer_item(ident: UUID, body: dict, ctx: Context,
+                            lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'transfer_item', 'POST', '/api/v1/characters/' + str(ident) + '/inventory/transfers', body=body, lang=lang)
 
     @server.tool(description='Lire le journal privé append-only paginé, propriétaire/MJ seulement ; characters:read.')
     async def get_history(ident: UUID, ctx: Context, limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,

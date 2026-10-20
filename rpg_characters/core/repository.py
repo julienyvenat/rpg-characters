@@ -18,7 +18,8 @@ from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
 from .mechanics import EDITION
-from .state_history import StateHistory
+from .state_history import StateHistory, StateEvent, ItemInstance
+from .game_state import TransferLeg
 
 
 class NewMutation(StrictModel):
@@ -144,6 +145,37 @@ class ApproveAbilityRemoval(Mutation):
     ref: str = Field(pattern=r'^(rules:(feat|spell)/|codex:ability/)[a-z0-9]+(?:[-_][a-z0-9]+)*$', max_length=128)
 
 
+class TransferItem(Mutation):
+    kind: Literal['gift', 'force']
+    recipient_id: str = Field(pattern=r'^character/[0-9a-f-]{36}$')
+    recipient_expected_version: int = Field(ge=1)
+    ref: str = Field(min_length=1, max_length=128)
+    quantity: int = Field(ge=1, le=1000000)
+    instance_id: str | None = Field(default=None, max_length=36)
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def forced_reason(self):
+        if self.kind == 'force' and not self.reason:
+            raise ValueError('Forced transfer requires reason')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        return self
+
+
+class TransferReceipt(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    source_id: str = SQLField(index=True)
+    recipient_id: str
+    operation_id: str
+    actor_sub: str
+    source_version: int
+    recipient_version: int
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
+
+
 class CharacterRepository(StateHistory):
     def __init__(self, engine, access, combat_catalog=None, portrait_visibility=None,
                  portrait_visibility_batch=None):
@@ -152,7 +184,7 @@ class CharacterRepository(StateHistory):
         self.portrait_visibility = portrait_visibility
         self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, AbilityRemovalApproval.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -169,7 +201,7 @@ class CharacterRepository(StateHistory):
             return None
         if self.access.check(principal, character.campaign_ref, request_id) != claimed:
             return None
-        if human_owner and scope != 'characters:grant':
+        if human_owner:
             return 'player'
         if claimed == 'gm':
             return 'human_gm' if principal['token_use'] == 'user' else 'agent'
@@ -301,6 +333,89 @@ class CharacterRepository(StateHistory):
             if character.campaign_ref is None:
                 raise LookupError('Not found')
             return character, source
+
+    def transfer_item(self, principal, source_id, value, catalog_for, request_id):
+        """Two linked state revisions and the instance registry commit together."""
+        operation = value.operation()
+        request_hash = self._digest(value.model_dump(mode='json'))
+        with Session(self.engine) as session:
+            source, actor, actor_source = self._state_owned(
+                session, source_id, principal,
+                'characters:write' if value.kind == 'gift' else 'characters:grant')
+            if value.kind == 'gift' and actor_source != 'player':
+                raise PermissionError('Forbidden')
+            if value.kind == 'force' and actor_source not in ('human_gm', 'agent'):
+                raise PermissionError('Forbidden')
+            target = session.get(Character, value.recipient_id)
+            if (target is None or target.id == source.id or not source.campaign_ref
+                    or target.campaign_ref != source.campaign_ref):
+                raise LookupError('Not found')
+            if self.access.check({'sub': target.owner_sub}, target.campaign_ref, request_id) not in ('player', 'gm'):
+                raise LookupError('Not found')
+            source_adapter = self._trusted(source, catalog_for(source.adapter_version))
+            target_adapter = self._trusted(target, catalog_for(target.adapter_version))
+            self._replay(session, source, source_adapter)
+            self._replay(session, target, target_adapter)
+            receipt_id = source.id + '/' + operation
+            prior = session.get(TransferReceipt, receipt_id)
+            if prior is not None:
+                if (prior.request_sha256 != request_hash or prior.actor_sub != actor
+                        or prior.recipient_id != target.id or self._digest(prior.result) != prior.result_sha256):
+                    raise VersionConflict('Conflicting transfer')
+                return deepcopy(prior.result)
+            if source.version != value.expected_version or target.version != value.recipient_expected_version:
+                raise VersionConflict('Stale version')
+            instance = str(value.instance_id) if value.instance_id else None
+            slot = next((row for row in source.state.get('inventory', [])
+                         if row['ref'] == value.ref and row.get('instance_id') == instance), None)
+            if slot is None or slot['quantity'] < value.quantity:
+                raise ValueError('Item not available')
+            binding = slot.get('binding', 'free')
+            if (value.kind == 'gift' and binding != 'free') or binding == 'bound':
+                raise PermissionError('Marked item cannot be gifted')
+            if instance:
+                registered = session.get(ItemInstance, instance)
+                if (registered is None or registered.retired or registered.holder_id != source.id
+                        or registered.campaign_ref != source.campaign_ref or registered.ref != value.ref
+                        or registered.binding != binding):
+                    raise ValueError('Item instance registry mismatch')
+                registered.holder_id = target.id
+                session.add(registered)
+            legs = []
+            for current, peer, direction, adapter in (
+                (source, target, 'out', source_adapter), (target, source, 'in', target_adapter)):
+                leg = TransferLeg(kind=value.kind + '_' + direction, peer_character=peer.id,
+                                  ref=value.ref, quantity=value.quantity, binding=binding,
+                                  instance_id=value.instance_id, reason=value.reason,
+                                  expected_version=current.version, operation_id=operation)
+                payload = leg.model_dump(mode='json')
+                state = adapter.apply(current.state, leg)
+                legs.append((current, state, leg, payload))
+            for current, state, leg, payload in sorted(legs, key=lambda entry: entry[0].id):
+                updated = session.execute(update(Character).where(
+                    Character.id == current.id, Character.version == leg.expected_version,
+                    Character.campaign_ref == source.campaign_ref).values(
+                    state=state, version=leg.expected_version + 1,
+                    updated_at=datetime.now(timezone.utc)))
+                if updated.rowcount != 1:
+                    raise VersionConflict('Stale version')
+                session.refresh(current)
+                self._append(session, current, actor, operation, 'state:' + leg.kind, self._digest(payload))
+                session.add(StateEvent(id='state-event/' + str(uuid4()), character_id=current.id,
+                                       version=current.version, actor_sub=actor,
+                                       actor_source=actor_source, operation_id=operation,
+                                       kind=leg.kind, request=payload))
+            result = {'transfer_id': operation,
+                      'source': {'id': source.id, 'version': source.version},
+                      'recipient': {'id': target.id, 'version': target.version}}
+            session.add(TransferReceipt(id=receipt_id, source_id=source.id,
+                                        recipient_id=target.id, operation_id=operation,
+                                        actor_sub=actor, source_version=source.version,
+                                        recipient_version=target.version,
+                                        request_sha256=request_hash, result=result,
+                                        result_sha256=self._digest(result)))
+            session.commit()
+            return result
 
     def approve_ability_removal(self, principal, character_id, value, request_id):
         if principal.get('token_use') != 'user':

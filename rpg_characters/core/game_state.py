@@ -20,7 +20,7 @@ class GameItem(StrictModel):
     quantity: Positive
     equipped: bool = False
     binding: Literal['free', 'quest', 'bound'] = 'free'
-    instance_id: UUID | None = None
+    instance_id: str | None = Field(default=None, max_length=36)
 
     @model_validator(mode='after')
     def identity(self):
@@ -28,6 +28,8 @@ class GameItem(StrictModel):
             raise ValueError('A marked item must have one instance')
         if self.instance_id is not None and self.quantity != 1:
             raise ValueError('An item instance has quantity one')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
         return self
 
     @model_serializer(mode='wrap')
@@ -155,6 +157,47 @@ class AbilityOperation(Mutation):
             raise ValueError('Invalid ability amount')
         if self.kind == 'restore_ability' and not self.reason:
             raise ValueError('Restoration reason required')
+        return self
+
+
+class ItemGrantOperation(Mutation):
+    kind: Literal['grant_item', 'confiscate_item']
+    ref: Reference
+    quantity: Positive = 1
+    binding: Literal['free', 'quest', 'bound'] = 'free'
+    instance_id: str | None = Field(default=None, max_length=36)
+    reason: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def identity(self):
+        if self.binding != 'free' and (self.instance_id is None or self.quantity != 1):
+            raise ValueError('Marked item requires a single instance')
+        if self.instance_id is not None and self.quantity != 1:
+            raise ValueError('Instance quantity must be one')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        return self
+
+
+class TransferLeg(Mutation):
+    kind: Literal['gift_out', 'gift_in', 'force_out', 'force_in']
+    peer_character: str = Field(pattern=r'^character/[0-9a-f-]{36}$')
+    ref: Reference
+    quantity: Positive = 1
+    binding: Literal['free', 'quest', 'bound'] = 'free'
+    instance_id: str | None = Field(default=None, max_length=36)
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def identity(self):
+        if self.binding != 'free' and (self.instance_id is None or self.quantity != 1):
+            raise ValueError('Marked item requires one instance')
+        if self.instance_id is not None and self.quantity != 1:
+            raise ValueError('An instance cannot be stacked')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        if self.kind.startswith('force_') and not self.reason:
+            raise ValueError('Forced transfer requires reason')
         return self
 
 
@@ -479,8 +522,9 @@ class StateAdapter:
             elif kind == 'use_ability':
                 if ability['max_uses'] is not None and ability['spent'] + request.amount > ability['max_uses']:
                     raise ValueError('Insufficient ability uses')
-                ability['spent'] += request.amount
-                state['ability_debts'][request.ref] = ability['spent']
+                if ability['max_uses'] is not None:
+                    ability['spent'] += request.amount
+                    state['ability_debts'][request.ref] = ability['spent']
             elif kind == 'remove_ability':
                 state['abilities'].remove(ability)
             else:
@@ -522,6 +566,38 @@ class StateAdapter:
                 if request.ref not in state['conditions']:
                     raise ValueError('Condition not present')
                 state['conditions'].remove(request.ref)
+        elif kind in ('grant_item', 'confiscate_item', 'gift_out', 'gift_in', 'force_out', 'force_in'):
+            self.item(request.ref)
+            instance = str(request.instance_id) if request.instance_id is not None else None
+            slot = next((row for row in state['inventory'] if row['ref'] == request.ref
+                         and row.get('instance_id') == instance), None)
+            outgoing = kind in ('confiscate_item', 'gift_out', 'force_out')
+            if outgoing:
+                if slot is None or slot.get('binding', 'free') != request.binding or slot['quantity'] < request.quantity:
+                    raise ValueError('Item not available')
+                slot['quantity'] -= request.quantity
+                slot['equipped'] = False
+                if slot['quantity'] == 0:
+                    state['inventory'].remove(slot)
+            else:
+                if instance is not None and slot is not None:
+                    raise ValueError('Instance already held')
+                if slot is not None:
+                    if slot.get('binding', 'free') != request.binding:
+                        raise ValueError('Item binding mismatch')
+                    slot['quantity'] += request.quantity
+                else:
+                    item = {'ref': request.ref, 'quantity': request.quantity, 'equipped': False}
+                    if request.binding != 'free':
+                        item['binding'] = request.binding
+                    if instance is not None:
+                        item['instance_id'] = instance
+                    state['inventory'].append(item)
+                state['inventory'].sort(key=lambda row: (row['ref'], row.get('instance_id') or ''))
+            if state['schema_version'] == '2':
+                state['schema_version'] = '3'
+                state['abilities'] = []
+                state['ability_debts'] = {}
         elif kind in ('add_item', 'remove_item', 'equip'):
             self.item(request.ref)
             slot = next((item for item in state['inventory'] if item['ref'] == request.ref), None)
@@ -569,6 +645,7 @@ class HitDieOperation(Mutation):
 
 
 Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
-                                  InventoryOperation | EquipOperation | AbilityOperation | ResourceOperation |
+                                  InventoryOperation | EquipOperation | AbilityOperation | ItemGrantOperation |
+                                  TransferLeg | ResourceOperation |
                                   ExhaustionOperation | RestOperation | HitDieOperation,
                                   Field(discriminator='kind')])
