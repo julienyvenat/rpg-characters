@@ -79,7 +79,7 @@ class AccessGateway:
         if ref.startswith('rules:'):
             local = ref.removeprefix('rules:')
             entity = catalog['data']['mechanics']['entities'].get(local)
-            if entity is None or entity['type'] != 'feat':
+            if entity is None or entity['type'] not in ('feat', 'spell'):
                 raise ValueError('Unknown rules ability')
             return {'ref': ref, 'source': 'rules', 'max_uses': None, 'recharge': None}
         if not ref.startswith('codex:ability/') or not character.universe_ref:
@@ -106,6 +106,41 @@ class AccessGateway:
         return {'ref': ref, 'source': 'codex',
                 'max_uses': usage['max_uses'] if usage else None,
                 'recharge': usage['recharge'] if usage else None}
+
+    def campaign_players(self, campaign_ref, request_id):
+        """Read every current Hub roster page; incomplete reads fail closed."""
+        from uuid import UUID
+        slug = campaign_ref.removeprefix('campaign/')
+        if campaign_ref != 'campaign/' + str(UUID(slug)):
+            raise ValueError('Invalid campaign')
+        token = service_token(self.hub_token_file)
+        players = set()
+        seen = set()
+        offset = 0
+        total = None
+        while total is None or offset < total:
+            body = bounded_read(self.hub_origin, '/api/v1/campaigns/' + slug + '/members',
+                                token, request_id, self.transport, params={'limit': 200, 'offset': offset})
+            if (not isinstance(body, dict) or type(body.get('total')) is not int
+                    or not 0 <= body['total'] <= 10000 or not isinstance(body.get('items'), list)
+                    or len(body['items']) > 200 or (total is not None and body['total'] != total)):
+                raise DependencyUnavailable()
+            total = body['total']
+            for member in body['items']:
+                if (not isinstance(member, dict) or not isinstance(member.get('user_id'), str)
+                        or member.get('role') not in ('gm', 'player')):
+                    raise DependencyUnavailable()
+                if member['user_id'] in seen:
+                    raise DependencyUnavailable()
+                seen.add(member['user_id'])
+                if member['role'] == 'player':
+                    players.add(member['user_id'])
+            if not body['items'] and offset < total:
+                raise DependencyUnavailable()
+            offset += len(body['items'])
+        if len(seen) != total:
+            raise DependencyUnavailable()
+        return players
 
     def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
         if principal.get('token_use') != 'user':

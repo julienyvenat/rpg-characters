@@ -1,0 +1,62 @@
+from uuid import uuid4
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+from sqlmodel import Session
+
+from rpg_characters.api.app import create_app
+from rpg_characters.core.character import Character
+from test_api_characters import CatalogTransport, CurrentAccess, create
+from test_skeleton import identity
+
+
+def test_ability_grant_requires_gm_and_owner_approval_before_removal(identity, game_snapshot):
+    settings, token = identity
+    settings = replace(settings, mechanics_version=game_snapshot['data']['version'])
+    access = CurrentAccess()
+    with TestClient(create_app(settings, rules_transport=CatalogTransport(game_snapshot), access_gateway=access)) as client:
+        character, _ = create(client, token, game_snapshot)
+        path = '/api/v1/characters/' + character['id'].split('/')[-1]
+        owner = {'Authorization': 'Bearer ' + token(scope=['characters:read', 'characters:write', 'characters:state'])}
+        initialized = client.post(path + '/state', headers=owner,
+                                  json={'kind': 'initialize', 'expected_version': 1,
+                                        'operation_id': str(uuid4())})
+        assert initialized.status_code == 200, initialized.text
+        campaign = 'campaign/' + str(uuid4())
+        with Session(client.app.state.characters.engine) as session:
+            row = session.get(Character, character['id'])
+            row.campaign_ref = campaign
+            session.add(row)
+            session.commit()
+        access.roles[('user/alice', campaign)] = 'player'
+        access.roles[('user/bob', campaign)] = 'gm'
+        access.ability = lambda char, ref, catalog, req: {
+            'ref': ref, 'source': 'codex', 'max_uses': 2, 'recharge': 'long_rest'}
+        access.campaign_players = lambda ref, req: {'user/alice'}
+        owner = {'Authorization': 'Bearer ' + token(scope=['characters:read', 'characters:write', 'characters:state'],
+                                                    campaigns={campaign: 'player'})}
+        gm = {'Authorization': 'Bearer ' + token(sub='user/bob', scope=['characters:read', 'characters:state', 'characters:grant'],
+                                                 campaigns={campaign: 'gm'})}
+        ref = 'codex:ability/night-sight'
+        grant = {'kind': 'grant_ability', 'ref': ref, 'expected_version': 2,
+                 'operation_id': str(uuid4()), 'reason': 'Quest reward'}
+        assert client.post(path + '/abilities/operations', headers=owner, json=grant).status_code in (403, 404)
+        first = client.post(path + '/abilities/operations', headers=gm, json=grant)
+        assert first.status_code == 200, first.text
+        assert first.json()['state']['abilities'][0]['max_uses'] == 2
+        assert client.post(path + '/abilities/operations', headers=gm, json=grant).json() == first.json()
+        use = {'kind': 'use_ability', 'ref': ref, 'amount': 1, 'expected_version': 3,
+               'operation_id': str(uuid4())}
+        assert client.post(path + '/abilities/operations', headers=owner, json=use).status_code == 200
+        removal = {'kind': 'remove_ability', 'ref': ref, 'expected_version': 4,
+                   'operation_id': str(uuid4()), 'reason': 'GM ruling'}
+        assert client.post(path + '/abilities/operations', headers=gm, json=removal).status_code == 403
+        assert client.post(path + '/abilities/operations', headers=owner, json=removal).status_code in (403, 404)
+        approval = {key: removal[key] for key in ('ref', 'expected_version', 'operation_id')}
+        assert client.post(path + '/abilities/removal-approvals', headers=owner, json=approval).status_code == 200
+        removed = client.post(path + '/abilities/operations', headers=gm, json=removal)
+        assert removed.status_code == 200, removed.text
+        assert removed.json()['state']['abilities'] == []
+        assert removed.json()['state']['ability_debts'][ref] == 1
+        access.roles.pop(('user/bob', campaign))
+        assert client.post(path + '/abilities/operations', headers=gm, json=removal).status_code == 404

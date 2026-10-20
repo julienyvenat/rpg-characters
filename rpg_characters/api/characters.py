@@ -18,7 +18,7 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval
 from rpg_characters.core.sso import csrf
 
 
@@ -188,22 +188,30 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def ability_operation(request: Request, ident: UUID, value: AbilityOperation,
                           lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         character_id = 'character/' + str(ident)
-        scope = ('characters:grant' if value.kind in ('grant_ability', 'restore_ability') else
-                 'characters:write' if value.kind == 'remove_ability' else 'characters:state')
+        scope = ('characters:grant' if value.kind in ('grant_ability', 'restore_ability', 'remove_ability') else
+                 'characters:state')
         character, source = repository.ability_context(principal, character_id, scope)
-        if value.kind in ('grant_ability', 'restore_ability') and source not in ('human_gm', 'agent'):
+        if value.kind in ('grant_ability', 'restore_ability', 'remove_ability') and source not in ('human_gm', 'agent'):
             raise PermissionError('Forbidden')
-        if value.kind == 'remove_ability' and source != 'player':
+        if source != 'player' and not value.reason:
             raise PermissionError('Forbidden')
         catalog = snapshot(request, lang, character.adapter_version)
         evidence = None
         if value.kind == 'grant_ability':
             ability = access.ability(character, value.ref, catalog, request.state.request_id)
             evidence = {'ability': {**ability, 'granted_by': principal['sub'], 'spent': 0}}
+        elif value.kind == 'remove_ability':
+            evidence = repository.ability_removal_evidence(character, value, request.state.request_id)
         return repository.operate(principal, character_id, value.model_dump(), catalog,
                                   server_context=evidence,
-                                  require_sources={'human_gm', 'agent'} if value.kind in ('grant_ability', 'restore_ability')
-                                  else {'player'} if value.kind == 'remove_ability' else None)
+                                  require_sources={'human_gm', 'agent'} if value.kind in ('grant_ability', 'restore_ability', 'remove_ability')
+                                  else None, request_id=request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/abilities/removal-approvals')
+    def approve_ability_removal(request: Request, ident: UUID, value: ApproveAbilityRemoval,
+                                principal=Depends(mutation)):
+        return repository.approve_ability_removal(principal, 'character/' + str(ident),
+                                                  value, request.state.request_id)
 
     @app.get('/api/v1/characters/{ident}/abilities')
     def abilities(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',

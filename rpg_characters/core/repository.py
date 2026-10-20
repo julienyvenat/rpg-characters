@@ -129,6 +129,21 @@ class CreationReceipt(SQLModel, table=True):
     result: dict = SQLField(sa_column=Column(JSON, nullable=False))
 
 
+class AbilityRemovalApproval(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    operation_id: str
+    expected_version: int
+    ref: str
+    voter_sub: str
+    campaign_ref: str
+    created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class ApproveAbilityRemoval(Mutation):
+    ref: str = Field(pattern=r'^(rules:(feat|spell)/|codex:ability/)[a-z0-9]+(?:[-_][a-z0-9]+)*$', max_length=128)
+
+
 class CharacterRepository(StateHistory):
     def __init__(self, engine, access, combat_catalog=None, portrait_visibility=None,
                  portrait_visibility_batch=None):
@@ -137,7 +152,7 @@ class CharacterRepository(StateHistory):
         self.portrait_visibility = portrait_visibility
         self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, AbilityRemovalApproval.__table__])
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -286,6 +301,50 @@ class CharacterRepository(StateHistory):
             if character.campaign_ref is None:
                 raise LookupError('Not found')
             return character, source
+
+    def approve_ability_removal(self, principal, character_id, value, request_id):
+        if principal.get('token_use') != 'user':
+            raise PermissionError('Forbidden')
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None or not character.campaign_ref:
+                raise LookupError('Not found')
+            if principal['sub'] != character.owner_sub and principal['campaigns'].get(character.campaign_ref) != 'player':
+                raise PermissionError('Forbidden')
+            if character.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            if not any(row.get('ref') == value.ref for row in character.state.get('abilities', [])):
+                raise ValueError('Ability not granted')
+            key = character_id + '/' + value.operation() + '/' + principal['sub']
+            existing = session.get(AbilityRemovalApproval, key)
+            if existing:
+                if (existing.ref != value.ref or existing.expected_version != value.expected_version
+                        or existing.campaign_ref != character.campaign_ref):
+                    raise VersionConflict('Conflicting approval')
+                return {'approved': True, 'operation_id': value.operation()}
+            session.add(AbilityRemovalApproval(id=key, character_id=character_id,
+                        operation_id=value.operation(), expected_version=value.expected_version,
+                        ref=value.ref, voter_sub=principal['sub'], campaign_ref=character.campaign_ref))
+            session.commit()
+            return {'approved': True, 'operation_id': value.operation()}
+
+    def ability_removal_evidence(self, character, value, request_id):
+        players = self.access.campaign_players(character.campaign_ref, request_id)
+        with Session(self.engine) as session:
+            approvals = session.exec(select(AbilityRemovalApproval).where(
+                AbilityRemovalApproval.character_id == character.id,
+                AbilityRemovalApproval.operation_id == value.operation(),
+                AbilityRemovalApproval.expected_version == value.expected_version,
+                AbilityRemovalApproval.ref == value.ref,
+                AbilityRemovalApproval.campaign_ref == character.campaign_ref)).all()
+            voters = {row.voter_sub for row in approvals}
+            owner_current = (character.owner_sub in voters and
+                             self.access.check({'sub': character.owner_sub}, character.campaign_ref, request_id) in ('gm', 'player'))
+            if not owner_current and (not players or not players <= voters):
+                raise PermissionError('Ability removal requires owner or unanimous players')
+            return {'approval': {'owner': character.owner_sub, 'players': sorted(players),
+                                 'voters': sorted(voters)}}
 
     def update_metadata(self, principal, character_id, value, catalog):
         operation = value.operation()

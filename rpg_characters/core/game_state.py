@@ -265,7 +265,7 @@ class StateAdapter:
                     armors += 1
         if armors > 1 or shields > 1:
             raise ValueError('Only one armor and shield may be equipped')
-        return state.model_dump()
+        return state.model_dump(mode='json')
 
     def remaining(self, state):
         """Debt survives missing/shrunken pools; only audited recovery clears it."""

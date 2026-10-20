@@ -19,7 +19,7 @@ TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_charact
          'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
-         'operate_ability', 'get_abilities'}
+         'operate_ability', 'get_abilities', 'approve_ability_removal'}
 
 
 def envelope(code, request_id, lang='en'):
@@ -241,6 +241,12 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Lire les capacités privées et leurs charges, propriétaire ou MJ, characters:read.')
     async def get_abilities(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_abilities', 'GET', '/api/v1/characters/' + str(ident) + '/abilities', lang=lang)
+
+    @server.tool(description='Confirmer un retrait de capacité par le propriétaire ou voter en tant que joueur actif. Corps strict ref/expected_version/operation_id ; aucun service ne vote pour un humain.')
+    async def approve_ability_removal(ident: UUID, body: dict, ctx: Context,
+                                      lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'approve_ability_removal', 'POST',
+                                   '/api/v1/characters/' + str(ident) + '/abilities/removal-approvals', body=body, lang=lang)
 
     @server.tool(description='Lire le journal privé append-only paginé, propriétaire/MJ seulement ; characters:read.')
     async def get_history(ident: UUID, ctx: Context, limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,

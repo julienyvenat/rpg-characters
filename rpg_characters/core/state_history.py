@@ -71,6 +71,16 @@ class ResourceTurn(SQLModel, table=True):
     version: int
 
 
+class AbilityAudit(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    operation_id: str
+    version: int
+    request_id: str
+    service: str | None = None
+    reason: str | None = None
+
+
 
 class StateHistory(ProgressionHistory):
     def __init__(self, engine, *, state_authorizer=None):
@@ -78,7 +88,7 @@ class StateHistory(ProgressionHistory):
             raise ValueError('Invalid state authorization provider')
         self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__])
 
     def _adapter(self, catalog, owner, character=None):
         version = catalog.get('data', {}).get('version')
@@ -202,6 +212,13 @@ class StateHistory(ProgressionHistory):
         return payload
 
     def _evidence_for(self, session, character, request, adapter, server_context):
+        if request.kind == 'remove_ability':
+            if (not isinstance(server_context, dict) or set(server_context) != {'approval'}
+                    or not isinstance(server_context['approval'], dict)
+                    or set(server_context['approval']) != {'owner', 'players', 'voters'}):
+                raise ValueError('Ability removal approval required')
+            self._digest(server_context)
+            return deepcopy(server_context)
         if request.kind == 'grant_ability':
             if not isinstance(server_context, dict) or set(server_context) != {'ability'}:
                 raise ValueError('Trusted ability source required')
@@ -279,6 +296,13 @@ class StateHistory(ProgressionHistory):
                 if event is None:
                     raise ValueError('Missing state event')
                 request = Operation.validate_python(event.request)
+                if request.kind in ('grant_ability', 'use_ability', 'remove_ability', 'restore_ability'):
+                    audit = session.get(AbilityAudit, character.id + '/' + row.operation_id)
+                    if (audit is None or audit.version != row.version or audit.character_id != character.id
+                            or audit.operation_id != row.operation_id or not audit.request_id
+                            or audit.reason != request.reason
+                            or audit.service != (event.actor_sub if event.actor_source == 'agent' else None)):
+                        raise ValueError('Invalid ability audit')
                 if (request.operation() != row.operation_id or event.operation_id != row.operation_id
                         or event.kind != request.kind or row.kind != 'state:' + request.kind
                         or event.actor_sub != row.actor_sub
@@ -417,25 +441,27 @@ class StateHistory(ProgressionHistory):
                 raise UnsupportedMechanics('campaign_rollback')
         return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
 
-    def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None):
+    def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None,
+                request_id=None):
         lang = catalog.get('lang', 'en')
         try:
-            return self._operate(principal, character_id, value, catalog, server_context, require_sources)
+            return self._operate(principal, character_id, value, catalog, server_context, require_sources, request_id)
         except ValidationError:
             raise CreationValidationError([{
                 'code': 'invalid_state_operation', 'path': 'operation',
                 'message': 'Invalid state operation.' if lang == 'en' else 'Opération d’état invalide.',
             }]) from None
 
-    def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None):
+    def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None,
+                 request_id=None):
         request = Operation.validate_python(value)
         operation = request.operation()
         payload = request.model_dump()
         request_hash = self._digest(payload)
         with Session(self.engine) as session:
             # Inventory requires write; game counters require state.
-            scope = ('characters:grant' if request.kind in ('grant_ability', 'restore_ability') else
-                     'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item', 'remove_ability') else
+            scope = ('characters:grant' if request.kind in ('grant_ability', 'restore_ability', 'remove_ability') else
+                     'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else
                      'characters:state')
             character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
             if require_sources is not None and actor_source not in require_sources:
@@ -482,6 +508,12 @@ class StateHistory(ProgressionHistory):
             session.add(StateEvent(id='state-event/' + str(uuid4()), character_id=character_id,
                                    version=character.version, actor_sub=actor, actor_source=actor_source,
                                    operation_id=operation, kind=request.kind, request=payload))
+            if request.kind in ('grant_ability', 'use_ability', 'remove_ability', 'restore_ability'):
+                session.add(AbilityAudit(id=character_id + '/' + operation, character_id=character_id,
+                                         operation_id=operation, version=character.version,
+                                         request_id=request_id or str(uuid4()),
+                                         service=actor if actor_source == 'agent' else None,
+                                         reason=request.reason))
             if evidence is not None:
                 session.add(StateEvidence(id='state-evidence/' + str(uuid4()), character_id=character_id,
                                           operation_id=operation, version=character.version,
