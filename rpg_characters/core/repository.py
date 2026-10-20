@@ -8,12 +8,12 @@ from uuid import UUID, uuid4
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
 
 from .character import Character, StrictModel, UnsupportedMechanics
-from .access import DependencyUnavailable
+from .access import DependencyNotFound, DependencyUnavailable
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
@@ -50,7 +50,10 @@ class DetachCharacterCampaign(Mutation):
 
 
 class RestoreCharacter(Mutation):
-    pass
+    # Explicit owner opt-in: when Hub says the campaign is gone, the owner is no
+    # longer a member or the campaign no longer matches the sheet, restore the
+    # sheet detached (private) instead of refusing. Never implied.
+    detach_if_campaign_invalid: StrictBool = False
 
 
 class CampaignReceipt(SQLModel, table=True):
@@ -901,6 +904,10 @@ class CharacterRepository(StateHistory):
                 raise VersionConflict('Character already attached')
             historical_campaigns = {row.campaign_ref for row in session.exec(
                 select(DetachReceipt).where(DetachReceipt.character_id == character_id)).all()}
+            # A detached restore leaves the campaign too: one campaign per sheet, still.
+            historical_campaigns |= {row.campaign_ref for row in session.exec(
+                select(RestoreReceipt).where(RestoreReceipt.character_id == character_id)).all()
+                if row.result.get('detached')}
             if historical_campaigns and historical_campaigns != {value.campaign_ref}:
                 raise VersionConflict('Character belongs to another campaign history')
             if character.universe_ref not in (None, universe_ref):
@@ -1068,9 +1075,20 @@ class CharacterRepository(StateHistory):
         The sheet stays attached to the campaign it had when archived. Restoring
         it is refused (409, or 503 if Hub/Codex are unavailable) unless Hub still
         has that campaign, the owner is still a current member, and the sheet is
-        neither engaged in a session nor assigned to a member."""
+        neither engaged in a session nor assigned to a member.
+
+        Dead end removal: with ``detach_if_campaign_invalid`` the owner may accept
+        a detached restore when Hub *explicitly* says the campaign cannot be used
+        again (owner not a member, campaign gone, edition/universe changed). The
+        sheet then leaves the campaign exactly as ``detach_campaign`` does, in the
+        same transaction (one version, one revision). An unreachable or malformed
+        Hub/Codex answer is never such a proof (503)."""
         operation = value.operation()
-        request_hash = self._digest({'kind': 'restore', **value.model_dump()})
+        opt_in = value.detach_if_campaign_invalid
+        payload = value.model_dump()
+        if not opt_in:  # keeps the hash of receipts written before the option existed
+            payload.pop('detach_if_campaign_invalid')
+        request_hash = self._digest({'kind': 'restore', **payload})
         require_scope(principal, 'characters:write')
         if principal.get('token_use') != 'user' or not principal.get('sub', '').startswith('user/'):
             raise PermissionError('Forbidden')
@@ -1089,21 +1107,41 @@ class CharacterRepository(StateHistory):
                 campaign_ref = receipt.campaign_ref
 
             def guard():
+                """None when the campaign is usable; a reason when Hub proved it is not."""
                 if not campaign_ref:
-                    return
-                # A sheet must never come back referencing a campaign its owner left.
-                claimed = principal.get('campaigns', {}).get(campaign_ref)
-                if claimed not in ('gm', 'player') or self.access.check(principal, campaign_ref, request_id) != claimed:
-                    raise VersionConflict('Campaign membership lost; detach is impossible while archived')
+                    return None
+                # Hub's fresh, explicit answer first. Unreachable -> DependencyUnavailable (503).
+                role = self.access.check(principal, campaign_ref, request_id)
+                reason = None
+                if role is None:
+                    reason = 'owner_not_member'
+                else:
+                    # A sheet must never come back referencing a campaign its owner left.
+                    if principal.get('campaigns', {}).get(campaign_ref) != role:
+                        raise VersionConflict('Campaign claim outdated; detach is impossible while archived')
+                    try:
+                        self.access.campaign(principal, campaign_ref, character.edition_id, request_id,
+                                             universe_ref=character.universe_ref)
+                    except LookupError:
+                        # Membership changed under us: not an explicit proof of anything.
+                        raise VersionConflict('Campaign membership changed') from None
+                    except ValueError:
+                        reason = 'campaign_incompatible'  # Hub/Codex answered: edition/universe differ
                 try:
-                    self.access.campaign(principal, campaign_ref, character.edition_id, request_id,
-                                         universe_ref=character.universe_ref)
-                except (LookupError, ValueError):
-                    raise VersionConflict('Campaign no longer matches the sheet') from None
-                if self.access.character_engagement(campaign_ref, character_id, request_id):
+                    engaged = self.access.character_engagement(campaign_ref, character_id, request_id)
+                    assigned = self.access.character_assigned(campaign_ref, character_id, request_id)
+                except DependencyNotFound:
+                    # Hub's identity check proved this service is allocated the
+                    # campaign, so a 404 on its resources means it is gone: nothing
+                    # can be engaged or assigned there. Only valid with that proof.
+                    if reason != 'owner_not_member':
+                        raise
+                    return 'campaign_absent'
+                if engaged:
                     raise VersionConflict('Character engaged in a session')
-                if self.access.character_assigned(campaign_ref, character_id, request_id):
+                if assigned:
                     raise VersionConflict('Character assigned in Hub')
+                return reason
 
             adapter = self._trusted(character, catalog)
             self._replay(session, character, adapter)
@@ -1114,24 +1152,42 @@ class CharacterRepository(StateHistory):
                         or receipt.request_sha256 != request_hash
                         or self._digest(receipt.result) != receipt.result_sha256):
                     raise VersionConflict('Conflicting operation')
-                guard()
+                # A detached restore left the campaign for good: nothing to revalidate.
+                if not receipt.result.get('detached') and guard() is not None:
+                    raise VersionConflict('Campaign no longer valid')
                 return deepcopy(receipt.result)
             if character.archived_at is None:
                 raise VersionConflict('Character is not archived')
             if character.version != value.expected_version:
                 raise VersionConflict('Stale version')
-            guard()
+            invalid = guard()
+            values = {}
+            extra = {}
+            if invalid is not None:
+                if not opt_in:
+                    raise VersionConflict('Campaign no longer valid; restore needs detach_if_campaign_invalid')
+                # Same rule as detach_campaign: campaign assets cannot follow a private sheet.
+                state = character.state or {}
+                if any(item.get('ref', '').startswith('codex:') or item.get('instance_id')
+                       for item in state.get('inventory', [])) or any(
+                           ability.get('source') == 'codex' for ability in state.get('abilities', [])):
+                    raise VersionConflict('Campaign assets must be removed first')
+                values = {'campaign_ref': None, 'universe_ref': None, 'portrait_asset': None}
+                extra = {'detached': True, 'previous_campaign_ref': campaign_ref,
+                         'previous_universe_ref': character.universe_ref, 'detach_reason': invalid}
             changed = session.execute(update(Character).where(
                 Character.id == character_id, Character.owner_sub == actor,
                 Character.version == value.expected_version,
+                Character.campaign_ref == character.campaign_ref if character.campaign_ref
+                else Character.campaign_ref.is_(None),
                 Character.archived_at.is_not(None)).values(
                     archived_at=None, version=value.expected_version + 1,
-                    updated_at=datetime.now(timezone.utc)))
+                    updated_at=datetime.now(timezone.utc), **values))
             if changed.rowcount != 1:
                 raise VersionConflict('Stale version')
             session.refresh(character)
             self._append(session, character, actor, operation, 'restore', request_hash)
-            result = self.full(character)
+            result = self.full(character) | extra
             session.add(RestoreReceipt(id=character_id + '/' + operation,
                 character_id=character_id, actor_sub=actor, campaign_ref=campaign_ref,
                 version=character.version, request_sha256=request_hash,

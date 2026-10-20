@@ -15,6 +15,15 @@ class DependencyUnavailable(Exception):
     pass
 
 
+class DependencyNotFound(DependencyUnavailable):
+    """A dependency answered an explicit, well-formed HTTP 404.
+
+    Still a 503 for every client-facing path (it subclasses DependencyUnavailable).
+    Only the restore-with-detach decision looks at it, and only after Hub's
+    identity check already proved this service is allocated the campaign: Hub
+    then answers 404 on campaign reads only because the campaign is gone."""
+
+
 def service_token(path):
     """Strict private token file (rpg_kit.secrets), re-read on every call for rotation."""
     try:
@@ -30,6 +39,8 @@ def bounded_read(origin, path, token, request_id, transport, *, params=None):
             with client.stream('GET', origin + path, params=params,
                                headers={'Authorization': 'Bearer ' + token,
                                         'X-Request-ID': request_id, 'Accept': 'application/json'}) as response:
+                if response.status_code == 404:
+                    raise DependencyNotFound()
                 if response.status_code != 200:
                     raise DependencyUnavailable()
                 raw = bytearray()
@@ -38,6 +49,8 @@ def bounded_read(origin, path, token, request_id, transport, *, params=None):
                     if len(raw) > 256 * 1024:
                         raise DependencyUnavailable()
         return json.loads(raw)
+    except DependencyUnavailable:
+        raise
     except Exception:
         raise DependencyUnavailable() from None
 

@@ -362,6 +362,11 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                             or repository._digest(receipt.result) != receipt.result_sha256):
                         raise ValueError('Missing restore history')
                     item['restored'] = True
+                    if receipt.result.get('detached'):
+                        item.update(detached=True, previous_campaign_ref=receipt.result['previous_campaign_ref'],
+                                    previous_universe_ref=receipt.result['previous_universe_ref'],
+                                    detach_reason=receipt.result['detach_reason'],
+                                    campaign_ref=None, universe_ref=None)
                 if row.kind == 'portrait':
                     receipt = session.get(PortraitReceipt, character_id + '/' + row.operation_id)
                     if (receipt is None or receipt.result.get('version') != row.version

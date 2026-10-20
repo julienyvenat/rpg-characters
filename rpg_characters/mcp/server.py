@@ -147,7 +147,7 @@ def create_mcp(app, *, transport='http'):
     async def archive_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'archive_character', 'DELETE', '/api/v1/characters/' + str(ident), body=body, lang=lang)
 
-    @server.tool(description='Restaurer sa fiche archivée (annule archive_character) ; la retrouver via list_characters archived=only. Propriétaire humain seul, version et UUID idempotent. Fiche de campagne : refus 409/503 si la campagne n’existe plus, si vous n’en êtes plus membre ou si la fiche est engagée/affectée.')
+    @server.tool(description='Restaurer sa fiche archivée (annule archive_character) ; la retrouver via list_characters archived=only. Propriétaire humain seul, version et UUID idempotent. Fiche de campagne : refus 409/503 si la campagne n’existe plus, si vous n’en êtes plus membre ou si la fiche est engagée/affectée. Option du corps detach_if_campaign_invalid=true (explicite, défaut false) : si le Hub répond explicitement campagne absente, propriétaire non membre ou campagne incohérente, la fiche est restaurée détachée (privée) ; jamais sur simple panne (503) ni si engagée/affectée ou chargée d’objets/capacités Codex (409).')
     async def restore_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'restore_character', 'POST', '/api/v1/characters/' + str(ident) + '/restore', body=body, lang=lang)
 
