@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from rpg_characters.api.app import create_app
-from rpg_characters.core.access import AccessGateway, DependencyUnavailable
+from rpg_characters.core.access import AccessGateway, CampaignIncompatible, DependencyUnavailable
 from rpg_characters.core.character import Character
 from rpg_characters.core.history import Revision
 from test_creation_complete import valid_choices
@@ -341,6 +341,8 @@ def test_codex_universe_wire_contract_and_destination_credential(identity, tmp_p
         return httpx.Response(200, json={'data': value} if enveloped else value)
     gateway = AccessGateway(replace(settings, codex_token_file=token_file), transport=httpx.MockTransport(handler))
     gateway.universe('codex:universe/test', 'dnd5e-srd-5.2.1', str(uuid4()))
-    for _ in range(2):
-        with pytest.raises(ValueError):
-            gateway.universe('codex:universe/test', 'dnd5e-srd-5.2.1', str(uuid4()))
+    # Another id is an ambiguous answer (503); a well-formed other edition is an incompatibility.
+    with pytest.raises(DependencyUnavailable):
+        gateway.universe('codex:universe/test', 'dnd5e-srd-5.2.1', str(uuid4()))
+    with pytest.raises(CampaignIncompatible):
+        gateway.universe('codex:universe/test', 'dnd5e-srd-5.2.1', str(uuid4()))

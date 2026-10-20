@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from sqlmodel import Session, select
 
-from rpg_characters.core.access import DependencyUnavailable
+from rpg_characters.core.access import CampaignIncompatible, DependencyUnavailable
 from rpg_characters.core.character import Character
 from rpg_characters.core.history import Revision
 from rpg_characters.core.repository import RestoreReceipt
@@ -257,8 +257,10 @@ def test_campaign_sheet_restores_only_while_membership_and_campaign_hold(api):
     original = access.campaign
     access.campaign = lambda *args, **kwargs: (_ for _ in ()).throw(LookupError('gone'))
     assert client.post(path + '/restore', headers=auth, json=body).status_code == 409
-    access.campaign = lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('other universe'))
+    access.campaign = lambda *args, **kwargs: (_ for _ in ()).throw(CampaignIncompatible('other universe'))
     assert client.post(path + '/restore', headers=auth, json=body).status_code == 409
+    access.campaign = lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('ambiguous'))
+    assert client.post(path + '/restore', headers=auth, json=body).status_code == 503
     access.campaign = lambda *args, **kwargs: (_ for _ in ()).throw(DependencyUnavailable())
     assert client.post(path + '/restore', headers=auth, json=body).status_code == 503
     access.campaign = original
