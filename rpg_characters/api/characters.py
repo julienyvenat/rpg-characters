@@ -18,7 +18,7 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
 from rpg_characters.core.sso import csrf
 
 
@@ -160,6 +160,32 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                             request.state.request_id, universe_ref=universe)
             return repository.set_campaign(principal, character_id, value, catalog, universe)
 
+    @app.post('/api/v1/characters/{ident}/campaign/detach')
+    def detach_campaign(request: Request, ident: UUID, value: DetachCharacterCampaign,
+                        lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        current = repository.authorize_campaign(principal, character_id, request.state.request_id)
+        try:
+            return repository.detach_campaign(principal, character_id, value,
+                snapshot(request, lang, current['adapter_version']), request.state.request_id)
+        except IntegrityError:
+            repository.authorize_campaign(principal, character_id, request.state.request_id)
+            return repository.detach_campaign(principal, character_id, value,
+                snapshot(request, lang, current['adapter_version']), request.state.request_id)
+
+    @app.delete('/api/v1/characters/{ident}')
+    def archive(request: Request, ident: UUID, value: DetachCharacterCampaign,
+                lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        version = repository.archive_context(principal, character_id)
+        try:
+            return repository.archive(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+        except IntegrityError:
+            version = repository.archive_context(principal, character_id)
+            return repository.archive(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+
     @app.patch('/api/v1/characters/{ident}/choices')
     def choices(request: Request, ident: UUID, value: UpdateChoices, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)
@@ -300,6 +326,19 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                         raise ValueError('Missing campaign history')
                     item.update(campaign_ref=binding.campaign_ref, universe_ref=binding.universe_ref,
                                 previous_universe_ref=binding.previous_universe_ref)
+                if row.kind == 'detach_campaign':
+                    receipt = session.get(DetachReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.version != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing detach history')
+                    item.update(previous_campaign_ref=receipt.campaign_ref,
+                                campaign_ref=None, universe_ref=None)
+                if row.kind == 'archive':
+                    receipt = session.get(ArchiveReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.version != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing archive history')
+                    item['archived'] = True
                 if row.kind == 'portrait':
                     receipt = session.get(PortraitReceipt, character_id + '/' + row.operation_id)
                     if (receipt is None or receipt.result.get('version') != row.version

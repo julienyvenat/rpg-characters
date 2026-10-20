@@ -52,7 +52,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             request_id = str(uuid4())
         request.state.request_id = request_id
         start = perf_counter()
-        if request.method in ('POST', 'PATCH', 'PUT'):
+        if request.method in ('POST', 'PATCH', 'PUT', 'DELETE'):
             raw = bytearray()
             async for chunk in request.stream():
                 raw.extend(chunk)
