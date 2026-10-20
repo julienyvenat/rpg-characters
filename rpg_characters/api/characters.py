@@ -244,8 +244,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             raise PermissionError('Forbidden')
         if value.kind == 'confiscate_item' and value.binding != 'free' and source != 'human_gm':
             raise PermissionError('Forbidden')
+        catalog = snapshot(request, lang, character.adapter_version)
+        evidence = None
+        if value.kind == 'grant_item' and value.ref.startswith('codex:item/'):
+            evidence = {'codex_item': access.item(character, value.ref, catalog, request.state.request_id)}
         return repository.operate(principal, character_id, value.model_dump(mode='json'),
-                                  snapshot(request, lang, character.adapter_version),
+                                  catalog, server_context=evidence,
                                   require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
 
     @app.post('/api/v1/characters/{ident}/inventory/transfers')

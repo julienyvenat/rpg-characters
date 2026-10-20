@@ -371,7 +371,7 @@ class CharacterRepository(StateHistory):
             if slot is None or slot['quantity'] < value.quantity:
                 raise ValueError('Item not available')
             binding = slot.get('binding', 'free')
-            if (value.kind == 'gift' and binding != 'free') or binding == 'bound':
+            if value.kind == 'gift' and binding != 'free':
                 raise PermissionError('Marked item cannot be gifted')
             if instance:
                 registered = session.get(ItemInstance, instance)
@@ -386,7 +386,8 @@ class CharacterRepository(StateHistory):
                 (source, target, 'out', source_adapter), (target, source, 'in', target_adapter)):
                 leg = TransferLeg(kind=value.kind + '_' + direction, peer_character=peer.id,
                                   ref=value.ref, quantity=value.quantity, binding=binding,
-                                  instance_id=value.instance_id, reason=value.reason,
+                                  instance_id=value.instance_id, codex_item=slot.get('codex_item'),
+                                  reason=value.reason,
                                   expected_version=current.version, operation_id=operation)
                 payload = leg.model_dump(mode='json')
                 state = adapter.apply(current.state, leg)

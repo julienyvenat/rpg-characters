@@ -107,6 +107,40 @@ class AccessGateway:
                 'max_uses': usage['max_uses'] if usage else None,
                 'recharge': usage['recharge'] if usage else None}
 
+    def item(self, character, ref, catalog, request_id):
+        if not ref.startswith('codex:item/') or not character.campaign_ref or not character.universe_ref:
+            raise ValueError('Invalid codex item reference')
+        import re
+        slug = ref.removeprefix('codex:item/')
+        if not re.fullmatch(r'[a-z0-9]+(?:[-_][a-z0-9]+)*', slug):
+            raise ValueError('Invalid codex item reference')
+        universe = character.universe_ref.removeprefix('codex:universe/')
+        body = bounded_read(self.codex_origin,
+                            '/api/v1/universes/' + universe + '/entities/item/' + slug,
+                            service_token(self.codex_token_file), request_id, self.transport,
+                            params={'campaign_ref': character.campaign_ref})
+        if (not isinstance(body, dict) or body.get('id') != 'item/' + slug
+                or body.get('universe_id') != 'universe/' + universe or body.get('type') != 'item'):
+            raise ValueError('Invalid codex item')
+        data = body.get('data')
+        if not isinstance(data, dict) or not isinstance(data.get('category', 'other'), str) or not 1 <= len(data.get('category', 'other')) <= 100:
+            raise ValueError('Missing codex item data')
+        rules_ref = data.get('rules_ref')
+        if rules_ref is not None:
+            if (not isinstance(rules_ref, dict) or rules_ref.get('edition_id') != character.edition_id
+                    or not isinstance(rules_ref.get('ref'), str)):
+                raise ValueError('Invalid codex rules item')
+            local = rules_ref['ref'].removeprefix('rules:')
+            if rules_ref['ref'].startswith('rules:equipment/'):
+                entity = catalog['data']['mechanics']['entities'].get(local)
+                if entity is None or entity.get('type') != 'equipment':
+                    raise ValueError('Unknown pinned rules item')
+            elif not rules_ref['ref'].startswith('rules:magic_item/'):
+                raise ValueError('Invalid codex rules item')
+        return {'id': body['id'], 'universe_id': body['universe_id'],
+                'category': data.get('category', 'other'),
+                'rules_ref': rules_ref['ref'] if rules_ref else None}
+
     def campaign_players(self, campaign_ref, request_id):
         """Read every current Hub roster page; incomplete reads fail closed."""
         from uuid import UUID

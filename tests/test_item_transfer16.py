@@ -81,3 +81,17 @@ def test_gift_and_forced_quest_move_are_atomic_and_replayable(identity, game_sna
             assert registry.holder_id == bob
         assert client.get(a_path,headers=a_h).status_code == 200
         assert client.get(b_path,headers=b_h).status_code == 200
+        access.item = lambda char, ref, catalog, req: {
+            'id':'item/lantern','universe_id':'universe/test','category':'other','rules_ref':None}
+        codex = client.post(a_path+'/inventory/grants',headers=gm,json={
+            'kind':'grant_item','ref':'codex:item/lantern','quantity':1,'reason':'Codex grant',
+            'expected_version':6,'operation_id':str(uuid4())})
+        assert codex.status_code == 200, codex.text
+        codex_gift = client.post(a_path+'/inventory/transfers',headers=a_h,json={
+            'kind':'gift','recipient_id':bob,'ref':'codex:item/lantern','quantity':1,
+            'expected_version':7,'recipient_expected_version':4,'operation_id':str(uuid4())})
+        assert codex_gift.status_code == 200, codex_gift.text
+        later = client.post(b_path+'/state',headers=b_h,json={
+            'kind':'damage','amount':1,'expected_version':5,'operation_id':str(uuid4())})
+        assert later.status_code == 200, later.text
+        assert any(item['ref']=='codex:item/lantern' for item in later.json()['state']['inventory'])

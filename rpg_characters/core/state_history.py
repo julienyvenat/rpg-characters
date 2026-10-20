@@ -221,6 +221,14 @@ class StateHistory(ProgressionHistory):
         return payload
 
     def _evidence_for(self, session, character, request, adapter, server_context):
+        if request.kind == 'grant_item' and request.ref.startswith('codex:item/'):
+            if not isinstance(server_context, dict) or set(server_context) != {'codex_item'}:
+                raise ValueError('Trusted codex item source required')
+            from .game_state import CodexItemSnapshot
+            snapshot = CodexItemSnapshot.model_validate(server_context['codex_item']).model_dump()
+            if snapshot['id'] != request.ref.removeprefix('codex:'):
+                raise ValueError('Wrong codex item source')
+            return {'codex_item': snapshot}
         if request.kind == 'remove_ability':
             if (not isinstance(server_context, dict) or set(server_context) != {'approval'}
                     or not isinstance(server_context['approval'], dict)
@@ -344,7 +352,7 @@ class StateHistory(ProgressionHistory):
                             or counterpart.actor_sub != event.actor_sub
                             or counterpart.request.get('peer_character') != character.id
                             or any(counterpart.request.get(key) != event.request.get(key)
-                                   for key in ('ref', 'quantity', 'binding', 'instance_id', 'reason'))):
+                                   for key in ('ref', 'quantity', 'binding', 'instance_id', 'codex_item', 'reason'))):
                         raise ValueError('Invalid transfer counterpart')
                 if previous['state'] == {}:
                     if request.kind != 'initialize':
@@ -499,6 +507,8 @@ class StateHistory(ProgressionHistory):
                      'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else
                      'characters:state')
             character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
+            if request.kind in ('add_item', 'remove_item') and character.campaign_ref is not None:
+                raise PermissionError('Campaign inventory requires audited grant or transfer')
             if require_sources is not None and actor_source not in require_sources:
                 raise PermissionError('Forbidden')
             if request.kind == 'initialize':
