@@ -88,9 +88,11 @@ Protocole SDK HTTP réel par socket et stdio par sous-processus ; concordance
 REST, receipts partagés, fresh hub/revocation, scopes, masquage, FR/EN, absence
 de secret, tokenfile relu/FIFO refusé et logs corrélés.
 
-Restent bloqués : grant/use (codex 14),
-affichage/génération du portrait dans l'interface (outil `set_character_portrait` livré en tâche 15), skill checks (règle manquante).
-Revue indépendante requise avant tout PASS.
+Les capacités et les dons d'objets rules/Codex sont livrés par la tâche 16,
+avec les mêmes droits que REST. `skill/*` reste indisponible tant qu'une règle
+de correspondance compétence → caractéristique n'est pas épinglée au catalogue.
+L'affichage et la génération du portrait relèvent de l'interface ; l'outil
+`set_character_portrait` et les routes de job/image sont disponibles.
 
 Mêmes règles que REST : `rest` refusé au propriétaire et au joueur tiers,
 `initial_hp` est une déclaration MJ non prouvée, un MJ propriétaire de la

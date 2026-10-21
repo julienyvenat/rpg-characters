@@ -146,8 +146,10 @@ déjà le portrait à `null`), incrémente la version, ajoute la révision
 privée. Elle ne peut être ré-associée qu'à la **même** campagne que celle de
 son historique de détachement (409 sinon), via `PATCH .../campaign`.
 
-Archivage (suppression douce) : refusé (409) si la fiche porte des objets
-marqués (à transférer ou confisquer d'abord). Pose `archived_at`, révision
+Archivage (suppression douce) : refusé (409) si la fiche porte des actifs qui
+empêcheraient son détachement ultérieur : objets/capacités Codex ou objets
+marqués (`instance_id`). Les retirer, transférer ou confisquer selon les droits
+applicables avant d'archiver. Pose `archived_at`, révision
 `archive` et reçu `{id, archived: true, version}` ; le journal et les transferts
 restent rejouables (un don de quête déjà exécuté se rejoue après archivage du
 donneur). Une fiche archivée est introuvable (404) pour tous les lecteurs
@@ -248,15 +250,21 @@ pour une autre), et seulement si celle-ci redevient valide (le propriétaire y
 est réinvité, l'édition/univers corrects).
 
 Conduite à tenir quand `restore` renvoie 409 sans qu'on sache pourquoi : (1)
-réessayer plus tard si la fiche est engagée/affectée ; (2) si la campagne est
+si le Hub confirme que le propriétaire est encore membre mais que son jeton a
+un claim de campagne périmé, obtenir un nouveau jeton et réessayer ; (2)
+réessayer plus tard si la fiche est engagée/affectée ; (3) si la campagne est
 inutilisable pour de bon, relancer avec `detach_if_campaign_invalid: true` ;
-(3) si cela renvoie encore 409, la fiche porte des objets/capacités Codex ou
+(4) si cela renvoie encore 409, la fiche porte des objets/capacités Codex ou
 des objets marqués : ils appartiennent à la campagne et une fiche archivée est
 en lecture seule, donc seule voie : se faire réintégrer dans la campagne
 (réinvitation), restaurer normalement, retirer ces objets/capacités (MJ), puis
-détacher normalement. Limite connue : si la campagne a définitivement disparu
-et que la fiche porte de tels objets, elle reste archivée (correction opérateur
-en base). Ce détachement ne contourne pas la politique « une campagne par
+détacher normalement. Depuis la garde d'archivage, une nouvelle archive ne peut
+plus entrer dans cette impasse. Les archives créées avant cette garde peuvent
+encore porter ces actifs ; si leur campagne a définitivement disparu, elles
+restent archivées et nécessitent une intervention opérateur contrôlée sur le
+journal et le registre des instances. Une simple modification de la fiche en
+base casserait le rejeu ou dupliquerait une instance. Ce détachement ne
+contourne pas la politique « une campagne par
 fiche ». Les erreurs étant génériques, un 409 ne dit pas laquelle des causes
 s'applique.
 

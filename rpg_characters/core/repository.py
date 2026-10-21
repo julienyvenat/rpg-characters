@@ -1047,8 +1047,13 @@ class CharacterRepository(StateHistory):
                 raise LookupError('Not found')
             if character.version != value.expected_version:
                 raise VersionConflict('Stale version')
-            if any(item.get('instance_id') for item in (character.state or {}).get('inventory', [])):
-                raise VersionConflict('Marked items must be transferred or confiscated first')
+            state = character.state or {}
+            if any(item.get('instance_id') or item.get('ref', '').startswith('codex:')
+                   for item in state.get('inventory', [])) or any(
+                       ability.get('source') == 'codex' for ability in state.get('abilities', [])):
+                # Archive must remain reversible if the campaign later disappears.
+                # These campaign-bound assets cannot follow the detached restore.
+                raise VersionConflict('Campaign assets must be removed before archive')
             guard()
             archived_at = datetime.now(timezone.utc)
             changed = session.execute(update(Character).where(

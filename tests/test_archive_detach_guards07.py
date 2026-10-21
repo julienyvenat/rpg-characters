@@ -118,6 +118,14 @@ def test_assignment_scan_paginates_and_rejects_inconsistent_pages(gateway):
         gw.character_assigned(CAMPAIGN, CHARACTER, str(uuid4()))
 
 
+def test_assignment_scan_rejects_member_without_character_ref(gateway):
+    gw, _, state = gateway
+    state['members'] = lambda request: {'items': [{'user_id': 'user/alice', 'role': 'player'}],
+                                        'total': 1, 'limit': 200, 'offset': 0}
+    with pytest.raises(DependencyUnavailable):
+        gw.character_assigned(CAMPAIGN, CHARACTER, str(uuid4()))
+
+
 def attach(client, auth, char, path):
     response = client.patch(path + '/campaign', headers=auth,
         json={'campaign_ref': 'campaign/first', **mutation(char['version'])})

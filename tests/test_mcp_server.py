@@ -32,6 +32,18 @@ def payload(value):
     return value['structuredContent']
 
 
+def test_mcp_agent_guidance_matches_available_campaign_tools(api):
+    server = create_mcp(api[0].app)
+    assert 'progression de campagne reste indisponible' not in server.instructions.lower()
+    assert 'level_up' in server.instructions
+    tools = asyncio.run(server.list_tools())
+    descriptions = {entry.name: entry.description for entry in tools}
+    assert 'level_up' in descriptions and 'rest' in descriptions
+    assert 'detach_character_campaign' in descriptions['set_character_campaign']
+    assert 'Aucun transfert ou détachement' not in descriptions['set_character_campaign']
+    assert 'capacités Codex' in descriptions['archive_character']
+
+
 def test_mcp_http_tools_equal_rest_and_share_receipts(api):
     client, token, store, access, snapshot = api
     char, _ = create(client, token, snapshot)

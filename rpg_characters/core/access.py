@@ -237,6 +237,7 @@ class AccessGateway:
             total = body['total']
             for member in body['items']:
                 if (not isinstance(member, dict) or not isinstance(member.get('user_id'), str)
+                        or 'character_ref' not in member
                         or not isinstance(member.get('character_ref'), (str, type(None)))
                         or member['user_id'] in seen):
                     raise DependencyUnavailable()

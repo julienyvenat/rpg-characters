@@ -110,7 +110,7 @@ def create_mcp(app, *, transport='http'):
     if transport not in ('http', 'stdio'):
         raise ValueError('Invalid transport')
     bridge = RestBridge(app, transport)
-    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. La progression de campagne reste indisponible. Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
+    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. Le propriétaire peut progresser avec level_up ; le MJ déclare les repos avec rest. Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
@@ -135,7 +135,7 @@ def create_mcp(app, *, transport='http'):
     async def create_character(body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'create_character', 'POST', '/api/v1/characters', body=body, lang=lang)
 
-    @server.tool(description='Rattacher sa fiche privée à une campagne courante. Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write. Aucun transfert ou détachement.')
+    @server.tool(description='Rattacher sa fiche privée à une campagne courante. Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write. Le détachement a son outil dédié detach_character_campaign.')
     async def set_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'set_character_campaign', 'PATCH', '/api/v1/characters/' + str(ident) + '/campaign', body=body, lang=lang)
 
@@ -143,7 +143,7 @@ def create_mcp(app, *, transport='http'):
     async def detach_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'detach_character_campaign', 'POST', '/api/v1/characters/' + str(ident) + '/campaign/detach', body=body, lang=lang)
 
-    @server.tool(description='Archiver logiquement sa fiche, sans perdre l’historique des transferts ; refus si engagée en session ou encore affectée à un membre Hub. Propriétaire, version et UUID idempotent.')
+    @server.tool(description='Archiver logiquement sa fiche, sans perdre l’historique des transferts ; refus si engagée en session, affectée à un membre Hub ou chargée d’actifs de campagne (objets/capacités Codex, objets marqués). Propriétaire, version et UUID idempotent.')
     async def archive_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'archive_character', 'DELETE', '/api/v1/characters/' + str(ident), body=body, lang=lang)
 

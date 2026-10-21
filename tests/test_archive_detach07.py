@@ -2,6 +2,7 @@
 from uuid import uuid4
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select, create_engine
 from sqlalchemy import inspect
@@ -94,6 +95,60 @@ def test_archive_campaign_requires_unassigned_and_unengaged(api):
     flags['assigned'] = False
     assert client.request('DELETE', path, headers=auth, json=body).status_code == 200
     assert client.get(path, headers=auth).status_code == 404
+
+
+@pytest.fixture
+def game_api(identity, game_snapshot):
+    settings, token = identity
+    settings = replace(settings, mechanics_version=game_snapshot['data']['version'])
+    access = CurrentAccess()
+    with TestClient(create_app(settings, rules_transport=CatalogTransport(game_snapshot),
+                               access_gateway=access)) as client:
+        yield client, token, client.app.state.characters, access, game_snapshot
+
+
+@pytest.mark.parametrize('asset', ['codex_item', 'codex_ability', 'marked_item'])
+def test_archive_rejects_assets_that_prevent_detached_restore(game_api, asset):
+    client, token, store, access, snapshot, owner = member(game_api)
+    char, _ = create(client, token, snapshot)
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    initialized = client.post(path + '/state', headers=headers(token), json={
+        'kind': 'initialize', **mutation(1)})
+    assert initialized.status_code == 200, initialized.text
+    attached = client.patch(path + '/campaign', headers=owner, json={
+        'campaign_ref': 'campaign/first', **mutation(2)})
+    assert attached.status_code == 200, attached.text
+    gm = {'Authorization': 'Bearer ' + token(
+        sub='user/gm', scope=['characters:read', 'characters:state', 'characters:grant'],
+        campaigns={'campaign/first': 'gm'})}
+    access.roles['user/gm', 'campaign/first'] = 'gm'
+    access.character_engagement = lambda *args: False
+    access.character_assigned = lambda *args: False
+    if asset == 'codex_ability':
+        access.ability = lambda char, ref, catalog, req: {
+            'ref': ref, 'source': 'codex', 'max_uses': 2, 'recharge': 'long_rest'}
+        grant = client.post(path + '/abilities/operations', headers=gm, json={
+            'kind': 'grant_ability', 'ref': 'codex:ability/night-sight',
+            'reason': 'Quest', **mutation(3)})
+    else:
+        access.item = lambda char, ref, catalog, req: {
+            'id': 'item/lantern', 'universe_id': 'universe/test',
+            'category': 'other', 'rules_ref': None}
+        grant = client.post(path + '/inventory/grants', headers=gm, json={
+            'kind': 'grant_item', 'ref': 'codex:item/lantern' if asset == 'codex_item' else 'equipment/rope',
+            'binding': 'quest' if asset == 'marked_item' else 'free',
+            'instance_id': str(uuid4()) if asset == 'marked_item' else None,
+            'quantity': 1, 'reason': 'Quest', **mutation(3)})
+    assert grant.status_code == 200, grant.text
+    attempt = client.request('DELETE', path, headers=owner, json=mutation(4))
+    assert attempt.status_code == 409, attempt.text
+    assert client.get(path, headers=owner).json()['version'] == 4
+    with Session(store.engine) as session:
+        assert session.get(Character, char['id']).archived_at is None
+        kinds = [row.kind for row in session.exec(select(Revision).where(
+            Revision.character_id == char['id']).order_by(Revision.version))]
+        assert len(kinds) == 4 and kinds[0] == 'creation' and kinds[2] == 'campaign'
+        assert 'archive' not in kinds
 
 
 def test_created_in_campaign_cannot_move_to_another_campaign_after_detach(api):
