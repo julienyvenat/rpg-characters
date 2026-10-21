@@ -32,6 +32,12 @@ Comportements changés par la migration (codes et messages clients inchangés :
   le début du téléchargement ; document JWKS contrôlé en entier (`kid` distincts,
   aucune partie privée), statut 200 seul, réponse compressée refusée ; jeton mal
   formé refusé sans appel réseau.
+- `CHARACTERS_HUB_SECRET_FILE` (nouveau) : secret du client de service `characters` du
+  hub (fichier privé 600, un secret de 32 à 128 caractères ASCII). Characters obtient et
+  renouvelle seul un jeton par audience (`rpg-hub` : `hub:membership`, `hub:read` ;
+  `rpg-codex` : `codex:read` ; `rpg-media` : `media:read`, `media:generate`). Il l'emporte
+  sur les trois fichiers de jeton ci-dessous, conservés comme repli. Grants, format et
+  garde-fous dans [docs/service-tokens.md](docs/service-tokens.md).
 - Fichiers de jeton (`CHARACTERS_HUB_TOKEN_FILE`, `CHARACTERS_CODEX_TOKEN_FILE`,
   `CHARACTERS_MEDIA_TOKEN_FILE`,
   `RPG_TOKEN_FILE` du MCP stdio) : en plus des contrôles existants, dossier contenant

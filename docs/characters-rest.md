@@ -55,6 +55,10 @@ modifie les choix ou les métadonnées d'un propriétaire.
 
 ## Configuration des dépendances
 
+- `CHARACTERS_HUB_SECRET_FILE` (recommandé) : secret du client de service `characters` ;
+  characters émet et renouvelle lui-même ses jetons par audience (hub, codex, media) et
+  ignore alors les trois variables `*_TOKEN_FILE` ci-dessous (repli historique). Audiences,
+  scopes et grants : [service-tokens.md](service-tokens.md).
 - `CHARACTERS_HUB_ORIGIN` : origine fixe, HTTPS par défaut.
 - `CHARACTERS_HUB_TOKEN_FILE` : token machine **audience rpg-hub**, scope
   `hub:membership` et `hub:read`. Hub doit autoriser `global_membership` pour la vérification
