@@ -16,7 +16,7 @@ from rpg_kit.secrets import read_token_file
 from rpg_characters.core.observability import LOGGER
 
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
-         'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
+         'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
@@ -178,6 +178,10 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Lire une fiche par UUID ; propriétaire/MJ complet, joueur tiers public, invisible 404. characters:read.')
     async def get_character(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_character', 'GET', '/api/v1/characters/' + str(ident), lang=lang)
+
+    @server.tool(description='Lire les métadonnées d’autorité courantes, sans état ni catalogue ; lecture complète requise. characters:read.')
+    async def get_character_authority(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_character_authority', 'GET', '/api/v1/characters/' + str(ident) + '/authority', lang=lang)
 
     @server.tool(description='Remplacer les choix avant progression/état ; propriétaire humain characters:write. body REST strict, expected_version/operation_id ; retry autorisé après contrôle hub live.')
     async def update_choices(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

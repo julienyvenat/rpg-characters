@@ -323,7 +323,7 @@ def test_mcp_restore_and_archived_listing_equal_rest(api):
     assert client.post(path + '/restore', headers=auth, json=body).json() == restored
     # Not archived anymore: MCP reports the same conflict as REST.
     again = tool(client, 'restore_character', {'ident': ident, 'body': mutation(version + 1)}, auth)
-    assert again['isError'] and again['structuredContent']['error']['code'] == 'version_conflict'
+    assert again['isError'] and again['structuredContent']['error']['code'] == 'character_not_archived'
     # Stranger and non-owner roles: same refusal as REST.
     version = archive(client, auth, path, version + 1)
     bob = headers(token, sub='user/bob')

@@ -329,6 +329,23 @@ class CharacterRepository(StateHistory):
                 raise PermissionError('Forbidden')
             return self.full(character) if full else self.view(character, permission, principal, request_id)
 
+    def authority(self, principal, character_id, request_id):
+        # Fresh authorization metadata, not a gameplay sheet and never a cache lease.
+        # Select no JSON payload; repeated guards need neither combat catalog nor state.
+        from types import SimpleNamespace
+        fields = ('id','owner_sub','campaign_ref','edition_id','universe_ref','name','archived_at','version')
+        with Session(self.engine) as session:
+            row = session.exec(select(*(getattr(Character, key) for key in fields)).where(Character.id == character_id)).first()
+            if row is None:
+                raise LookupError('Not found')
+            character = SimpleNamespace(**dict(zip(fields, row)))
+            permission = self.permission(character, principal, request_id)
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            return {key:getattr(character,key) for key in fields if key != 'archived_at'}
+
     def check_bonus(self, principal, character_id, check, request_id):
         from .checks import check_bonus
         with Session(self.engine) as session:
@@ -948,16 +965,16 @@ class CharacterRepository(StateHistory):
             receipt = session.get(DetachReceipt, character_id + '/' + operation) if prior else None
             campaign_ref = character.campaign_ref if character.campaign_ref else receipt.campaign_ref if receipt else None
             if campaign_ref is None:
-                raise VersionConflict('Character is not attached')
+                raise VersionConflict('Character is not attached', 'character_not_attached')
 
             def guard():
                 claimed = principal.get('campaigns', {}).get(campaign_ref)
                 if claimed not in ('player', 'gm') or self.access.check(principal, campaign_ref, request_id) != claimed:
                     raise LookupError('Not found')
                 if self.access.character_engagement(campaign_ref, character_id, request_id):
-                    raise VersionConflict('Character engaged in a session')
+                    raise VersionConflict('Character engaged in a session', 'character_engaged')
                 if self.access.character_assigned(campaign_ref, character_id, request_id):
-                    raise VersionConflict('Character assigned in Hub')
+                    raise VersionConflict('Character assigned in Hub', 'character_assigned')
 
             guard()
             adapter = self._trusted(character, catalog)
@@ -968,7 +985,7 @@ class CharacterRepository(StateHistory):
                         or receipt.actor_sub != actor or receipt.version != prior.version
                         or receipt.request_sha256 != request_hash
                         or self._digest(receipt.result) != receipt.result_sha256):
-                    raise VersionConflict('Conflicting operation')
+                    raise VersionConflict('Conflicting operation', 'operation_conflict')
                 guard()
                 return deepcopy(receipt.result)
             if character.version != value.expected_version:
@@ -980,7 +997,7 @@ class CharacterRepository(StateHistory):
             if any(item.get('ref', '').startswith('codex:') or item.get('instance_id')
                    for item in state.get('inventory', [])) or any(
                        ability.get('source') == 'codex' for ability in state.get('abilities', [])):
-                raise VersionConflict('Campaign assets must be removed first')
+                raise VersionConflict('Campaign assets must be removed first', 'character_has_assets')
             guard()
             changed = session.execute(update(Character).where(
                 Character.id == character_id, Character.owner_sub == actor,
@@ -1024,9 +1041,9 @@ class CharacterRepository(StateHistory):
             def guard():
                 if campaign_ref:
                     if self.access.character_engagement(campaign_ref, character_id, request_id):
-                        raise VersionConflict('Character engaged in a session')
+                        raise VersionConflict('Character engaged in a session', 'character_engaged')
                     if self.access.character_assigned(campaign_ref, character_id, request_id):
-                        raise VersionConflict('Character assigned in Hub')
+                        raise VersionConflict('Character assigned in Hub', 'character_assigned')
 
             guard()
             adapter = self._trusted(character, catalog)
@@ -1040,7 +1057,7 @@ class CharacterRepository(StateHistory):
                         or receipt.actor_sub != actor or receipt.version != prior.version
                         or receipt.request_sha256 != request_hash
                         or self._digest(receipt.result) != receipt.result_sha256):
-                    raise VersionConflict('Conflicting operation')
+                    raise VersionConflict('Conflicting operation', 'operation_conflict')
                 guard()
                 return deepcopy(receipt.result)
             if character.archived_at is not None:
@@ -1053,7 +1070,7 @@ class CharacterRepository(StateHistory):
                        ability.get('source') == 'codex' for ability in state.get('abilities', [])):
                 # Archive must remain reversible if the campaign later disappears.
                 # These campaign-bound assets cannot follow the detached restore.
-                raise VersionConflict('Campaign assets must be removed before archive')
+                raise VersionConflict('Campaign assets must be removed before archive', 'character_has_assets')
             guard()
             archived_at = datetime.now(timezone.utc)
             changed = session.execute(update(Character).where(
@@ -1123,13 +1140,13 @@ class CharacterRepository(StateHistory):
                 else:
                     # A sheet must never come back referencing a campaign its owner left.
                     if principal.get('campaigns', {}).get(campaign_ref) != role:
-                        raise VersionConflict('Campaign claim outdated; detach is impossible while archived')
+                        raise VersionConflict('Campaign claim outdated; detach is impossible while archived', 'campaign_invalid')
                     try:
                         self.access.campaign(principal, campaign_ref, character.edition_id, request_id,
                                              universe_ref=character.universe_ref)
                     except LookupError:
                         # Membership changed under us: not an explicit proof of anything.
-                        raise VersionConflict('Campaign membership changed') from None
+                        raise VersionConflict('Campaign membership changed', 'campaign_invalid') from None
                     except CampaignIncompatible:
                         # Only well-formed Hub/Codex bodies whose edition/universe differ.
                         reason = 'campaign_incompatible'
@@ -1147,9 +1164,9 @@ class CharacterRepository(StateHistory):
                         raise
                     return 'campaign_absent'
                 if engaged:
-                    raise VersionConflict('Character engaged in a session')
+                    raise VersionConflict('Character engaged in a session', 'character_engaged')
                 if assigned:
-                    raise VersionConflict('Character assigned in Hub')
+                    raise VersionConflict('Character assigned in Hub', 'character_assigned')
                 return reason
 
             adapter = self._trusted(character, catalog)
@@ -1160,13 +1177,13 @@ class CharacterRepository(StateHistory):
                         or receipt.actor_sub != actor or receipt.version != prior.version
                         or receipt.request_sha256 != request_hash
                         or self._digest(receipt.result) != receipt.result_sha256):
-                    raise VersionConflict('Conflicting operation')
+                    raise VersionConflict('Conflicting operation', 'operation_conflict')
                 # A detached restore left the campaign for good: nothing to revalidate.
                 if not receipt.result.get('detached') and guard() is not None:
-                    raise VersionConflict('Campaign no longer valid')
+                    raise VersionConflict('Campaign no longer valid', 'campaign_invalid')
                 return deepcopy(receipt.result)
             if character.archived_at is None:
-                raise VersionConflict('Character is not archived')
+                raise VersionConflict('Character is not archived', 'character_not_archived')
             if character.version != value.expected_version:
                 raise VersionConflict('Stale version')
             invalid = guard()
@@ -1174,13 +1191,13 @@ class CharacterRepository(StateHistory):
             extra = {}
             if invalid is not None:
                 if not opt_in:
-                    raise VersionConflict('Campaign no longer valid; restore needs detach_if_campaign_invalid')
+                    raise VersionConflict('Campaign no longer valid; restore needs detach_if_campaign_invalid', 'campaign_invalid')
                 # Same rule as detach_campaign: campaign assets cannot follow a private sheet.
                 state = character.state or {}
                 if any(item.get('ref', '').startswith('codex:') or item.get('instance_id')
                        for item in state.get('inventory', [])) or any(
                            ability.get('source') == 'codex' for ability in state.get('abilities', [])):
-                    raise VersionConflict('Campaign assets must be removed first')
+                    raise VersionConflict('Campaign assets must be removed first', 'character_has_assets')
                 values = {'campaign_ref': None, 'universe_ref': None, 'portrait_asset': None}
                 extra = {'detached': True, 'previous_campaign_ref': campaign_ref,
                          'previous_universe_ref': character.universe_ref, 'detach_reason': invalid}

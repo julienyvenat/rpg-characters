@@ -130,6 +130,10 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def character(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.visible(principal, 'character/' + str(ident), request.state.request_id)
 
+    @app.get('/api/v1/characters/{ident}/authority')
+    def authority(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        return repository.authority(principal, 'character/' + str(ident), request.state.request_id)
+
     @app.get('/api/v1/characters/{ident}/check-bonus')
     def check_bonus(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$'),
                     lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):

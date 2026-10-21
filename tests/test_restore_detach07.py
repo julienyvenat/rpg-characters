@@ -278,7 +278,7 @@ def test_mcp_restore_with_option_equals_rest(api):
     invalidate(access, 'excluded')
     body = mutation(version)
     refused = tool(client, 'restore_character', {'ident': ident, 'body': body}, auth)
-    assert refused['isError'] and refused['structuredContent']['error']['code'] == 'version_conflict'
+    assert refused['isError'] and refused['structuredContent']['error']['code'] == 'campaign_invalid'
     assert client.post(path + '/restore', headers=auth, json=body).status_code == 409
     done = payload(tool(client, 'restore_character', {'ident': ident, 'body': {**body, **OPT}}, auth))
     assert done['detached'] is True and done['campaign_ref'] is None

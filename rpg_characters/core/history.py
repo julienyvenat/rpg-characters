@@ -50,7 +50,10 @@ class Rollback(Mutation):
 
 
 class VersionConflict(ValueError):
-    pass
+    """409. ``code`` is the stable detail code shown to an already authorized owner."""
+    def __init__(self, message='', code='version_conflict'):
+        super().__init__(message)
+        self.code = code
 
 
 class SheetHistory:

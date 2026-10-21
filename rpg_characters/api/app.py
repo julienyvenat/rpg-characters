@@ -36,12 +36,22 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     app.state.identity = identity
     app.state.rules = rules
 
-    def error(request, status, headers=None):
+    def error(request, status, headers=None, code=None):
         codes = {401: 'unauthorized', 403: 'forbidden', 404: 'not_found',
                  409: 'version_conflict', 413: 'payload_too_large', 422: 'validation_error', 500: 'internal_error', 503: 'service_unavailable'}
         lang = request.query_params.get('lang', 'en')
-        message = 'Échec de la requête' if lang == 'fr' else 'Request failed'
-        return JSONResponse({'error': {'code': codes.get(status, 'bad_request'), 'message': message, 'details': []},
+        messages = {
+            'character_engaged': ('Cette fiche est engagée dans une session.', 'This character is engaged in a session.'),
+            'character_assigned': ('Retirez cette fiche de son affectation dans le hub.', 'Remove the character assignment in the hub first.'),
+            'character_has_assets': ('Retirez les éléments liés à la campagne avant cette action.', 'Remove campaign-bound assets before this action.'),
+            'character_not_attached': ('Cette fiche ne dépend pas d’une campagne.', 'This character is not attached to a campaign.'),
+            'character_not_archived': ('Cette fiche n’est pas archivée.', 'This character is not archived.'),
+            'campaign_invalid': ('La campagne n’est plus accessible ou compatible.', 'The campaign is no longer accessible or compatible.'),
+            'operation_conflict': ('Cette opération a déjà été utilisée avec d’autres paramètres.', 'This operation was already used with different parameters.'),
+        }
+        localized = messages.get(code)
+        message = localized[0 if lang == 'fr' else 1] if localized else ('Échec de la requête' if lang == 'fr' else 'Request failed')
+        return JSONResponse({'error': {'code': code or codes.get(status, 'bad_request'), 'message': message, 'details': []},
                              'request_id': request.state.request_id}, status_code=status, headers=headers)
 
     @app.middleware('http')
@@ -140,7 +150,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     @app.exception_handler(VersionConflict)
     @app.exception_handler(IntegrityError)
     async def conflict(request, exc):
-        return error(request, 409)
+        # Detail codes only come from owner-checked paths (see archive/detach/restore).
+        return error(request, 409, code=exc.code if isinstance(exc, VersionConflict) else None)
 
     @app.exception_handler(CreationValidationError)
     @app.exception_handler(UnsupportedMechanics)
