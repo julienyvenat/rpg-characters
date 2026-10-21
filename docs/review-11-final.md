@@ -1,0 +1,17 @@
+# Revue finale indépendante — rpg-characters
+
+**Verdict : PASS** sur le code `cc8fd77` (2026-10-21). Toutes les tâches 01–10 et 12–16 sont `done` avec revue PASS, dont les tâches REST 07 et MCP 08 revues séparément sur ce commit (`docs/review-07-08-final.md`). Aucun défaut P1/P2 restant dans la définition de fini n'a été identifié.
+
+| Critère de l'objectif | Preuve |
+| --- | --- |
+| Création SRD 5.2.1 et choix validés contre rules | Tâches 02–04 done/PASS, catalogue rules version/hash épinglés ; `tests/test_creation_complete.py` inclus dans 46 tests ciblés PASS. Assistant FR/EN et validation des choix documentés dans `docs/character-creation.md` ; UI 09 done/PASS. |
+| Valeurs dérivées | Tâche 03 done/PASS, cinq fiches SRD calculées à la main ; `tests/test_character.py` dans 57 tests ciblés PASS. |
+| Niveau 1→20 via REST/MCP | Matrice `tests/test_frontend_progression.py` : 12 classes, catalogues 1.2.0 et 1.3.1, niveaux 2–20. `tests/test_progression_rest_mcp_07_08.py` : 1 PASS en 10,18 s, création au niveau 1, progression REST et MCP jusqu'à 20, relecture finale sur les deux façades, reçus rejoués et 20 révisions. |
+| État persistant | Tâches 05/06/16 done/PASS ; tests d'état, historique, MCP et API dans les lots ciblés et la suite globale. Dégâts, soins, repos, emplacements, conditions, inventaire et révisions sont persistants. |
+| Propriété et droits | Tâches 07/08/12/14/15/16 done/PASS ; intégrations réelles Hub, Codex, Rules et Media documentées dans les revues de ces tâches. Revue indépendante 07/08 : 97 PASS en 268,69 s. |
+| UI mobile | Tâche 09 done/PASS (`docs/review-09-portrait-generation.md`). Chromium à 390×844, surveillance console et ressources externes, impression ; capture 390×2559 vérifiée lisible. |
+| Docker | Tâche 10 done/PASS ; `docker compose config --quiet` PASS. Build sur `cc8fd77` : `sg docker -c 'docker build --tag rpg-characters:audit11-cc8fd77 .'` PASS, image `sha256:863630d9558dd13a7785216a1aa1b6c241abd7792b7703f67d8937c8a9ef9df9`. `sg docker -c '.venv/bin/python scripts/docker-smoke.py --image rpg-characters:audit11-cc8fd77'` PASS : Compose isolé en loopback, UID/GID 10001, racine en lecture seule, volume 0700, SQLite 0600, refus REST/MCP anonymes, assets, persistance au redémarrage, HEALTHCHECK healthy et nettoyage. |
+
+L'auditeur a exécuté indépendamment **46 PASS en 65,22 s** (création, historique de progression, Chromium et MCP), **57 PASS en 49,73 s** (progression UI, calculs, état) et le scénario REST/MCP 1→20 **1 PASS en 10,18 s**. La suite globale sur le même code, `.venv/bin/python -m pytest -q`, donne **405 PASS, 1 SKIP en 715,60 s** (exit 0). Le skip de collecte est `tests/test_portrait_media_integration.py` : le module `rpg_media` n'est pas installé dans ce venv ; l'intégration réelle Hub/Media a été validée séparément pour les tâches 09 et 15.
+
+Limites documentées et non bloquantes : aucun appel OpenRouter réel dans la preuve de génération de portrait (fournisseur simulé) ; `check_bonus` ne calcule pas `skill/*` faute de table de correspondance épinglée ; les archives antérieures à la nouvelle garde peuvent demander une récupération opérateur si leur campagne disparaît avec des actifs Codex. La tâche 16 documente la provenance des piles libres dans les événements/reçus et l'absence de commande de changement de marqueur `binding`. Le smoke Docker est local ; aucun déploiement de production n'est revendiqué.
