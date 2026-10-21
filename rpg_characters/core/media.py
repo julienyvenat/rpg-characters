@@ -6,21 +6,23 @@ from uuid import UUID
 import httpx
 
 from rpg_characters.config import trusted_origin
-from .access import DependencyUnavailable, service_token
+from .access import (DependencyUnavailable, MEDIA, MEDIA_READ, resolve_token,
+                     service_tokens)
 
 
 class PortraitMedia:
-    def __init__(self, settings, *, transport=None):
+    def __init__(self, settings, *, transport=None, tokens=None):
         self.origin = trusted_origin(settings.media_origin, settings.development)
         self.token_file = settings.media_token_file
         self.transport = transport
+        self.tokens = tokens if tokens is not None else service_tokens(settings)
 
     def verify(self, asset_ref, owner_sub, campaign_ref, request_id):
         asset_id = asset_ref.removeprefix('media:asset/')
         try:
             if asset_ref != 'media:asset/' + str(UUID(asset_id)):
                 raise ValueError('Invalid asset reference')
-            token = service_token(self.token_file)
+            token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ)
             deadline = monotonic() + 5
             with httpx.Client(timeout=5, follow_redirects=False, trust_env=False,
                               transport=self.transport) as client:

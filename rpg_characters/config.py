@@ -31,6 +31,7 @@ class Settings:
     mechanics_version: str = '1.2.0'
     media_origin: str = 'https://media.jdr.yvenat.eu'
     media_token_file: Path | None = None
+    hub_secret_file: Path | None = None
 
     def __post_init__(self):
         if self.mechanics_version not in ('1.2.0', '1.3.1'):
@@ -66,4 +67,5 @@ class Settings:
                    codex_token_file=Path(os.environ['CHARACTERS_CODEX_TOKEN_FILE']) if os.environ.get('CHARACTERS_CODEX_TOKEN_FILE') else None,
                    mechanics_version=os.environ.get('CHARACTERS_MECHANICS_VERSION', '1.2.0'),
                    media_origin=os.environ.get('CHARACTERS_MEDIA_ORIGIN', 'https://media.jdr.yvenat.eu'),
-                   media_token_file=Path(os.environ['CHARACTERS_MEDIA_TOKEN_FILE']) if os.environ.get('CHARACTERS_MEDIA_TOKEN_FILE') else None)
+                   media_token_file=Path(os.environ['CHARACTERS_MEDIA_TOKEN_FILE']) if os.environ.get('CHARACTERS_MEDIA_TOKEN_FILE') else None,
+                   hub_secret_file=Path(os.environ['CHARACTERS_HUB_SECRET_FILE']) if os.environ.get('CHARACTERS_HUB_SECRET_FILE') else None)

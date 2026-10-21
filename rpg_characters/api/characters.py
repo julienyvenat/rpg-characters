@@ -8,7 +8,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from rpg_characters.core.access import AccessGateway
+from rpg_characters.core.access import AccessGateway, service_tokens
 from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback, VersionConflict
@@ -22,10 +22,12 @@ from rpg_characters.core.repository import CharacterRepository, CreateCharacter,
 from rpg_characters.core.sso import csrf
 
 
-def register_characters(app, settings, rules, *, access=None, media_transport=None):
-    access = access or AccessGateway(settings)
-    media = PortraitMedia(settings, transport=media_transport)
-    portrait_media = CharacterPortraitMedia(settings, transport=media_transport)
+def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None):
+    # One token issuer (CHARACTERS_HUB_SECRET_FILE) shared by hub, codex and media callers: a single cache per audience.
+    tokens = service_tokens(settings, hub_transport)
+    access = access or AccessGateway(settings, tokens=tokens)
+    media = PortraitMedia(settings, transport=media_transport, tokens=tokens)
+    portrait_media = CharacterPortraitMedia(settings, transport=media_transport, tokens=tokens)
     # Establish the catalog cache schema before concurrent requests reach lazy reads.
     SQLModel.metadata.create_all(rules.engine, tables=[PinnedMechanics.__table__])
     engine = create_engine('sqlite:///' + str(settings.data_dir / 'characters.sqlite'),
@@ -54,7 +56,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                 raise HTTPException(403)
         return principal
 
-    register_portrait_jobs(app, settings, repository, mutation=mutation, media_transport=media_transport)
+    register_portrait_jobs(app, settings, repository, mutation=mutation, media_transport=media_transport,
+                           tokens=tokens)
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,

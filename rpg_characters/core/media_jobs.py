@@ -6,17 +6,19 @@ from uuid import UUID
 import httpx
 
 from rpg_characters.config import trusted_origin
-from .access import DependencyUnavailable, service_token
+from .access import (DependencyUnavailable, MEDIA, MEDIA_GENERATE, MEDIA_READ, resolve_token,
+                     service_tokens)
 
 
 class CharacterPortraitMedia:
-    def __init__(self, settings, *, transport=None):
+    def __init__(self, settings, *, transport=None, tokens=None):
         self.origin = trusted_origin(settings.media_origin, settings.development)
         self.token_file = settings.media_token_file
         self.transport = transport
+        self.tokens = tokens if tokens is not None else service_tokens(settings)
 
-    def _request(self, path, owner, campaign, request_id, *, image=None, binary=False):
-        token = service_token(self.token_file)
+    def _request(self, path, owner, campaign, request_id, *, image=None, binary=False, scopes=MEDIA_READ):
+        token = resolve_token(self.tokens, self.token_file, MEDIA, scopes)
         body = {'owner_sub': owner, 'campaign_ref': campaign}
         if image is not None:
             body['image'] = image
@@ -59,7 +61,7 @@ class CharacterPortraitMedia:
     def create(self, owner, campaign, prompt, lang, request_id):
         return self._request('/api/v1/character-portraits/jobs', owner, campaign, request_id,
                              image={'type': 'portrait', 'prompt': prompt, 'width': 1024,
-                                    'height': 1024, 'lang': lang})
+                                    'height': 1024, 'lang': lang}, scopes=MEDIA_GENERATE)
 
     def status(self, owner, campaign, job_id, request_id):
         canonical = str(UUID(job_id))
@@ -81,7 +83,7 @@ class CharacterPortraitMedia:
         if asset_ref != 'media:asset/' + str(UUID(asset_id)) or not campaign:
             raise ValueError('Invalid revealed portrait context')
         suffix = 'character-revealed-portrait-file' if binary else 'character-revealed-portrait-status'
-        token = service_token(self.token_file)
+        token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ)
         deadline = monotonic() + 10
         limit = 20 * 1024 * 1024 if binary else 8192
         try:
@@ -134,7 +136,7 @@ class CharacterPortraitMedia:
             if asset_ref != 'media:asset/' + str(UUID(asset_id)) or not entry['campaign_ref']:
                 raise ValueError('Invalid portrait reference')
             requested.add(asset_ref)
-        token = service_token(self.token_file)
+        token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ)
         deadline = monotonic() + 10
         try:
             with httpx.Client(timeout=10, follow_redirects=False, trust_env=False,

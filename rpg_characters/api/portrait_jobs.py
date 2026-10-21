@@ -15,8 +15,8 @@ class PortraitPrompt(StrictModel):
     prompt: str = Field(min_length=1, max_length=600)
 
 
-def register_portrait_jobs(app, settings, repository, *, mutation, media_transport=None):
-    media = CharacterPortraitMedia(settings, transport=media_transport)
+def register_portrait_jobs(app, settings, repository, *, mutation, media_transport=None, tokens=None):
+    media = CharacterPortraitMedia(settings, transport=media_transport, tokens=tokens)
 
     @app.post('/api/v1/characters/{ident}/portrait-jobs', status_code=202)
     def create_job(request: Request, ident: UUID, value: PortraitPrompt,
