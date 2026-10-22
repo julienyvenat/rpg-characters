@@ -63,17 +63,14 @@ def test_chromium_profile_form_mobile_and_escaping(browser_server):
         assert page.locator('#profile textarea[name="description"]').input_value() == private
         assert page.evaluate('window.PROFILE_XSS') is None
         page.get_by_text('Associer un portrait', exact=True).click()
-        portrait = page.locator('#portrait input[name="asset_ref"]')
-        portrait.fill('media:asset/00000000-0000-0000-0000-000000000000')
-        assert portrait.is_visible()
+        assert page.get_by_text('Aucun portrait possédé disponible pour cette campagne.').is_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         assert page.locator('#portrait').get_attribute('action').endswith('/portrait?lang=fr')
-        page.locator('details summary').filter(has_text='Générer un portrait').click()
-        page.locator('textarea[name="prompt"]').fill('Portrait héroïque')
+        assert page.locator('textarea[name="prompt"]').count() == 0
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         page.locator('a.language').click()
         page.get_by_text('Associate a portrait', exact=True).click()
-        assert page.locator('#portrait input[name="asset_ref"]').is_visible()
+        assert page.get_by_text('No owned portrait available for this campaign.').is_visible()
         page.emulate_media(media='print')
         assert not page.locator('#portrait').is_visible()
         assert jwt not in page.content() and cookie not in page.content()
@@ -103,15 +100,15 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
         assert page.evaluate('window.PRIVATE_XSS') is None
         page.select_option('select[name="class_ref"]', 'class/wizard')
         page.get_by_role('button', name='Actualiser les choix', exact=True).click()
-        page.wait_for_url('**class_ref=class%2Fwizard**')
-        assert page.locator('#wizard input[name="class_ref"]').get_attribute('value') == 'class/wizard'
+        page.wait_for_load_state('networkidle')
+        assert page.locator('#wizard select[name="class_ref"]').input_value() == 'class/wizard'
         page.locator('a.language').click()
         assert page.locator('html').get_attribute('lang') == 'en'
         assert page.get_by_role('heading', name='Create a character').is_visible()
-        assert page.locator('#wizard input[name="class_ref"]').get_attribute('value') == 'class/wizard'
         page.goto(origin + '/characters/new?lang=en')
         page.locator('input[name="name"]').fill('Browser guided hero')
-        page.locator('input[name="universe"]').fill('')
+        assert page.locator('input[name="universe"]').count() == 0
+        page.locator('select[name="campaign_ref"]').select_option('')
         page.get_by_role('button', name='Create character', exact=True).click()
         page.wait_for_url('**/characters/*?lang=en')
         assert page.get_by_role('heading', name='Browser guided hero').is_visible()

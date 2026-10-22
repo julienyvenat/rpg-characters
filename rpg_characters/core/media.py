@@ -17,6 +17,32 @@ class PortraitMedia:
         self.transport = transport
         self.tokens = tokens if tokens is not None else service_tokens(settings)
 
+    def choices(self, owner_sub, campaign_ref, request_id, offset=0):
+        token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ)
+        deadline=monotonic()+5
+        try:
+            with httpx.Client(timeout=5,follow_redirects=False,trust_env=False,transport=self.transport) as client:
+                with client.stream('POST',self.origin+'/api/v1/character-portraits/choices',
+                    params={'limit':50,'offset':offset},json={'owner_sub':owner_sub,'campaign_ref':campaign_ref},
+                    headers={'Authorization':'Bearer '+token,'X-Request-ID':request_id,'Accept-Encoding':'identity'}) as response:
+                    response.raise_for_status()
+                    if response.headers.get('content-type','').split(';')[0]!='application/json' or response.headers.get('content-encoding','identity')!='identity': raise ValueError()
+                    raw=bytearray()
+                    for chunk in response.iter_bytes():
+                        raw.extend(chunk)
+                        if monotonic()>deadline or len(raw)>65536: raise ValueError()
+                    result=json.loads(raw)
+            if (not isinstance(result,dict) or type(result.get('total')) is not int or result['total']<0
+                    or type(result.get('offset')) is not int or result['offset']!=offset
+                    or type(result.get('limit')) is not int or result['limit']!=50
+                    or not isinstance(result.get('items'),list) or len(result['items'])>50): raise ValueError()
+            for row in result['items']:
+                ref=row['asset_ref']
+                if ref!='media:asset/'+str(UUID(ref.removeprefix('media:asset/'))) or not isinstance(row['label'],str): raise ValueError()
+            return {'items':[{'asset_ref':r['asset_ref'],'label':r['label'][:200]} for r in result['items']],
+                    'total':result['total'],'limit':50,'offset':offset}
+        except Exception: raise DependencyUnavailable() from None
+
     def verify(self, asset_ref, owner_sub, campaign_ref, request_id):
         asset_id = asset_ref.removeprefix('media:asset/')
         try:

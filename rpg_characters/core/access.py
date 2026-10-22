@@ -289,6 +289,26 @@ class AccessGateway:
             raise DependencyUnavailable()
         return assigned
 
+    def campaign_choices(self, principal, request_id):
+        """Only current memberships of the real user, never the service-wide list."""
+        if principal.get('token_use') != 'user':
+            raise PermissionError('Forbidden')
+        choices = []
+        for ref, role in principal.get('campaigns', {}).items():
+            if role not in ('gm', 'player') or self.check(principal, ref, request_id) != role:
+                continue
+            body = bounded_read(self.hub_origin, '/api/v1/campaigns/' + ref.split('/')[-1],
+                                self._hub_token(), request_id, self.transport, params={'lang': 'fr'})
+            if (not isinstance(body, dict) or body.get('id') != ref
+                    or body.get('edition_id') != 'dnd5e-srd-5.2.1'):
+                continue
+            name = body.get('name') or body.get('names', {}).get('fr') or body.get('names', {}).get('en')
+            if not isinstance(name, str): name = 'Campagne'
+            if self.check(principal, ref, request_id) != role:
+                continue
+            choices.append({'ref': ref, 'name': name, 'universe_ref': body.get('universe_ref')})
+        return choices
+
     def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
         if principal.get('token_use') != 'user':
             raise PermissionError('Forbidden')

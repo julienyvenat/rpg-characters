@@ -33,6 +33,8 @@ class Settings:
     media_token_file: Path | None = None
     hub_secret_file: Path | None = None
 
+    portrait_generation_enabled: bool = False
+
     def __post_init__(self):
         if self.mechanics_version not in ('1.2.0', '1.3.1'):
             raise ValueError('Unsupported adopted mechanics version')
@@ -52,8 +54,10 @@ class Settings:
         mode = os.environ.get('CHARACTERS_DEVELOPMENT', 'false')
         if mode not in ('true', 'false'):
             raise ValueError('Invalid development mode')
+        portrait_mode = os.environ.get('CHARACTERS_PORTRAIT_GENERATION_ENABLED', 'false')
+        if portrait_mode not in ('true','false'): raise ValueError('Invalid portrait mode')
         key = os.environ.get('CHARACTERS_JWKS_FILE')
-        return cls(data_dir=Path(os.environ.get('CHARACTERS_DATA_DIR', './var/characters')),
+        return cls(portrait_generation_enabled=portrait_mode=='true', data_dir=Path(os.environ.get('CHARACTERS_DATA_DIR', './var/characters')),
                    development=mode == 'true',
                    issuer=os.environ.get('CHARACTERS_JWT_ISSUER', 'https://hub.jdr.yvenat.eu'),
                    jwks_file=Path(key) if key else None,

@@ -22,16 +22,28 @@ def state_body(form, one):
 
 def rest_body(form, one):
     numbers = ('started_at', 'ended_at', 'initial_hp', 'sleep_seconds', 'light_activity_seconds')
-    if set(form) - COMMON - set(numbers) - {'interruptions', 'resumed'}:
+    friendly = {'start_day','start_hour','start_minute','duration_hours','duration_minutes','sleep_hours','sleep_minutes','light_hours','light_minutes'}
+    legacy = 'started_at' in form
+    allowed = set(numbers) if legacy else friendly | {'initial_hp'}
+    if set(form) - COMMON - allowed - {'interruptions', 'resumed'}:
         raise ValueError('Unknown rest fields')
     resumed = one(form, 'resumed')
-    if resumed not in ('true', 'false'):
-        raise ValueError('Invalid flag')
+    if resumed not in ('true', 'false'): raise ValueError('Invalid flag')
+    if legacy:
+        timing = {key:int(one(form,key)) for key in numbers}
+    else:
+        def number(key, maximum=1000000):
+            value=int(one(form,key))
+            if not 0<=value<=maximum: raise ValueError('Invalid duration')
+            return value
+        start = number('start_day')*86400+number('start_hour',23)*3600+number('start_minute',59)*60
+        def duration(kind): return number(kind+'_hours')*3600+number(kind+'_minutes',59)*60
+        timing={'started_at':start,'ended_at':start+duration('duration'),'initial_hp':number('initial_hp'),
+                'sleep_seconds':duration('sleep'),'light_activity_seconds':duration('light')}
+    interruptions=[line.strip() for entry in form.get('interruptions',[]) for line in entry.splitlines() if line.strip()]
     return {'kind': one(form, 'kind'), 'operation_id': one(form, 'operation_id'),
-            'expected_version': int(one(form, 'expected_version')),
-            **{key: int(one(form, key)) for key in numbers},
-            'interruptions': [line.strip() for line in one(form, 'interruptions').splitlines() if line.strip()],
-            'resumed': resumed == 'true'}
+            'expected_version': int(one(form, 'expected_version')), **timing,
+            'interruptions': interruptions, 'resumed': resumed == 'true'}
 
 
 def permissions(character, actor):

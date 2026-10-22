@@ -30,6 +30,8 @@ def portrait_ui(identity, progression_snapshot, tmp_path):
         assert request.headers['authorization'] == 'Bearer portrait-service-token'
         if request.url.path.endswith('/character-revealed-portrait-status'):
             return httpx.Response(404)
+        if request.url.path.endswith('/character-portraits/choices'):
+            return httpx.Response(200,json={'items':[],'total':0,'limit':50,'offset':0})
         calls.append(request)
         return httpx.Response(200, json={'asset_ref': 'media:asset/' + request.url.path.split('/')[-2],
                                         'valid': proof['valid']})

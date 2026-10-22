@@ -49,6 +49,10 @@ class CurrentAccess:
             raise ValueError('Incompatible campaign')
         return 'codex:universe/test'
 
+    def campaign_choices(self, principal, request_id):
+        return [{'ref':ref,'name':'Campagne de test','universe_ref':'codex:universe/test'}
+                for ref, role in principal.get('campaigns',{}).items() if self.check(principal,ref,request_id)==role]
+
     def universe(self, ref, edition, request_id, *, campaign_ref=None):
         if not self.available:
             raise DependencyUnavailable()

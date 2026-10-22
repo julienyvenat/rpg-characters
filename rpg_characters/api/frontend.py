@@ -2,7 +2,7 @@
 from pathlib import Path
 import secrets
 from urllib.parse import parse_qs, urlencode
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 from fastapi import HTTPException, Request, Query
@@ -134,7 +134,7 @@ def register_frontend(app, settings):
                    'switch_url': request.url.path + '?' + urlencode(params),
                    'csrf_token': csrf(request.cookies.get(app.state.sso.settings.cookie, '')),
                    'actor': actor, 'hub_origin': app.state.sso.settings.hub_origin,
-                   'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
+                   'portrait_generation_enabled': settings.portrait_generation_enabled, 'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
                    'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()), **values}
         return templates.TemplateResponse(request=request, name=template, context=context,
                                           status_code=status, headers=HEADERS)
@@ -198,12 +198,20 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return render(request, 'list.html', actor=actor, page=page, labels=await names(request))
 
+    async def campaign_choices(request, actor):
+        from rpg_characters.core.access import DependencyUnavailable
+        try:
+            return await run_in_threadpool(app.state.characters.access.campaign_choices, actor, request.state.request_id), None
+        except (DependencyUnavailable, AttributeError):
+            return [], TEXT[language(request)]['unavailable']
+
     async def setup(request, actor, class_ref, species_ref, background_ref, error=None):
         status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
         if status != 200: return failure(request, status, actor)
         try: defaults, fields = creation_form(options, class_ref, species_ref, background_ref)
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
-        return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error)
+        campaigns, campaign_error = await campaign_choices(request, actor)
+        return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error)
 
     @app.get('/characters/new', include_in_schema=False)
     async def new(request: Request, class_ref: str = 'class/fighter', species_ref: str = 'species/dwarf', background_ref: str = 'background/soldier'):
@@ -220,13 +228,33 @@ def register_frontend(app, settings):
             refs = tuple(one(form, key) for key in ('class_ref', 'species_ref', 'background_ref'))
             status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
             if status != 200: return failure(request, status, actor)
-            defaults, fields = creation_form(options, *refs)
+            action = one(form, 'action') if 'action' in form else 'save'
+            if action not in ('create', 'save', 'roll', 'refresh'): raise ValueError()
+            if action == 'roll':
+                roll_operation = str(uuid5(UUID(one(form, 'operation_id')), 'ability-rolls'))
+                status, rolled = await rest(request, 'POST', '/api/v1/systems/dnd5e-srd-5.2.1/ability-rolls',
+                    body={'operation_id': roll_operation, 'expected_version': 0}, form=form)
+                if status != 200: return failure(request, status, actor)
+                form['roll_id'] = [rolled['roll_id']]
+                form['ability_method'] = ['rolled']
+                for key, score in zip(ABILITIES, rolled['scores']): form['base_abilities.'+key] = [str(score)]
+            defaults, fields = creation_form(options, *refs, form=form)
+            if action in ('roll', 'refresh'):
+                campaigns, campaign_error = await campaign_choices(request, actor)
+                return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
+                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error,
+                              rolled_scores=rolled['scores'] if action == 'roll' else [])
             choices = submitted_choices(defaults, fields, form)
+            campaigns, campaign_error = await campaign_choices(request, actor)
+            campaign = one(form, 'campaign_ref').strip()
+            if campaign and campaign not in {item['ref'] for item in campaigns}:
+                return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
+                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error,
+                              error='Choisissez une campagne disponible ou un personnage privé.' if language(request)=='fr'
+                              else 'Choose an available campaign or a private character.')
             body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'),
                     'name': one(form, 'name'), 'choices': choices}
-            universe = one(form, 'universe').strip()
-            campaign = one(form, 'campaign_ref').strip()
-            if universe: body['universe_ref'] = 'codex:universe/' + universe
+            # Universe is resolved by the existing campaign authority at REST creation.
             if campaign: body['campaign_ref'] = campaign
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         status, character = await rest(request, 'POST', '/api/v1/characters', body=body, form=form)
@@ -234,12 +262,17 @@ def register_frontend(app, settings):
         return RedirectResponse('/characters/' + character['id'].split('/')[-1] + '?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}', include_in_schema=False)
-    async def sheet(request: Request, ident: UUID):
+    async def sheet(request: Request, ident: UUID, portrait_offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)
         if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
-        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident),
+        campaigns, campaign_error = await campaign_choices(request, actor)
+        portraits, portrait_error = {'items': [], 'total': 0, 'offset': portrait_offset, 'limit': 50}, None
+        if character.get('owner_sub') == actor['sub']:
+            try: portraits = await run_in_threadpool(app.state.media.choices, actor['sub'], character.get('campaign_ref'), request.state.request_id, portrait_offset)
+            except Exception: portrait_error = TEXT[language(request)]['unavailable']
+        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)

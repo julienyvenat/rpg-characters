@@ -19,11 +19,13 @@ def job_ui(identity, progression_snapshot, tmp_path):
     token_file = tmp_path / 'media.token'
     token_file.write_text('portrait-service-token\n')
     token_file.chmod(0o600)
-    settings = replace(settings, media_origin='http://localhost', media_token_file=token_file)
+    settings = replace(settings, media_origin='http://localhost', media_token_file=token_file, portrait_generation_enabled=True)
     access, calls, result = CurrentAccess(), [], {'status': 'queued'}
     job_id, asset_id = str(uuid4()), str(uuid4())
 
     def media(request):
+        if request.url.path.endswith('/character-portraits/choices'):
+            return httpx.Response(200,json={'items':[],'total':0,'limit':50,'offset':0})
         calls.append(request)
         assert request.headers['authorization'] == 'Bearer portrait-service-token'
         body = json.loads(request.content)
