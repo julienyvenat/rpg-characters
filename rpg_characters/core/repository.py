@@ -29,6 +29,7 @@ class NewMutation(StrictModel):
 
 class CreateCharacter(NewMutation):
     name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default='', max_length=16000)
     universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
     campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
     edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
@@ -768,7 +769,9 @@ class CharacterRepository(StateHistory):
         universe = self.authorize_creation(principal, value, str(uuid4()))
         value = value.model_copy(update={'universe_ref': universe})
         operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
-        request_hash = self._digest({'kind': 'creation', **value.model_dump()})
+        creation_payload = value.model_dump(exclude={'description'})
+        if value.description: creation_payload['description'] = value.description
+        request_hash = self._digest({'kind': 'creation', **creation_payload})
         actor = self._actor(principal, 'characters:write')
         with Session(self.engine) as session:
             previous = session.exec(select(CreationReceipt).where(CreationReceipt.actor_sub == actor,
@@ -787,7 +790,7 @@ class CharacterRepository(StateHistory):
             # target authority at the write boundary, including retries above.
             self.authorize_creation(principal, value, str(uuid4()))
             character = Character(id='character/' + str(uuid4()), owner_sub=actor,
-                                  name=value.name, universe_ref=value.universe_ref, campaign_ref=value.campaign_ref, data=data,
+                                  name=value.name, description=value.description, universe_ref=value.universe_ref, campaign_ref=value.campaign_ref, data=data,
                                   derived=derived, adapter_version=adapter.catalog['version'],
                                   mechanics_sha256=adapter.catalog['sha256'])
             session.add(character)

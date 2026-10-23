@@ -70,12 +70,12 @@ class ServiceTokens:
         with self._entries_lock:
             return self._entries.setdefault(key, _Entry())
 
-    def token(self, audience, scopes):
+    def token(self, audience, scopes, *, min_validity=0):
         scopes = tuple(scopes)
         entry = self._entry((audience, scopes))
         with entry.lock:
             now = self.clock()
-            if entry.token is not None and now < entry.valid_until:
+            if entry.token is not None and now + min_validity < entry.valid_until:
                 return entry.token
             sig = self._file_signature()
             if now < entry.blocked_until and (entry.blocked_sig is None or sig == entry.blocked_sig):
@@ -83,6 +83,9 @@ class ServiceTokens:
                 raise ServiceTokenError(entry.blocked_error.reason) from None
             try:
                 entry.token, ttl = self._fetch(audience, scopes)
+                if min_validity > 0 and ttl <= min_validity:
+                    entry.token = None
+                    raise ServiceTokenError("invalid_response")
             except ServiceTokenError as error:
                 entry.token = None
                 self._block(entry, error, getattr(error, "retry_after", None), sig)

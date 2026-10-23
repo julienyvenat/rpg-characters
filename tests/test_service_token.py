@@ -479,3 +479,17 @@ def test_token_client_is_built_without_trust_env_or_redirects(tmp_path, monkeypa
     assert get.token(HUB, ["hub:read"]) == "JWT1.rpg-hub.hub:read"
     assert len(built) == 1
     assert built[0].trust_env is False and built[0].follow_redirects is False
+
+
+def test_long_proposal_renews_early_and_refuses_short_lifetime(tmp_path):
+    hub,clock=Hub(),Clock()
+    get=tokens(tmp_path,hub,clock)
+    first=get.token('rpg-gm-agents',['gm-agents:run'],min_validity=110)
+    clock.now+=170
+    renewed=get.token('rpg-gm-agents',['gm-agents:run'],min_validity=110)
+    assert first!=renewed and len(hub.tokens)==2
+    # Other, short-lived reads retain their normal cache policy.
+    assert get.token('rpg-gm-agents',['gm-agents:run'])==renewed
+    short=Hub(expires_in=120)
+    caller=tokens(tmp_path,short,Clock())
+    with pytest.raises(ServiceTokenError):caller.token('rpg-gm-agents',['gm-agents:run'],min_validity=110)

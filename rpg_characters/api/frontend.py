@@ -213,6 +213,64 @@ def register_frontend(app, settings):
         campaigns, campaign_error = await campaign_choices(request, actor)
         return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error)
 
+    @app.get('/characters/describe', include_in_schema=False)
+    async def describe(request: Request):
+        actor=actor_or_login(request)
+        if actor is None: return RedirectResponse('/',303,headers=HEADERS)
+        if 'characters:write' not in actor['scope']: return failure(request,403,actor)
+        campaigns,campaign_error=await campaign_choices(request,actor)
+        return render(request,'describe.html',actor=actor,campaigns=campaigns,campaign_error=campaign_error)
+
+    @app.post('/characters/describe', include_in_schema=False)
+    async def propose_description(request: Request):
+        from rpg_characters.core.description_creation import ProposalBusy
+        from .frontend_description import prepare_form
+        from rpg_characters.core.access import DependencyUnavailable
+        from rpg_characters.core.creation import CreationValidationError
+        actor=principal(request)
+        if 'characters:write' not in actor['scope']: return failure(request,403,actor)
+        form=await form_data(request)
+        if set(form)-{'csrf_token','operation_id','description','campaign_ref'}: return failure(request,422,actor)
+        description=one(form,'description').strip()
+        campaign=one(form,'campaign_ref').strip()
+        try: operation=str(UUID(one(form,'operation_id')))
+        except ValueError: return failure(request,422,actor)
+        if not 10<=len(description)<=4000: return failure(request,422,actor)
+        await run_in_threadpool(app.state.characters.authorize_mutation,actor,request.state.request_id)
+        campaigns,campaign_error=await campaign_choices(request,actor)
+        def current_author():
+            current=principal(request)
+            if current['sub']!=actor['sub'] or 'characters:write' not in current['scope']: raise HTTPException(403)
+            return current
+        async def retry(message, status=503):
+            current=current_author()
+            return render(request,'describe.html',status=status,actor=current,campaigns=campaigns,
+                          campaign_error=campaign_error,entered=form,error=message)
+        if campaign and campaign not in {item['ref'] for item in campaigns}:
+            return await retry('Choisissez une campagne disponible.' if language(request)=='fr' else 'Choose an available campaign.',422)
+        try:
+            catalog=await run_in_threadpool(get_mechanics,app.state.rules,lang=language(request),
+                version=settings.mechanics_version,request_id=request.state.request_id)
+            from rpg_characters.core.creation import CreationGuide
+            options=CreationGuide(catalog,language(request)).options()
+            current_author()
+            profile=await run_in_threadpool(app.state.description_client.propose,actor['sub'],description,
+                language(request),operation,options,request.state.request_id)
+            current=principal(request)
+            if current['sub']!=actor['sub'] or 'characters:write' not in current['scope']: return failure(request,403,current)
+            await run_in_threadpool(app.state.characters.authorize_mutation,current,request.state.request_id)
+            campaigns,campaign_error=await campaign_choices(request,current)
+            if campaign and campaign not in {item['ref'] for item in campaigns}:
+                return await retry('La campagne n’est plus disponible. Choisissez à nouveau.' if language(request)=='fr' else 'The campaign is no longer available. Choose again.',422)
+            defaults,fields,wizard=prepare_form(catalog,profile,str(uuid4()),campaign)
+        except ProposalBusy:
+            return await retry('Une proposition est déjà en cours ou vient d’être demandée. Réessayez dans trente secondes.' if language(request)=='fr' else 'A proposal is already running or was just requested. Retry in thirty seconds.',429)
+        except (DependencyUnavailable,RulesError,CreationValidationError,ValueError,KeyError,TypeError):
+            return await retry('La proposition est indisponible pour le moment. Votre description est conservée ; vous pouvez réessayer ou utiliser la création guidée.' if language(request)=='fr' else 'The proposal is temporarily unavailable. Your description is preserved; retry or use guided creation.')
+        current=current_author()
+        return render(request,'new.html',actor=current,options=options,defaults=defaults,fields=fields,
+                      wizard_form=wizard,campaigns=campaigns,campaign_error=campaign_error,proposed_profile=profile)
+
     @app.get('/characters/new', include_in_schema=False)
     async def new(request: Request, class_ref: str = 'class/fighter', species_ref: str = 'species/dwarf', background_ref: str = 'background/soldier'):
         actor = actor_or_login(request)
@@ -254,6 +312,7 @@ def register_frontend(app, settings):
                               else 'Choose an available campaign or a private character.')
             body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'),
                     'name': one(form, 'name'), 'choices': choices}
+            if 'description' in form: body['description'] = one(form, 'description')
             # Universe is resolved by the existing campaign authority at REST creation.
             if campaign: body['campaign_ref'] = campaign
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)

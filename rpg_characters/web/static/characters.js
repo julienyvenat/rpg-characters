@@ -11,3 +11,17 @@ document.addEventListener('change', function (event) {
     if (form.elements.namedItem(name)) form.elements.namedItem(name).value = value;
   }
 });
+
+document.addEventListener('submit', function (event) {
+  const form = event.target;
+  if (!form.matches('[data-description-form]')) return;
+  form.querySelector('button').disabled = true;
+  form.querySelector('[data-description-progress]').hidden = false;
+});
+
+window.addEventListener('pageshow', function () {
+  document.querySelectorAll('[data-description-form]').forEach(function (form) {
+    form.querySelector('button').disabled = false;
+    form.querySelector('[data-description-progress]').hidden = true;
+  });
+});

@@ -38,6 +38,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         portrait_visibility_batch=portrait_media.revealed_batch)
     app.state.characters = repository
     app.state.media = media
+    from rpg_characters.core.description_creation import DescriptionClient
+    app.state.description_client = DescriptionClient(settings, tokens)
 
     catalog_lock = Lock()
 
