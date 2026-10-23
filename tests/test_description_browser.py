@@ -118,3 +118,44 @@ def test_description_error_preview_refresh_and_explicit_creation_at_390px(descri
         finally:
             context.close()
             browser.close()
+
+
+def test_preview_top_confirmation_uses_existing_form_and_submitter(description_server):
+    from urllib.parse import parse_qs
+    origin, cookie_name, cookie, store, proposals = description_server
+    proposals.unavailable = False
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        context = browser.new_context(viewport={'width': 390, 'height': 844})
+        context.add_cookies([{'name': cookie_name, 'value': cookie, 'url': origin, 'httpOnly': True}])
+        page = context.new_page()
+        try:
+            page.goto(origin + '/characters/describe?lang=fr')
+            page.get_by_role('textbox', name='Votre idée de personnage', exact=True).fill('Une elfe archère protège les voyageurs.')
+            page.get_by_role('button', name='Préparer ma proposition', exact=True).click()
+            top = page.get_by_role('button', name='Créer ce personnage', exact=True)
+            expect(top).to_be_visible()
+            payload = top.evaluate('(button) => Object.fromEntries(new FormData(button.form, button))')
+            assert payload['action'] == 'create'
+            assert payload['name'] == proposals.value.name
+            assert payload['description'] == proposals.value.description
+            assert payload['csrf_token'] and payload['operation_id']
+            assert payload['class_ref'] == 'class/ranger'
+            with Session(store.engine) as db:
+                assert not db.exec(select(Character)).all()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            with page.expect_response(lambda response: response.request.method == 'POST' and '/characters/new' in response.url) as created:
+                top.click()
+            assert created.value.status == 303
+            posted = parse_qs(created.value.request.post_data, keep_blank_values=True)
+            assert posted['action'] == ['create']
+            assert posted['description'] == [proposals.value.description]
+            page.wait_for_url('**/characters/*?lang=fr')
+            with Session(store.engine) as db:
+                rows = db.exec(select(Character)).all()
+                assert len(rows) == 1 and rows[0].description == proposals.value.description
+                assert rows[0].description_public == ''
+            assert page.evaluate('window.BIO_XSS || window.EXPLAIN_XSS') is None
+        finally:
+            context.close()
+            browser.close()
