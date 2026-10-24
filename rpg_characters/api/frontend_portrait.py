@@ -1,4 +1,5 @@
 """Portrait association delegates ownership verification and receipts to REST."""
+from rpg_characters.core.sso import login_redirect
 from uuid import UUID
 
 from fastapi import Request
@@ -71,7 +72,7 @@ def register_portrait(app, *, principal, actor_or_login, form_data, one, rest, f
     async def job_status(request: Request, ident: UUID, job_id: UUID):
         actor = actor_or_login(request)
         if actor is None:
-            return RedirectResponse('/', 303, headers=headers)
+            return login_redirect(request)
         status, result = await rest(request, 'GET',
             '/api/v1/characters/' + str(ident) + '/portrait-jobs/' + str(job_id))
         if status != 200:

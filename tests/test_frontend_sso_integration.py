@@ -24,14 +24,10 @@ from test_frontend import Forms, post
 def authorize(browser, client, origin, hub_origin, username, password):
     authenticated = browser.post('/api/v1/auth/login', json={'username': username, 'password': password}, headers={'Origin': hub_origin})
     assert authenticated.status_code == 200
-    start_form = next(form for form in Forms(client.get('/').text).forms if form['action'] == '/auth/start')
+    start_form = next(form for form in Forms(client.get('/auth/manual').text).forms if form['action'] == '/auth/start')
     started = post(client, '/auth/start', start_form['values'], origin=origin)
     assert started.status_code == 303
-    consent = browser.get(started.headers['Location'])
-    assert consent.status_code == 200
-    values = next(form for form in Forms(consent.text).forms if form['action'] == '/oauth/authorize/confirm')['values']
-    confirmed = browser.post('/oauth/authorize/confirm', content=urlencode(values, doseq=True),
-                            headers={'Origin': hub_origin, 'Content-Type': 'application/x-www-form-urlencoded'}, follow_redirects=False)
+    confirmed = browser.get(started.headers['Location'], follow_redirects=False)
     assert confirmed.status_code == 303
     callback = client.get(confirmed.headers['Location'], follow_redirects=False)
     assert callback.status_code == 303

@@ -1,6 +1,6 @@
 # Client SSO hub
 
-Client backend minimal : page de connexion locale, POST `/auth/start`, callback
+Entrée automatique : GET `/auth/login` crée le state/PKCE et redirige vers le Hub, callback
 `/auth/callback`, session opaque HttpOnly et `POST /auth/logout` protégé Origin/CSRF.
 Les JWT sont conservés côté serveur dans `sso.sqlite` privé mode600, jamais
 dans URL/HTML/JSON public/stockage navigateur. State et PKCE sont aléatoires
@@ -19,7 +19,7 @@ Administrateur hub : enregistrer le client `characters` avec URI exacte
 `<UI_ORIGIN>/auth/callback` via `/api/v1/admin/ui-clients`. Générer les clés
 hub explicitement avant utilisation. Le logout local ne déconnecte pas le hub ;
 le logout global hub bloque les codes en attente, les JWT déjà émis restent
-valides jusqu’à expiration. Le consentement hub gère une reconnexion au besoin.
+valides jusqu’à expiration. Sans session Hub, un seul formulaire Hub est demandé ; la page métier est retrouvée après connexion.
 
 La landing minimale permet la connexion et déconnexion. Les pages métier
 restent dans le ticket Web UI existant. Les futures mutations par cookie
@@ -28,3 +28,7 @@ doivent réutiliser les contrôles Origin/CSRF avant toute écriture.
 Validation locale : tests `tests/test_sso.py`, intégration véritable dans
 `rpg-hub/tests/test_identity_integration.py` et Playwright multi-origines dans
 `rpg-hub/frontend/tests/sso.spec.ts`.
+
+Depuis la racine, une session locale valide ouvre directement /characters. Les pages protégées conservent leur chemin et leurs paramètres autorisés via `return_to`, validé contre les seules pages UI locales. Le retour est stocké dans `pending_destinations`, lié au state consommé ; les quatre colonnes de `pending` restent inchangées et les anciennes demandes reviennent à la page métier par défaut. Aucun chemin auth/API, URL externe ou chemin encodé ambigu n’est accepté.
+
+Le Hub émet automatiquement le code des seuls clients enregistrés actifs, avec callback exact et PKCE/state. Aucun scope ni délai ne change. POST `/auth/start` reste une entrée manuelle protégée Origin/CSRF ; `/auth/manual` sert de page stable après déconnexion locale, afin de ne pas relancer immédiatement SSO. Une erreur de callback arrête la navigation sur une page réessayable ; les routes API gardent leurs401JSON.

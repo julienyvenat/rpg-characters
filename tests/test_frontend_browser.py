@@ -139,9 +139,10 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
         other_page.goto(origin + '/characters')
         assert 'PRIVATE_XSS' not in other_page.content() and 'Browser guided hero' not in other_page.content()
         page.get_by_role('button', name='Sign out').click()
-        page.wait_for_url(origin + '/')
-        page.goto(origin + '/characters/' + ident)
-        assert page.url == origin + '/'
+        page.wait_for_url(origin + '/auth/manual')
+        denied = context.request.get(origin + '/characters/' + ident, max_redirects=0)
+        assert denied.status == 303
+        assert denied.headers['location'].startswith('/auth/login?return_to=')
         assert not external, external
         assert not errors, errors
         browser.close()

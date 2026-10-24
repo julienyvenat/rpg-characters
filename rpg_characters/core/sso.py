@@ -75,6 +75,37 @@ def csrf(value):
     return digest('csrf:'+value)
 
 
+def destination(value, service):
+    """Only known local UI pages can be resumed; never auth or API endpoints."""
+    default = '/characters' if service == 'characters' else '/studio'
+    if value in ('', '/'): return default
+    if not isinstance(value, str) or len(value) > 2048 or '\\' in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise HTTPException(422)
+    try: parsed = urlsplit(value)
+    except ValueError: raise HTTPException(422) from None
+    if parsed.scheme or parsed.netloc or parsed.fragment or '%' in parsed.path:
+        raise HTTPException(422)
+    if service == 'codex':
+        valid = re.fullmatch(r'/studio(?:/preview/[a-z0-9]+(?:[_-][a-z0-9]+)*)?', parsed.path)
+    else:
+        uid = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+        valid = re.fullmatch(r'/characters(?:/(?:new|describe|' + uid + r'(?:/(?:inventory|history|resources|level-up|portrait-jobs/' + uid + r'))?))?', parsed.path)
+    if not valid: raise HTTPException(422)
+    try:
+        pairs = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=16) if parsed.query else {}
+        allowed = {'lang','limit','offset','portrait_offset','campaign_ref','universe_ref','class_ref','species_ref','background_ref','archived'}
+        if any(k not in allowed or len(v) != 1 or any(ord(c) < 32 or ord(c) == 127 for c in v[0]) for k,v in pairs.items()):
+            raise ValueError()
+    except ValueError: raise HTTPException(422) from None
+    return parsed.path + ('?' + urlencode({k:v[0] for k,v in pairs.items()}) if pairs else '')
+
+
+def login_redirect(request):
+    target = request.url.path + ('?' + request.url.query if request.url.query else '')
+    target = destination(target, request.app.state.sso.settings.service)
+    return RedirectResponse('/auth/login?' + urlencode({'return_to': target}), 303, headers=HEADERS)
+
+
 class SSOClient:
     def __init__(self, settings, identity, *, transport=None):
         self.settings, self.identity, self.transport = settings, identity, transport
@@ -90,6 +121,7 @@ class SSOClient:
         with self.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS pending (state TEXT PRIMARY KEY, browser TEXT NOT NULL, verifier TEXT NOT NULL, expires REAL NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS sessions (browser TEXT PRIMARY KEY, token TEXT NOT NULL, expires REAL NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS pending_destinations (state TEXT PRIMARY KEY, destination TEXT NOT NULL)')
 
     @contextmanager
     def db(self):
@@ -104,28 +136,34 @@ class SSOClient:
         finally:
             db.close()
 
-    def begin(self):
+    def begin(self, return_to='/'):
+        target = destination(return_to, self.settings.service)
         browser, state, verifier = [secrets.token_urlsafe(32) for _ in range(3)]
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
         with self.db() as db:
             db.execute('DELETE FROM pending WHERE expires <= ?', (time(),))
+            db.execute('DELETE FROM pending_destinations WHERE state NOT IN (SELECT state FROM pending)')
             db.execute('DELETE FROM sessions WHERE expires <= ?', (time(),))
             if db.execute('SELECT COUNT(*) FROM pending').fetchone()[0] >= 1000:
                 raise HTTPException(503)
             db.execute('INSERT INTO pending VALUES (?, ?, ?, ?)', (digest(state), digest(browser), verifier, time()+300))
+            db.execute('INSERT INTO pending_destinations (state,destination) VALUES (?,?)', (digest(state), target))
         url = self.settings.hub_origin+'/oauth/authorize?'+urlencode({'client_id': self.settings.service,
             'redirect_uri': self.settings.callback, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'})
         return browser, url
 
-    def callback(self, browser, state, code, request_id):
+    def callback(self, browser, state, code, request_id, *, with_destination=False):
         if not browser or not 32 <= len(state) <= 128 or not 32 <= len(code) <= 128:
             raise HTTPException(403)
         with self.db() as db:
             record = db.execute('SELECT browser, verifier, expires FROM pending WHERE state = ?', (digest(state),)).fetchone()
+            target_row = db.execute('SELECT destination FROM pending_destinations WHERE state=?', (digest(state),)).fetchone()
             if record is None or record[2] <= time() or not secrets.compare_digest(record[0], digest(browser)):
                 raise HTTPException(403)
+            target = destination(target_row[0] if target_row else '/', self.settings.service)
             # Consume before the network exchange: any callback retry must restart login.
             db.execute('DELETE FROM pending WHERE state = ?', (digest(state),))
+            db.execute('DELETE FROM pending_destinations WHERE state=?', (digest(state),))
         try:
             with httpx.Client(timeout=5, follow_redirects=False, trust_env=False, transport=self.transport) as client:
                 with client.stream('POST', self.settings.hub_origin+'/oauth/token',
@@ -152,7 +190,7 @@ class SSOClient:
         cookie = secrets.token_urlsafe(32)
         with self.db() as db:
             db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (digest(cookie), token, principal['exp']))
-        return cookie
+        return (cookie, target) if with_destination else cookie
 
     def principal(self, cookie):
         if not cookie:
@@ -163,6 +201,8 @@ class SSOClient:
             raise HTTPException(401)
         try:
             return self.identity.verify(row[0])
+        except HTTPException:
+            raise
         except Exception:
             raise HTTPException(401) from None
 
@@ -212,6 +252,23 @@ def register_sso(app, settings, identity, *, transport=None):
 
     @app.get('/', include_in_schema=False)
     def home(request: Request):
+        try: store.principal(request.cookies.get(settings.cookie))
+        except HTTPException as exc:
+            if exc.status_code != 401: raise
+            return RedirectResponse('/auth/login', 303, headers=HEADERS)
+        return RedirectResponse(destination('/', settings.service), 303, headers=HEADERS)
+
+    @app.get('/auth/login', include_in_schema=False)
+    def automatic_login(request: Request, return_to: str = '/'):
+        if set(request.query_params) - {'return_to'} or len(request.query_params.getlist('return_to')) > 1:
+            raise HTTPException(422)
+        pending, url = store.begin(return_to)
+        response = RedirectResponse(url, 303, headers=HEADERS)
+        set_cookie(response, settings.cookie, pending, 300)
+        return response
+
+    @app.get('/auth/manual', include_in_schema=False)
+    def manual(request: Request):
         title = 'Personnages' if settings.service == 'characters' else 'Codex'
         cookie = request.cookies.get(settings.cookie)
         try:
@@ -239,8 +296,17 @@ def register_sso(app, settings, identity, *, transport=None):
 
     @app.get('/auth/callback', include_in_schema=False)
     def callback(request: Request, state: str, code: str):
-        cookie = store.callback(request.cookies.get(settings.cookie), state, code, getattr(request.state, 'request_id', str(uuid4())))
-        response = RedirectResponse('/', 303, headers=HEADERS)
+        if set(request.query_params) != {'state','code'} or any(len(request.query_params.getlist(k)) != 1 for k in request.query_params):
+            raise HTTPException(422)
+        try:
+            cookie, target = store.callback(request.cookies.get(settings.cookie), state, code, getattr(request.state, 'request_id', str(uuid4())), with_destination=True)
+        except HTTPException as exc:
+            if 'text/html' not in request.headers.get('Accept',''): raise
+            response = page('Connexion interrompue', '<p>La connexion n’a pas abouti. Réessayez pour retrouver votre application.</p><p><a href="/auth/login">Réessayer la connexion</a></p>')
+            response.status_code = exc.status_code
+            response.headers['Referrer-Policy'] = 'no-referrer'
+            return response
+        response = RedirectResponse(target, 303, headers=HEADERS)
         set_cookie(response, settings.cookie, cookie, 900)
         return response
 
@@ -258,6 +324,6 @@ def register_sso(app, settings, identity, *, transport=None):
         if not cookie or not secrets.compare_digest(csrf(cookie), supplied):
             raise HTTPException(403)
         store.logout(cookie)
-        response = RedirectResponse('/', 303, headers=HEADERS)
+        response = RedirectResponse('/auth/manual', 303, headers=HEADERS)
         response.delete_cookie(settings.cookie, path='/', secure=not settings.development, httponly=True, samesite='lax')
         return response

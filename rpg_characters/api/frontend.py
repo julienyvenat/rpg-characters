@@ -1,4 +1,5 @@
 """Session-only server pages, with all business mutations delegated to REST."""
+from rpg_characters.core.sso import login_redirect
 from pathlib import Path
 import secrets
 from urllib.parse import parse_qs, urlencode
@@ -193,7 +194,7 @@ def register_frontend(app, settings):
     @app.get('/characters', include_in_schema=False)
     async def characters(request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, page = await rest(request, 'GET', '/api/v1/characters', params={'limit': limit, 'offset': offset})
         if status != 200: return failure(request, status, actor)
         return render(request, 'list.html', actor=actor, page=page, labels=await names(request))
@@ -216,7 +217,7 @@ def register_frontend(app, settings):
     @app.get('/characters/describe', include_in_schema=False)
     async def describe(request: Request):
         actor=actor_or_login(request)
-        if actor is None: return RedirectResponse('/',303,headers=HEADERS)
+        if actor is None: return login_redirect(request)
         if 'characters:write' not in actor['scope']: return failure(request,403,actor)
         campaigns,campaign_error=await campaign_choices(request,actor)
         return render(request,'describe.html',actor=actor,campaigns=campaigns,campaign_error=campaign_error)
@@ -274,7 +275,7 @@ def register_frontend(app, settings):
     @app.get('/characters/new', include_in_schema=False)
     async def new(request: Request, class_ref: str = 'class/fighter', species_ref: str = 'species/dwarf', background_ref: str = 'background/soldier'):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         if 'characters:write' not in actor['scope']: return failure(request, 403, actor)
         return await setup(request, actor, class_ref, species_ref, background_ref)
 
@@ -323,7 +324,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}', include_in_schema=False)
     async def sheet(request: Request, ident: UUID, portrait_offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
         campaigns, campaign_error = await campaign_choices(request, actor)
@@ -354,7 +355,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/history', include_in_schema=False)
     async def details(request: Request, ident: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         kind = request.url.path.rsplit('/', 1)[-1]
         status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/' + kind,
                                    params={'limit': limit, 'offset': offset})
@@ -367,7 +368,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/resources', include_in_schema=False)
     async def resources(request: Request, ident: UUID):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         path = '/api/v1/characters/' + str(ident)
         status, result = await rest(request, 'GET', path + '/export')
         if status != 200: return failure(request, status, actor)
@@ -462,7 +463,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/level-up', include_in_schema=False)
     async def level_up_page(request: Request, ident: UUID):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, character, choices, labels = await progression_context(request, ident, actor)
         if status != 200: return failure(request, status, actor)
         return render(request, 'level.html', actor=actor, character=character, choices=choices, labels=labels or {}, ident=str(ident))
