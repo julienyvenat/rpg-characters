@@ -101,7 +101,7 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
         page.get_by_role('button', name='Create character', exact=True).click()
         page.wait_for_url('**/characters/*?lang=en')
         assert page.get_by_role('heading', name='Browser guided hero').is_visible()
-        page.locator('.tabs').get_by_role('link', name='Level up').click()
+        page.locator('.subnav').get_by_role('link', name='Level up').click()
         page.wait_for_url('**/level-up?lang=en')
         page.get_by_role('heading', name='Browser guided hero · Level up').wait_for()
         page.get_by_role('button', name='Confirm').click()
@@ -109,6 +109,8 @@ def test_chromium_mobile_local_assets_forms_language_and_print(browser_server):
         assert page.locator('[data-field="level"]').inner_text() == '2'
         page.get_by_role('button', name='Begin tracking resources').click()
         page.wait_for_url('**/characters/*?lang=en')
+        page.locator('.subnav').get_by_role('link', name='Resources').click()
+        page.wait_for_url('**/resources?lang=en')
         page.locator('form').filter(has=page.locator('input[name="kind"][value="damage"]')).locator('input[name="amount"]').fill('2')
         page.locator('form').filter(has=page.locator('input[name="kind"][value="damage"]')).get_by_role('button', name='Confirm').click()
         page.wait_for_load_state('networkidle')

@@ -18,6 +18,7 @@ from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
 from .mechanics import EDITION
 from .state_history import StateHistory
+from .table_flow import TableFlow
 
 
 class NewMutation(StrictModel):
@@ -128,12 +129,13 @@ class CreationReceipt(SQLModel, table=True):
     result: dict = SQLField(sa_column=Column(JSON, nullable=False))
 
 
-class CharacterRepository(StateHistory):
+class CharacterRepository(StateHistory, TableFlow):
     def __init__(self, engine, access, combat_catalog=None):
         self.access = access
         self.combat_catalog = combat_catalog
         super().__init__(engine, state_authorizer=self.state_permission)
         SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__])
+        self._init_table_flow()
 
     def state_permission(self, principal, character, scope):
         require_scope(principal, scope)
@@ -203,6 +205,17 @@ class CharacterRepository(StateHistory):
             if permission != 'full':
                 raise PermissionError('Forbidden')
             return check_bonus(character, self.combat_catalog(character), check)
+
+    def check_bonuses(self, principal, character_id, request_id):
+        from .checks import check_bonuses
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            return check_bonuses(character, self.combat_catalog(character))
 
     def page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
         require_scope(principal, 'characters:read')

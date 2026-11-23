@@ -35,6 +35,29 @@ Le propriétaire peut modifier son profil et progresser en campagne. Les command
 d'état suivent les droits propriétaire/MJ ; seul le MJ non propriétaire déclare
 un repos, conformément à la classification des acteurs par REST.
 
+## Fiche mobile (lot 2 JDR 4.0, FP-1 à FP-9)
+
+- En-tête collant sur tous les onglets : initiale à la place du portrait, nom,
+  espèce, classe, niveau, barre d'XP, PV (barre), CA, initiative, vitesse. Les
+  valeurs non calculées par le core (CA, XP) restent « — » plutôt qu'estimées.
+- Onglets Stats, Inventaire, Sorts, Histoire ; Ressources, Journal et Progression
+  restent accessibles sous les onglets. Zones tactiles ≥ 44 px, conçu pour 390 px.
+- Stats : modificateurs en gros, valeur en petit, bonus de maîtrise, compétences
+  maîtrisées avec bouton de jet ; sauvegardes et autres compétences repliées.
+- Inventaire : équipé, sac filtrable (`?q=`), équiper/déséquiper, examiner
+  (règles), bourse de départ. Utiliser/donner restent à faire (voir plus bas).
+- Sorts : emplacements, magie de pacte et ressources de classe en pastilles,
+  sorts mineurs et préparés par niveau, capacités et dons.
+- Histoire : background connu (historique d'origine, description publique),
+  description privée et informations du MJ ; le privé est en violet avec cadenas
+  et « Visible par toi seul ». Le MJ humain dispose du formulaire d'ajout.
+- Propositions du MJ en bandeau violet sur chaque onglet : Accepter, Déjà fait,
+  Refuser. Le MJ humain propose depuis l'onglet Stats.
+- Dés : mode Automatique (tirage serveur, un tap) ou Vrais dés (écran de saisie
+  du d20) ; le modificateur est toujours ajouté par le serveur. Le mode choisi
+  est mémorisé dans le cookie `characters_dice_mode` (HttpOnly, SameSite=Strict,
+  chemin `/characters`, un an) pour les jets suivants sur l'appareil.
+
 ## Ressources et configuration
 
 Templates, CSS et scripts locaux inclus dans la wheel via package-data.
@@ -81,3 +104,9 @@ exigeant un contexte de combat attesté ne sont pas encore proposés par ces
 la progression, refusée par le core ; aucune migration silencieuse vers 1.3.
 Les versions compatibles adoptées explicitement restent gouvernées par le core.
 Ces limites et les dépendances 07/08 empêchent un PASS du ticket 09 complet.
+
+Lot 2 : « utiliser » un objet et « donner » à un autre personnage exigent des
+validateurs d'effets et de transfert absents ; l'XP n'est pas suivie par le core
+et la CA n'est pas calculée par l'adaptateur de progression ; le portrait media
+n'est pas chargé (CSP `img-src 'self'`, pas de proxy media) : l'en-tête montre
+l'initiale du personnage.

@@ -19,6 +19,7 @@ from rpg_characters.core.sso import csrf
 from .frontend_forms import creation_form, label, submitted_choices
 from .frontend_progression import progression_form, submitted_progression
 from .frontend_state import permissions, game_context, state_body, rest_body, last_short_rest
+from . import frontend_sheet as sheet_view
 
 ROOT = Path(__file__).resolve().parents[1] / 'web'
 TEXT = {
@@ -103,6 +104,9 @@ TEXT['fr'].update({'resources': 'Ressources', 'temporary_hp': 'Points de vie tem
     'campaign': 'Campagne', 'unattached': 'Aucune campagne', 'attach': 'Rejoindre une campagne', 'campaign_bound': 'L’univers est fourni par la campagne.',
     'resources_intro': 'Suivez les ressources dépensées et les états actuels. Chaque changement est conservé dans l’historique de la fiche.'})
 
+for _lang in TEXT:
+    TEXT[_lang].update(sheet_view.TEXT[_lang])
+
 
 def register_frontend(app, settings):
     templates = Jinja2Templates(directory=ROOT / 'templates')
@@ -130,7 +134,11 @@ def register_frontend(app, settings):
                    'csrf_token': csrf(request.cookies.get(app.state.sso.settings.cookie, '')),
                    'actor': actor, 'hub_origin': app.state.sso.settings.hub_origin,
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
-                   'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()), **values}
+                   'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()),
+                   'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
+                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None,
+                   'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
+                   'dice_mode': dice_mode(request), **values}
         return templates.TemplateResponse(request=request, name=template, context=context,
                                           status_code=status, headers=HEADERS)
 
@@ -142,6 +150,26 @@ def register_frontend(app, settings):
             return catalog['data']['labels']
         except (RulesError, ValueError):
             return {}
+
+    def dice_mode(request):
+        return 'manual' if request.cookies.get(sheet_view.DICE_COOKIE) == 'manual' else 'auto'
+
+    def remember_dice(response, mode):
+        # FP-9: the chosen mode is kept on this device for the next rolls; never a secret.
+        response.set_cookie(sheet_view.DICE_COOKIE, mode, max_age=365 * 86400, httponly=True,
+                            secure=not settings.development, samesite='strict', path='/characters')
+        return response
+
+    async def pending(request, ident, character):
+        if not character.get('owner_sub'):
+            return None
+        status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/proposals',
+                                  params={'status': 'pending', 'limit': 20})
+        return page['items'] if status == 200 else None
+
+    def back(request, ident, tab):
+        paths = {'stats': '', 'inventory': '/inventory', 'spells': '/spells', 'story': '/story'}
+        return RedirectResponse('/characters/' + str(ident) + paths.get(tab, '') + '?lang=' + language(request), 303, headers=HEADERS)
 
     def failure(request, status, actor=None):
         key = {403: 'forbidden', 404: 'not_found', 409: 'conflict', 503: 'unavailable'}.get(status, 'error')
@@ -234,8 +262,13 @@ def register_frontend(app, settings):
         if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
-        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident),
-                      **permissions(character, actor), labels=await names(request, character))
+        bonuses = {}
+        if character.get('owner_sub') and character['data'].get('progression'):
+            status, bonuses = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/check-bonuses')
+            if status != 200: bonuses = {}
+        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats',
+                      **permissions(character, actor), labels=await names(request, character),
+                      proposals=await pending(request, ident, character), stats=sheet_view.stats(character, bonuses))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)
     async def profile(request: Request, ident: UUID):
@@ -255,7 +288,8 @@ def register_frontend(app, settings):
 
     @app.get('/characters/{ident}/inventory', include_in_schema=False)
     @app.get('/characters/{ident}/history', include_in_schema=False)
-    async def details(request: Request, ident: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    async def details(request: Request, ident: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                      q: str = Query('', max_length=100)):
         actor = actor_or_login(request)
         if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
         kind = request.url.path.rsplit('/', 1)[-1]
@@ -264,8 +298,11 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
+        labels = await names(request, character)
         return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident),
-                      **permissions(character, actor), labels=await names(request, character))
+                      **permissions(character, actor), labels=labels, tab='inventory' if kind == 'inventory' else 'story',
+                      proposals=await pending(request, ident, character),
+                      bag=sheet_view.inventory(character, labels, q) if kind == 'inventory' else None)
 
     @app.get('/characters/{ident}/resources', include_in_schema=False)
     async def resources(request: Request, ident: UUID):
@@ -393,3 +430,114 @@ def register_frontend(app, settings):
         status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/level-up', body=body, form=form)
         if status != 200: return failure(request, status, actor)
         return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
+
+    @app.get('/characters/{ident}/spells', include_in_schema=False)
+    async def spells(request: Request, ident: UUID):
+        actor = actor_or_login(request)
+        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
+        if status != 200: return failure(request, status, actor)
+        if not character.get('owner_sub'): return failure(request, 403, actor)
+        try:
+            catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request),
+                          version=character['adapter_version'], request_id=request.state.request_id)
+            labels, entities = catalog['data']['labels'], catalog['data']['mechanics']['entities']
+        except (RulesError, ValueError):
+            labels, entities = {}, {}
+        return render(request, 'spells.html', actor=actor, character=character, ident=str(ident), tab='spells',
+                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character),
+                      magic=sheet_view.spells(character, entities))
+
+    @app.get('/characters/{ident}/story', include_in_schema=False)
+    async def story(request: Request, ident: UUID):
+        actor = actor_or_login(request)
+        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
+        if status != 200: return failure(request, status, actor)
+        status, notes = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/notes', params={'limit': 200})
+        if status != 200: return failure(request, status, actor)
+        return render(request, 'story.html', actor=actor, character=character, ident=str(ident), tab='story',
+                      **permissions(character, actor), labels=await names(request, character),
+                      proposals=await pending(request, ident, character), notes=notes['items'])
+
+    async def roll_page(request, ident, actor, check, result=None, status=200):
+        status_code, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
+        if status_code != 200: return failure(request, status_code, actor)
+        status_code, bonus = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/check-bonus', params={'check': check})
+        if status_code != 200: return failure(request, status_code, actor)
+        lang = language(request)
+        return render(request, 'roll.html', status=status, actor=actor, character=character, ident=str(ident), tab='stats',
+                      **permissions(character, actor), labels=await names(request, character), check=check,
+                      check_label=sheet_view.check_label(check, TEXT[lang], lang), bonus=bonus, result=result)
+
+    @app.get('/characters/{ident}/roll', include_in_schema=False)
+    async def roll_form(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$')):
+        actor = actor_or_login(request)
+        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        return await roll_page(request, ident, actor, check)
+
+    @app.post('/characters/{ident}/roll', include_in_schema=False)
+    async def roll(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'check', 'mode', 'natural'}: return failure(request, 422, actor)
+        try:
+            mode = one(form, 'mode')
+            if mode not in ('auto', 'manual'): raise ValueError()
+            body = {'operation_id': one(form, 'operation_id'), 'check': one(form, 'check'), 'mode': mode}
+            if mode == 'manual': body['natural'] = int(one(form, 'natural'))
+        except ValueError: return failure(request, 422, actor)
+        status, result = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/rolls', body=body, form=form)
+        if status != 201: return failure(request, status, actor)
+        # Rendered directly: reloading replays the same operation id and shows the same die.
+        return remember_dice(await roll_page(request, ident, actor, body['check'], result), mode)
+
+    @app.post('/characters/{ident}/dice-mode', include_in_schema=False)
+    async def choose_dice(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'mode', 'check'}: return failure(request, 422, actor)
+        mode = one(form, 'mode')
+        if mode not in ('auto', 'manual'): return failure(request, 422, actor)
+        check = one(form, 'check') if 'check' in form else ''
+        target = '/characters/' + str(ident) + ('/roll?' + urlencode({'check': check, 'lang': language(request)})
+                                                if check else '?lang=' + language(request))
+        return remember_dice(RedirectResponse(target, 303, headers=HEADERS), mode)
+
+    @app.post('/characters/{ident}/proposals', include_in_schema=False)
+    async def propose(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'kind', 'value', 'message', 'tab'}: return failure(request, 422, actor)
+        try:
+            body = {'operation_id': one(form, 'operation_id'), 'message': one(form, 'message'),
+                    'change': sheet_view.change_body(one(form, 'kind'), one(form, 'value'))}
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/proposals', body=body, form=form)
+        if status != 201: return failure(request, status, actor)
+        return back(request, ident, one(form, 'tab') if 'tab' in form else 'stats')
+
+    @app.post('/characters/{ident}/proposals/{proposal}', include_in_schema=False)
+    async def decide(request: Request, ident: UUID, proposal: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'decision', 'expected_version', 'tab'}: return failure(request, 422, actor)
+        try:
+            decision = one(form, 'decision')
+            body = {'operation_id': one(form, 'operation_id'), 'decision': decision}
+            if decision == 'accept': body['expected_version'] = int(one(form, 'expected_version'))
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/proposals/' + str(proposal) + '/decision',
+                               body=body, form=form)
+        if status != 200: return failure(request, status, actor)
+        return back(request, ident, one(form, 'tab') if 'tab' in form else 'stats')
+
+    @app.post('/characters/{ident}/notes', include_in_schema=False)
+    async def add_note(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'title', 'body', 'visibility'}: return failure(request, 422, actor)
+        body = {key: one(form, key) for key in ('operation_id', 'title', 'body', 'visibility')}
+        status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/notes', body=body, form=form)
+        if status != 201: return failure(request, status, actor)
+        return back(request, ident, 'story')

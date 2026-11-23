@@ -18,7 +18,8 @@ from rpg_characters.core.observability import LOGGER
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
          'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
-         'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character'}
+         'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
+         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check'}
 
 
 def envelope(code, request_id, lang='en'):
@@ -108,7 +109,7 @@ def create_mcp(app, *, transport='http'):
     if transport not in ('http', 'stdio'):
         raise ValueError('Invalid transport')
     bridge = RestBridge(app, transport)
-    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. La progression de campagne reste indisponible. Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
+    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. La progression de campagne reste indisponible. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
@@ -217,10 +218,59 @@ def create_mcp(app, *, transport='http'):
                 'interruptions': interruptions or [], 'resumed': resumed}
         return await bridge.invoke(ctx, 'rest', 'POST', '/api/v1/characters/' + str(ident) + '/rest', body=body, lang=lang)
 
-    @server.tool(description='Modificateur d’un jet, calculé depuis le catalogue rules épinglé de la fiche (propriétaire/MJ, characters:read). check : ability/<caractéristique>, save/<caractéristique>, initiative. Les compétences (skill/<nom>) et tout effet non modélisé renvoient bonus=null avec la raison dans unavailable ; aucun bonus estimé.')
+    @server.tool(description='Modificateur d’un jet, calculé depuis le catalogue rules épinglé de la fiche (propriétaire/MJ, characters:read). check : ability/<caractéristique>, save/<caractéristique>, skill/<compétence>, initiative. Tout effet non modélisé renvoie bonus=null avec la raison dans unavailable ; aucun bonus estimé.')
     async def check_bonus(ident: UUID, check: str, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'check_bonus', 'GET', '/api/v1/characters/' + str(ident) + '/check-bonus',
                                    params={'check': check}, lang=lang)
+
+    @server.tool(description='MJ de la campagne (humain ou service, characters:state) : proposer une modification au joueur propriétaire, sans rien appliquer. change = opération d’état sans version ni operation_id, kind parmi damage/heal/temporary_hp (amount), add_condition/remove_condition (ref), add_item/remove_item (ref équipement, quantity). message facultatif (≤ 500). operation_id UUID idempotent.')
+    async def propose_change(ident: UUID, operation_id: UUID, change: dict, ctx: Context, message: str = '',
+                             lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'propose_change', 'POST', '/api/v1/characters/' + str(ident) + '/proposals',
+                                   body={'operation_id': str(operation_id), 'change': change, 'message': message}, lang=lang)
+
+    @server.tool(description='Lire les propositions du MJ sur une fiche (propriétaire/MJ, characters:read), filtrables par statut pending/applied/already_done/rejected.')
+    async def list_proposals(ident: UUID, ctx: Context,
+                             status: Literal['pending', 'applied', 'already_done', 'rejected'] | None = None,
+                             limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
+                             offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+                             lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        params = {'limit': limit, 'offset': offset}
+        if status is not None: params['status'] = status
+        return await bridge.invoke(ctx, 'list_proposals', 'GET', '/api/v1/characters/' + str(ident) + '/proposals', params=params, lang=lang)
+
+    @server.tool(description='Joueur propriétaire (characters:state) : accept applique la proposition (expected_version obligatoire), already_done la clôt sans l’appliquer (déjà fait à la main), reject la refuse. Même operation_id et même décision restituent le résultat ; toute autre décision sur une proposition close est refusée (409).')
+    async def decide_proposal(ident: UUID, proposal: UUID, decision: Literal['accept', 'already_done', 'reject'],
+                              operation_id: UUID, ctx: Context,
+                              expected_version: Annotated[int, Field(strict=True, ge=1)] | None = None,
+                              lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'decision': decision}
+        if expected_version is not None: body['expected_version'] = expected_version
+        return await bridge.invoke(ctx, 'decide_proposal', 'POST', '/api/v1/characters/' + str(ident) + '/proposals/' + str(proposal) + '/decision',
+                                   body=body, lang=lang)
+
+    @server.tool(description='MJ de la campagne (characters:state) : ajouter une information à l’onglet Histoire. visibility private (joueur propriétaire seul, affichée en violet) ou party (aussi lisible des autres joueurs de la campagne). operation_id UUID idempotent.')
+    async def add_character_note(ident: UUID, operation_id: UUID, title: str, body: str, ctx: Context,
+                                 visibility: Literal['private', 'party'] = 'private',
+                                 lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'add_character_note', 'POST', '/api/v1/characters/' + str(ident) + '/notes',
+                                   body={'operation_id': str(operation_id), 'title': title, 'body': body,
+                                         'visibility': visibility}, lang=lang)
+
+    @server.tool(description='Lire les informations données par le MJ : propriétaire/MJ toutes, autre joueur de la campagne seulement party ; characters:read.')
+    async def list_character_notes(ident: UUID, ctx: Context, limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
+                                   offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+                                   lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'list_character_notes', 'GET', '/api/v1/characters/' + str(ident) + '/notes',
+                                   params={'limit': limit, 'offset': offset}, lang=lang)
+
+    @server.tool(description='Jet de d20 pour ability/<carac>, save/<carac>, skill/<compétence> ou initiative (propriétaire/MJ, characters:read). mode auto : tirage serveur ; mode manual : natural = résultat du vrai dé (1..20). Le modificateur du catalogue épinglé est toujours ajouté par le serveur ; modificateur indisponible = refus 422. operation_id UUID idempotent (pas de relance).')
+    async def roll_check(ident: UUID, check: str, mode: Literal['auto', 'manual'], operation_id: UUID, ctx: Context,
+                         natural: Annotated[int, Field(strict=True, ge=1, le=20)] | None = None,
+                         lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'check': check, 'mode': mode}
+        if natural is not None: body['natural'] = natural
+        return await bridge.invoke(ctx, 'roll_check', 'POST', '/api/v1/characters/' + str(ident) + '/rolls', body=body, lang=lang)
 
     @server.tool(description='Équiper/déséquiper un item connu de l’inventaire ; propriétaire characters:write. body REST kind=equip avec ref/equipped/version/operation_id.')
     async def equip_item(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

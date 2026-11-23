@@ -89,9 +89,12 @@ sont refusés. Repos : `POST /api/v1/characters/{id}/rest` (scope
 génère l'identifiant de repos, journalise la déclaration comme preuve et un
 rejeu avec une déclaration différente donne 409. Une fiche privée refuse (403).
 `GET /api/v1/characters/{id}/check-bonus?check=` calcule initiative,
-`ability/<a>` et `save/<a>` depuis le catalogue épinglé (lecture complète
-requise) ; `skill/*` est indisponible (aucune table compétence→caractéristique
-dans le catalogue) et les effets de conditions non modélisés sont signalés.
+`ability/<a>`, `save/<a>` et `skill/<compétence>` depuis le catalogue épinglé
+(lecture complète requise) ; la table compétence→caractéristique est la table SRD
+épinglée par sha256 (identique à rpg-rules `/check-rules`), et les effets de
+conditions non modélisés sont signalés. `GET .../check-bonuses` renvoie tous les
+checks d'un coup. Propositions du MJ, informations d'histoire et jets de d20 :
+voir [flux de table](character-table-flow.md).
 
 Sur une fiche de campagne, le propriétaire ne peut que monter de niveau :
 rollback et changement de choix sont refusés (422, décision : seule la

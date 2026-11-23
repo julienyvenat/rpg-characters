@@ -3,8 +3,8 @@
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ new_operation_id() }}"><input type="hidden" name="expected_version" value="{{ character.version }}"><input type="hidden" name="kind" value="{{ kind }}">
 {% endmacro %}
 {% block content %}
-<div class="heading"><h1>{{ character.name }} · {{ t.resources }}</h1><button type="button" data-print>{{ t.print }}</button></div>
-{% include 'character_nav.html' %}<p class="muted">{{ t.resources_intro }}</p>
+{% set tab = 'spells' %}{% include 'character_nav.html' %}
+<div class="heading"><h2 class="tab-title">{{ t.resources }}</h2><button class="secondary" type="button" data-print>{{ t.print }}</button></div><p class="muted">{{ t.resources_intro }}</p>
 {% set state = character.state %}
 {% if not state %}
 {% if owner and can_state and 'characters:write' in actor.scope %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('initialize') }}<button>{{ t.initialize }}</button></form>{% endif %}

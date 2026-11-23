@@ -1,0 +1,11 @@
+{% extends 'base.html' %}{% block title %}{{ character.name }} · {{ t.story }}{% endblock %}
+{% block content %}{% include 'character_nav.html' %}<h2 class="tab-title">{{ t.story }}</h2>
+{% set origin = character.get('data', {}).get('creation', {}) %}
+<section><h2>{{ t.background_known }}</h2>{% if origin.get('background_ref') %}<p><a href="{{ rules_origin }}/{{ character.edition_id }}/{{ origin.background_ref }}?lang={{ lang }}" hx-boost="false" rel="noopener">{{ label(origin.background_ref, labels) }} ↗</a></p>{% endif %}
+{% if character.description_public %}<p>{{ character.description_public }}</p>{% endif %}
+{% if owner and character.description %}<p class="private-note"><span class="lock">🔒 {{ t.private_only }}</span>{{ character.description }}</p>{% endif %}</section>
+<section><h2>{{ t.gm_information }}</h2>{% for note in notes %}<article class="note{{ ' private' if note.visibility == 'private' else '' }}"><p class="lock">{% if note.visibility == 'private' %}🔒 {{ t.private_only }}{% else %}{{ t.party_info }}{% endif %}</p><h3>{{ note.title }}</h3><p class="body">{{ note.body }}</p><time class="muted">{{ note.created_at[:10] }}</time></article>{% else %}<p class="muted">{{ t.no_notes }}</p>{% endfor %}</section>
+{% if can_rest %}<details class="no-print gm-tools"><summary>{{ t.add_note }}</summary><form method="post" action="/characters/{{ ident }}/notes?lang={{ lang }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ new_operation_id() }}">
+<label>{{ t.title }}<input name="title" required maxlength="200"></label><label>{{ t.body }}<textarea name="body" required maxlength="8000" rows="4"></textarea></label>
+<label>{{ t.visibility }}<select name="visibility"><option value="private">{{ t.private }}</option><option value="party">{{ t.party }}</option></select></label><button>{{ t.add_note }}</button></form></details>{% endif %}
+{% endblock %}
