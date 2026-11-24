@@ -1,0 +1,299 @@
+"""GM proposals confirmed by the player, GM story notes and d20 rolls on a sheet.
+
+A proposal never changes the sheet by itself. The owner accepts it (the change is
+applied as an ordinary journalised state operation, in the same transaction that
+closes the proposal), declares it "already done" (closed, never applied) or rejects
+it. Every write is idempotent by operation id and refuses a conflicting replay.
+"""
+from copy import deepcopy
+from datetime import datetime, timezone
+import secrets
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import Field, model_validator
+from sqlalchemy import Column, JSON, UniqueConstraint, update
+from sqlmodel import SQLModel, Field as SQLField, Session, select
+
+from .character import Character, StrictModel, UnsupportedMechanics
+from .game_state import Operation
+from .history import Mutation, VersionConflict
+
+PROPOSABLE = ('damage', 'heal', 'temporary_hp', 'add_condition', 'remove_condition', 'add_item', 'remove_item')
+GM_SOURCES = ('human_gm', 'agent')
+
+
+def _uuid(value):
+    return Mutation(expected_version=1, operation_id=value).operation()
+
+
+class CreateProposal(StrictModel):
+    operation_id: str = Field(min_length=36, max_length=36)
+    change: dict
+    message: str = Field(default='', max_length=500)
+
+    @model_validator(mode='after')
+    def known_change(self):
+        _uuid(self.operation_id)
+        if self.change.get('kind') not in PROPOSABLE or {'expected_version', 'operation_id'} & set(self.change):
+            raise ValueError('Unsupported proposal')
+        # Reuse the state operation validators; version and id are set at confirmation.
+        Operation.validate_python({**self.change, 'expected_version': 1, 'operation_id': self.operation_id})
+        return self
+
+
+class DecideProposal(StrictModel):
+    operation_id: str = Field(min_length=36, max_length=36)
+    decision: Literal['accept', 'already_done', 'reject']
+    expected_version: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode='after')
+    def version_for_accept(self):
+        _uuid(self.operation_id)
+        if (self.decision == 'accept') != (self.expected_version is not None):
+            raise ValueError('expected_version is required to accept, and only then')
+        return self
+
+
+class CreateNote(StrictModel):
+    operation_id: str = Field(min_length=36, max_length=36)
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=8000)
+    visibility: Literal['private', 'party'] = 'private'
+
+    @model_validator(mode='after')
+    def canonical(self):
+        _uuid(self.operation_id)
+        return self
+
+
+class RollRequest(StrictModel):
+    operation_id: str = Field(min_length=36, max_length=36)
+    check: str = Field(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$')
+    mode: Literal['auto', 'manual']
+    natural: int | None = Field(default=None, ge=1, le=20)
+
+    @model_validator(mode='after')
+    def manual_result(self):
+        _uuid(self.operation_id)
+        if (self.mode == 'manual') != (self.natural is not None):
+            raise ValueError('A manual roll needs the die result, an automatic one must not send it')
+        return self
+
+
+class Proposal(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('character_id', 'operation_id'),)
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(foreign_key='character.id', index=True)
+    campaign_ref: str
+    proposer_sub: str
+    proposer_source: str
+    operation_id: str
+    request_sha256: str
+    change: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    message: str = ''
+    status: str = 'pending'
+    created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_operation_id: str | None = None
+    decision_sha256: str | None = None
+    applied_version: int | None = None
+
+
+class CharacterNote(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('character_id', 'operation_id'),)
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(foreign_key='character.id', index=True)
+    author_sub: str
+    author_source: str
+    operation_id: str
+    request_sha256: str
+    title: str
+    body: str
+    visibility: str
+    created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class RollReceipt(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint('actor_sub', 'operation_id'),)
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(foreign_key='character.id', index=True)
+    actor_sub: str
+    operation_id: str
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+
+
+def d20_total(natural, modifier):
+    """The modifier is always added by the server, whichever way the die was rolled."""
+    return {'natural': natural, 'modifier': modifier, 'total': natural + modifier,
+            'crit': {20: 'crit', 1: 'fumble'}.get(natural)}
+
+
+class TableFlow:
+    """Mixed into CharacterRepository; relies on its authorization and state helpers."""
+
+    def _init_table_flow(self):
+        SQLModel.metadata.create_all(self.engine, tables=[Proposal.__table__, CharacterNote.__table__,
+                                                          RollReceipt.__table__])
+
+    @staticmethod
+    def proposal_view(row):
+        return {'id': row.id, 'character_id': row.character_id, 'campaign_ref': row.campaign_ref,
+                'proposer_source': row.proposer_source, 'change': deepcopy(row.change), 'message': row.message,
+                'status': row.status, 'created_at': row.created_at.isoformat(),
+                'decided_at': row.decided_at.isoformat() if row.decided_at else None,
+                'applied_version': row.applied_version}
+
+    def _gm(self, session, character_id, principal):
+        character, actor, source = self._state_owned(session, character_id, principal, 'characters:state')
+        if source not in GM_SOURCES:
+            raise PermissionError('Forbidden')
+        return character, actor, source
+
+    def propose(self, principal, character_id, value):
+        request_hash = self._digest({'kind': 'proposal', **value.model_dump()})
+        with Session(self.engine) as session:
+            character, actor, source = self._gm(session, character_id, principal)
+            previous = session.exec(select(Proposal).where(Proposal.character_id == character_id,
+                                                           Proposal.operation_id == value.operation_id)).first()
+            if previous:
+                if previous.proposer_sub != actor or previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                return self.proposal_view(previous)
+            row = Proposal(id='proposal/' + str(uuid4()), character_id=character_id,
+                           campaign_ref=character.campaign_ref, proposer_sub=actor, proposer_source=source,
+                           operation_id=value.operation_id, request_sha256=request_hash,
+                           change=deepcopy(value.change), message=value.message)
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return self.proposal_view(row)
+
+    def proposals(self, principal, character_id, request_id, *, status=None, limit=50, offset=0):
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            query = select(Proposal).where(Proposal.character_id == character_id)
+            if status is not None:
+                query = query.where(Proposal.status == status)
+            rows = session.exec(query.order_by(Proposal.created_at, Proposal.id)).all()
+            return {'items': [self.proposal_view(row) for row in rows[offset:offset + limit]],
+                    'total': len(rows), 'limit': limit, 'offset': offset}
+
+    def decide(self, principal, character_id, proposal_id, value, catalog):
+        decision_hash = self._digest({'kind': 'proposal_decision', 'proposal': proposal_id, **value.model_dump()})
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:state')
+            if source != 'player':
+                raise PermissionError('Forbidden')
+            row = session.get(Proposal, proposal_id)
+            if row is None or row.character_id != character_id:
+                raise LookupError('Not found')
+            if row.status != 'pending':
+                # Replay of the same decision returns the closed proposal; anything else conflicts.
+                if row.decision_operation_id != value.operation_id or row.decision_sha256 != decision_hash:
+                    raise VersionConflict('Proposal already closed')
+                return self.proposal_view(row)
+            if row.campaign_ref != character.campaign_ref:
+                raise VersionConflict('Proposal from another campaign')
+        status = {'accept': 'applied', 'already_done': 'already_done', 'reject': 'rejected'}[value.decision]
+        values = dict(status=status, decided_by=actor, decision_operation_id=value.operation_id,
+                      decision_sha256=decision_hash)
+
+        def close(session, applied_version=None):
+            closed = session.execute(update(Proposal).where(Proposal.id == proposal_id,
+                                                            Proposal.status == 'pending').values(
+                decided_at=datetime.now(timezone.utc), applied_version=applied_version, **values))
+            if closed.rowcount != 1:
+                raise VersionConflict('Proposal already closed')
+
+        if value.decision == 'accept':
+            operation = {**row.change, 'expected_version': value.expected_version,
+                         'operation_id': value.operation_id}
+            self.operate(principal, character_id, operation, catalog,
+                         before_commit=lambda session, character, source: close(session, character.version))
+        else:
+            with Session(self.engine) as session:
+                close(session)
+                session.commit()
+        with Session(self.engine) as session:
+            row = session.get(Proposal, proposal_id)
+            if row.decision_operation_id != value.operation_id:
+                # An accepted change replayed from an earlier, differently closed proposal.
+                raise VersionConflict('Proposal already closed')
+            return self.proposal_view(row)
+
+    @staticmethod
+    def note_view(row):
+        return {'id': row.id, 'character_id': row.character_id, 'author_source': row.author_source,
+                'title': row.title, 'body': row.body, 'visibility': row.visibility,
+                'created_at': row.created_at.isoformat()}
+
+    def add_note(self, principal, character_id, value):
+        request_hash = self._digest({'kind': 'note', **value.model_dump()})
+        with Session(self.engine) as session:
+            _, actor, source = self._gm(session, character_id, principal)
+            previous = session.exec(select(CharacterNote).where(CharacterNote.character_id == character_id,
+                                                                CharacterNote.operation_id == value.operation_id)).first()
+            if previous:
+                if previous.author_sub != actor or previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                return self.note_view(previous)
+            row = CharacterNote(id='note/' + str(uuid4()), character_id=character_id, author_sub=actor,
+                                author_source=source, operation_id=value.operation_id,
+                                request_sha256=request_hash, title=value.title, body=value.body,
+                                visibility=value.visibility)
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return self.note_view(row)
+
+    def notes(self, principal, character_id, request_id, *, limit=50, offset=0):
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            query = select(CharacterNote).where(CharacterNote.character_id == character_id)
+            if permission != 'full':
+                # Other campaign players only read what the GM shared with the whole party.
+                query = query.where(CharacterNote.visibility == 'party')
+            rows = session.exec(query.order_by(CharacterNote.created_at, CharacterNote.id)).all()
+            return {'items': [self.note_view(row) for row in rows[offset:offset + limit]],
+                    'total': len(rows), 'limit': limit, 'offset': offset}
+
+    def roll(self, principal, character_id, value, request_id, *, randbelow=None):
+        from .checks import check_bonus
+        actor = principal.get('sub') if isinstance(principal, dict) else None
+        request_hash = self._digest({'kind': 'roll', 'character': character_id, **value.model_dump()})
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            previous = session.exec(select(RollReceipt).where(RollReceipt.actor_sub == actor,
+                                                              RollReceipt.operation_id == value.operation_id)).first()
+            if previous:
+                if previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                return deepcopy(previous.result)
+            bonus = check_bonus(character, self.combat_catalog(character), value.check)
+            if bonus['bonus'] is None:
+                raise UnsupportedMechanics(bonus['unavailable'])
+            natural = value.natural if value.mode == 'manual' else (randbelow or secrets.randbelow)(20) + 1
+            result = {'id': 'roll/' + str(uuid4()), 'character_id': character_id, 'check': value.check,
+                      'mode': value.mode, 'die': 'd20', **d20_total(natural, bonus['bonus']),
+                      'character_version': character.version, 'sources': bonus['sources'],
+                      'license': bonus['license'], 'attribution': bonus['attribution']}
+            session.add(RollReceipt(id=result['id'], character_id=character_id, actor_sub=actor,
+                                    operation_id=value.operation_id, request_sha256=request_hash, result=result))
+            session.commit()
+            return deepcopy(result)

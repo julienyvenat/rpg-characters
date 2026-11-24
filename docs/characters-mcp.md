@@ -29,8 +29,12 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `apply_damage`, `heal`, `spend_slot`, `add_condition`, `rest` : opérations
   d'état avec UUID de fiche, expected_version et operation_id UUID explicites.
 - `equip_item`, `get_inventory`, `get_history`, `export_character`.
-- `check_bonus` : initiative, `ability/<a>`, `save/<a>` (REST `/check-bonus`) ;
-  `skill/*` indisponible faute de table compétence→caractéristique.
+- `check_bonus` : initiative, `ability/<a>`, `save/<a>`, `skill/<compétence>`
+  (REST `/check-bonus`).
+- `propose_change`, `list_proposals`, `decide_proposal` : le MJ propose, le joueur
+  accepte, répond « déjà fait » ou refuse ([flux de table](character-table-flow.md)).
+- `add_character_note`, `list_character_notes` : informations du MJ (onglet Histoire).
+- `roll_check` : jet de d20 automatique ou saisi, modificateur ajouté par le serveur.
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
 
 Tous les outils privés exigent les scopes REST correspondants. La campagne

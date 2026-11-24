@@ -410,17 +410,20 @@ class StateHistory(ProgressionHistory):
                 raise UnsupportedMechanics('campaign_rollback')
         return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
 
-    def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None):
+    def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None,
+                before_commit=None):
         lang = catalog.get('lang', 'en')
         try:
-            return self._operate(principal, character_id, value, catalog, server_context, require_sources)
+            return self._operate(principal, character_id, value, catalog, server_context, require_sources,
+                                 before_commit)
         except ValidationError:
             raise CreationValidationError([{
                 'code': 'invalid_state_operation', 'path': 'operation',
                 'message': 'Invalid state operation.' if lang == 'en' else 'Opération d’état invalide.',
             }]) from None
 
-    def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None):
+    def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None,
+                 before_commit=None):
         request = Operation.validate_python(value)
         operation = request.operation()
         payload = request.model_dump()
@@ -490,5 +493,8 @@ class StateHistory(ProgressionHistory):
                                               started_at=evidence['trusted']['started_at'],
                                               ended_at=evidence['trusted']['ended_at']))
             result = self._payload(character) | {'id': character_id, 'version': character.version}
+            if before_commit is not None:
+                # Same transaction: a linked record (GM proposal) closes with the revision or not at all.
+                before_commit(session, character, actor_source)
             session.commit()
             return result

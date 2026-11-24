@@ -11,6 +11,8 @@ les tickets du vault liés par `.ai/project_memory`. Dépôt local sans remote.
 
 Paramètres d’initiative et de marche privés, couverture et indisponibilités : [contrat combat](docs/combat-snapshot.md).
 
+Propositions du MJ confirmées par le joueur, informations d’histoire et jets de d20 (auto ou vrais dés) : [flux de table](docs/character-table-flow.md).
+
 Création privée sans univers, création/rattachement en campagne et grants serveur : [contrat campagne](docs/campaign-binding.md).
 
 ## Identité (rpg-kit)

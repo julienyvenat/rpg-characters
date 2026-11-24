@@ -1,0 +1,12 @@
+{% extends 'base.html' %}{% block title %}{{ character.name }} · {{ check_label }}{% endblock %}
+{% block content %}{% include 'character_nav.html' %}
+<section class="roll-screen"><h2 class="tab-title">{{ check_label }}</h2>
+{% if result %}<div class="roll-result{{ ' crit' if result.crit == 'crit' else ' fumble' if result.crit == 'fumble' else '' }}" role="status"><p class="die">{{ result.natural }}</p><p>{{ signed(result.modifier) }} <span class="muted">{{ t.modifier_added }}</span></p><p class="total">{{ t.total }} <strong data-field="total">{{ result.total }}</strong></p>{% if result.crit %}<p><strong>{{ t[result.crit] }}</strong></p>{% endif %}<p class="muted">{{ t['dice_' + result.mode] }}</p></div>{% endif %}
+{% if bonus.bonus is none %}<p class="error" role="alert">{{ t.unavailable_bonus }}</p>{% else %}
+<p class="modifier">{{ t.modifier }} <strong>{{ signed(bonus.bonus) }}</strong> · <span class="muted">{{ t.modifier_added }}</span></p>
+<form class="dice-mode no-print" method="post" action="/characters/{{ ident }}/dice-mode?lang={{ lang }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="check" value="{{ check }}"><span>{{ t.dice_mode }}</span>{% for mode in ['auto', 'manual'] %}<button name="mode" value="{{ mode }}" class="{{ 'toggle on' if dice_mode == mode else 'toggle' }}" aria-pressed="{{ 'true' if dice_mode == mode else 'false' }}">{{ t['dice_' + mode] }}</button>{% endfor %}</form>
+<form id="roll" method="post" action="/characters/{{ ident }}/roll?lang={{ lang }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ new_operation_id() }}"><input type="hidden" name="check" value="{{ check }}"><input type="hidden" name="mode" value="{{ dice_mode }}">
+{% if dice_mode == 'manual' %}<p class="muted">{{ t.roll_manual_note }}</p><label>{{ t.die_result }}<input class="die-input" name="natural" type="number" inputmode="numeric" min="1" max="20" required autofocus></label>{% else %}<p class="muted">{{ t.roll_auto_note }}</p>{% endif %}
+<button class="primary big">🎲 {{ t.roll_again if result else t.roll }}</button></form>{% endif %}
+<a href="/characters/{{ ident }}?lang={{ lang }}">← {{ t.back_sheet }}</a></section>
+{% endblock %}

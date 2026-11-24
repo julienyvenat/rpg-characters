@@ -1,0 +1,12 @@
+{% extends 'base.html' %}{% block title %}{{ character.name }} · {{ t.spells_tab }}{% endblock %}
+{% macro pips(remaining, maximum) %}<span class="pips" role="img" aria-label="{{ remaining }} / {{ maximum }}">{% for index in range(maximum) %}<span class="pip{{ ' on' if index < remaining else '' }}"></span>{% endfor %}</span>{% endmacro %}
+{% block content %}{% include 'character_nav.html' %}<h2 class="tab-title">{{ t.spells_tab }}</h2>
+{% if magic.class_resources or magic.slots or magic.pact %}<section><h2>{{ t.class_resources }}</h2><ul class="resources">
+{% for slot in magic.slots %}<li><span>{{ t.spell_slots }} · {{ t.spell_level }} {{ slot.level }}</span>{{ pips(slot.remaining, slot.maximum) }}</li>{% endfor %}
+{% if magic.pact %}<li><span>{{ t.pact }} · {{ t.spell_level }} {{ magic.pact.level }}</span>{{ pips(magic.pact.remaining, magic.pact.maximum) }}</li>{% endif %}
+{% for resource in magic.class_resources %}<li><span>{{ label(resource.ref, labels) }}</span>{% if resource.maximum is not none and resource.maximum <= 20 %}{{ pips(resource.remaining, resource.maximum) }}{% else %}<strong>{{ resource.remaining }}</strong>{% endif %}</li>{% endfor %}
+</ul><a class="no-print" href="/characters/{{ ident }}/resources?lang={{ lang }}">{{ t.manage_resources }} →</a></section>{% endif %}
+<section><h2>{{ t.prepared_by_level }}</h2>{% for level, refs in magic.spell_levels %}<h3>{% if level == 0 %}{{ t.cantrip_level }}{% elif level == 99 %}—{% else %}{{ t.spell_level }} {{ level }}{% endif %}</h3><ul class="spells">{% for ref in refs %}<li><a href="{{ rules_origin }}/{{ character.edition_id }}/{{ ref }}?lang={{ lang }}" hx-boost="false" rel="noopener">{{ label(ref, labels) }}</a></li>{% endfor %}</ul>{% else %}<p>—</p>{% endfor %}</section>
+<section><h2>{{ t.features }}</h2>{% for group in magic.features %}<h3>{{ label(group.class_ref, labels) }}</h3><ul class="tags">{% for feature in group.features %}<li>{{ feature.replace('-', ' ').replace('_', ' ')|capitalize }}</li>{% endfor %}</ul>{% endfor %}
+{% if magic.feats %}<h3>{{ t.feats }}</h3><ul class="tags">{% for ref in magic.feats %}<li><a href="{{ rules_origin }}/{{ character.edition_id }}/{{ ref }}?lang={{ lang }}" hx-boost="false" rel="noopener">{{ label(ref, labels) }}</a></li>{% endfor %}</ul>{% endif %}</section>
+{% endblock %}

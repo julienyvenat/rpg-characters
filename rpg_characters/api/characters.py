@@ -17,6 +17,7 @@ from rpg_characters.core.media import PortraitMedia
 from rpg_characters.core.progression_history import LevelUp
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
 from rpg_characters.core.sso import csrf
+from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
 
 
 def register_characters(app, settings, rules, *, access=None, media_transport=None):
@@ -119,6 +120,10 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def check_bonus(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$'),
                     lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.check_bonus(principal, 'character/' + str(ident), check, request.state.request_id)
+
+    @app.get('/api/v1/characters/{ident}/check-bonuses')
+    def check_bonuses(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        return repository.check_bonuses(principal, 'character/' + str(ident), request.state.request_id)
 
     @app.patch('/api/v1/characters/{ident}')
     def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
@@ -227,6 +232,38 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                 items.append(item)
             return {'items': items,
                     'total': len(rows), 'limit': limit, 'offset': offset}
+
+    @app.post('/api/v1/characters/{ident}/proposals', status_code=201)
+    def propose(request: Request, ident: UUID, value: CreateProposal, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        # Campaign GM (human or service) only; nothing changes until the owner decides.
+        return repository.propose(principal, 'character/' + str(ident), value)
+
+    @app.get('/api/v1/characters/{ident}/proposals')
+    def proposals(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+                  status: Literal['pending', 'applied', 'already_done', 'rejected'] | None = None,
+                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):
+        return repository.proposals(principal, 'character/' + str(ident), request.state.request_id,
+                                    status=status, limit=limit, offset=offset)
+
+    @app.post('/api/v1/characters/{ident}/proposals/{proposal}/decision')
+    def decide(request: Request, ident: UUID, proposal: UUID, value: DecideProposal,
+               lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        version = authorize(request, principal, ident, 'characters:state')
+        return repository.decide(principal, 'character/' + str(ident), 'proposal/' + str(proposal), value,
+                                 snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/notes', status_code=201)
+    def add_note(request: Request, ident: UUID, value: CreateNote, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        return repository.add_note(principal, 'character/' + str(ident), value)
+
+    @app.get('/api/v1/characters/{ident}/notes')
+    def notes(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+              limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):
+        return repository.notes(principal, 'character/' + str(ident), request.state.request_id, limit=limit, offset=offset)
+
+    @app.post('/api/v1/characters/{ident}/rolls', status_code=201)
+    def roll(request: Request, ident: UUID, value: RollRequest, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        return repository.roll(principal, 'character/' + str(ident), value, request.state.request_id)
 
     @app.get('/api/v1/characters/{ident}/export')
     def export(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):

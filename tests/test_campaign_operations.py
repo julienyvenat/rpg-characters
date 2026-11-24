@@ -139,7 +139,8 @@ def test_check_bonus_is_computed_from_pinned_catalogue_for_owner_and_gm_only(api
     assert ask('save/dexterity').json()['bonus'] == mod('dexterity')
     assert ask('initiative').json()['bonus'] == mod('dexterity')
     skill = ask('skill/perception').json()
-    assert skill['bonus'] is None and skill['unavailable'] == 'missing_skill_ability_rule'
+    trained = 'perception' in char['data']['progression']['skill_proficiencies']
+    assert skill['bonus'] == mod('wisdom') + (proficiency if trained else 0) and skill['ability'] == 'wisdom'
     assert ask('ability/luck').json()['unavailable'] == 'unknown_check'
     assert ask('../etc').status_code == 422
     assert ask('ability/strength', gm(token)).json()['bonus'] == mod('strength')
