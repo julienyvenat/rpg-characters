@@ -15,10 +15,61 @@ Positive = Annotated[int, Field(ge=1, le=1000000)]
 Reference = Annotated[str, Field(min_length=1, max_length=128)]
 
 
+class CodexItemSnapshot(StrictModel):
+    id: str = Field(pattern=r'^item/[a-z0-9]+(?:[-_][a-z0-9]+)*$')
+    universe_id: str = Field(pattern=r'^universe/[a-z0-9]+(?:[-_][a-z0-9]+)*$')
+    category: str = Field(min_length=1, max_length=100)
+    rules_ref: str | None = Field(default=None, pattern=r'^rules:(equipment|magic_item)/[a-z0-9]+(?:[-_][a-z0-9]+)*$')
+
+
 class GameItem(StrictModel):
     ref: Reference
     quantity: Positive
     equipped: bool = False
+    binding: Literal['free', 'quest', 'bound'] = 'free'
+    instance_id: str | None = Field(default=None, max_length=36)
+    codex_item: CodexItemSnapshot | None = None
+
+    @model_validator(mode='after')
+    def identity(self):
+        if self.binding != 'free' and (self.instance_id is None or self.quantity != 1):
+            raise ValueError('A marked item must have one instance')
+        if self.instance_id is not None and self.quantity != 1:
+            raise ValueError('An item instance has quantity one')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        if self.ref.startswith('codex:item/'):
+            if self.codex_item is None or self.codex_item.id != self.ref.removeprefix('codex:'):
+                raise ValueError('Missing codex item snapshot')
+        elif self.codex_item is not None:
+            raise ValueError('Unexpected codex item snapshot')
+        return self
+
+    @model_serializer(mode='wrap')
+    def compact_legacy(self, handler):
+        value = handler(self)
+        if value['binding'] == 'free':
+            value.pop('binding')
+        if value['instance_id'] is None:
+            value.pop('instance_id')
+        if value['codex_item'] is None:
+            value.pop('codex_item')
+        return value
+
+
+class GameAbility(StrictModel):
+    ref: Reference
+    source: Literal['rules', 'codex']
+    granted_by: str = Field(min_length=5, max_length=128)
+    max_uses: int | None = Field(default=None, ge=1, le=1000)
+    recharge: Literal['short_rest', 'long_rest', 'none'] | None = None
+    spent: Count = 0
+
+    @model_validator(mode='after')
+    def valid_usage(self):
+        if (self.max_uses is None) != (self.recharge is None):
+            raise ValueError('Incomplete ability usage')
+        return self
 
 
 class SpentCounters(StrictModel):
@@ -36,7 +87,7 @@ class SpentCounters(StrictModel):
 
 
 class GameState(StrictModel):
-    schema_version: Literal['1', '2'] = '1'
+    schema_version: Literal['1', '2', '3'] = '1'
     spent: SpentCounters | None = None
     hp_current: Count
     hp_temporary: Count = 0
@@ -47,23 +98,33 @@ class GameState(StrictModel):
     exhaustion: Count = 0
     class_resources: dict[Reference, Count] = Field(default_factory=dict, max_length=128)
     inventory: list[GameItem] = Field(default_factory=list, max_length=200)
+    abilities: list[GameAbility] = Field(default_factory=list, max_length=128)
+    ability_debts: dict[Reference, Count] = Field(default_factory=dict, max_length=128)
 
     @model_serializer(mode='wrap')
     def preserve_legacy_format(self, handler):
         value = handler(self)
         if self.schema_version == '1':
             value.pop('spent', None)
+        if self.schema_version in ('1', '2'):
+            value.pop('abilities', None)
+            value.pop('ability_debts', None)
         return value
 
     @model_validator(mode='after')
     def distinct(self):
-        if (self.schema_version == '2') != (self.spent is not None):
+        if (self.schema_version in ('2', '3')) != (self.spent is not None):
             raise ValueError('Invalid versioned spent counters')
         if type(self.exhaustion) is not int:
             raise ValueError('Invalid exhaustion')
-        for refs in (self.conditions, [item.ref for item in self.inventory]):
+        for refs in (self.conditions, [(item.ref, item.instance_id) for item in self.inventory],
+                     [ability.ref for ability in self.abilities]):
             if len(refs) != len(set(refs)):
                 raise ValueError('Duplicate state reference')
+        if self.schema_version != '3' and (self.abilities or self.ability_debts):
+            raise ValueError('Abilities require schema 3')
+        if any(self.ability_debts.get(ability.ref, 0) != ability.spent for ability in self.abilities):
+            raise ValueError('Ability debt mismatch')
         return self
 
 
@@ -97,6 +158,72 @@ class EquipOperation(Mutation):
     kind: Literal['equip']
     ref: Reference
     equipped: bool
+    instance_id: str | None = Field(default=None, max_length=36)
+
+    @model_validator(mode='after')
+    def valid_instance(self):
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        return self
+
+
+class AbilityOperation(Mutation):
+    kind: Literal['grant_ability', 'use_ability', 'remove_ability', 'restore_ability']
+    ref: Reference
+    amount: Positive = 1
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def fields(self):
+        if self.kind in ('grant_ability', 'remove_ability', 'restore_ability') and self.amount != 1:
+            raise ValueError('Invalid ability amount')
+        if self.kind == 'restore_ability' and not self.reason:
+            raise ValueError('Restoration reason required')
+        return self
+
+
+class ItemGrantOperation(Mutation):
+    kind: Literal['grant_item', 'confiscate_item']
+    ref: Reference
+    quantity: Positive = 1
+    binding: Literal['free', 'quest', 'bound'] = 'free'
+    instance_id: str | None = Field(default=None, max_length=36)
+    reason: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def identity(self):
+        if self.binding != 'free' and (self.instance_id is None or self.quantity != 1):
+            raise ValueError('Marked item requires a single instance')
+        if self.instance_id is not None and self.quantity != 1:
+            raise ValueError('Instance quantity must be one')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        return self
+
+
+class TransferLeg(Mutation):
+    kind: Literal['gift_out', 'gift_in', 'force_out', 'force_in']
+    peer_character: str = Field(pattern=r'^character/[0-9a-f-]{36}$')
+    ref: Reference
+    quantity: Positive = 1
+    binding: Literal['free', 'quest', 'bound'] = 'free'
+    instance_id: str | None = Field(default=None, max_length=36)
+    codex_item: CodexItemSnapshot | None = None
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+    reverses_operation_id: str | None = Field(default=None, min_length=36, max_length=36)
+    approval_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+
+    @model_validator(mode='after')
+    def identity(self):
+        if self.binding != 'free' and (self.instance_id is None or self.quantity != 1):
+            raise ValueError('Marked item requires one instance')
+        if self.instance_id is not None and self.quantity != 1:
+            raise ValueError('An instance cannot be stacked')
+        if self.instance_id is not None and self.instance_id != str(UUID(self.instance_id)):
+            raise ValueError('Invalid instance identifier')
+        if self.kind.startswith('force_') and not self.reason:
+            raise ValueError('Forced transfer requires reason')
+        return self
 
 
 class StateAdapter:
@@ -110,8 +237,17 @@ class StateAdapter:
         self.catalog = progression_adapter.catalog
         self.game = self.rules.get('game_state')
 
-    def item(self, ref):
-        base, _, variant = ref.partition('#')
+    def item(self, ref, slot=None):
+        if ref.startswith('codex:item/'):
+            if not isinstance(slot, dict):
+                raise ValueError('Missing codex item snapshot')
+            snapshot = CodexItemSnapshot.model_validate(slot.get('codex_item'))
+            if snapshot.id != ref.removeprefix('codex:'):
+                raise ValueError('Invalid codex item snapshot')
+            if snapshot.rules_ref and snapshot.rules_ref.startswith('rules:equipment/'):
+                return self.item(snapshot.rules_ref.removeprefix('rules:'))
+            return {'category': 'other'}
+        base, _, variant = ref.removeprefix('rules:').partition('#')
         item = self.entities.get(base)
         if not item or item['type'] != 'equipment':
             raise ValueError('Unknown item')
@@ -172,7 +308,7 @@ class StateAdapter:
             effect = exhaustion_effects(self.catalog, state.exhaustion)
             if effect['dead'] and state.hp_current != 0:
                 raise ValueError('Dead character has hit points')
-        if state.schema_version == '2':
+        if state.schema_version in ('2', '3'):
             if self.game is None:
                 raise UnsupportedMechanics('spent_counter_rules')
             spent = state.spent
@@ -195,7 +331,7 @@ class StateAdapter:
         armors = shields = 0
         training = self.armor_training()
         for slot in state.inventory:
-            item = self.item(slot.ref)
+            item = self.item(slot.ref, slot.model_dump(mode='json'))
             if slot.equipped and item['category'] == 'armor':
                 category = item['armor_category']
                 if category not in training:
@@ -206,11 +342,11 @@ class StateAdapter:
                     armors += 1
         if armors > 1 or shields > 1:
             raise ValueError('Only one armor and shield may be equipped')
-        return state.model_dump()
+        return state.model_dump(mode='json')
 
     def remaining(self, state):
         """Debt survives missing/shrunken pools; only audited recovery clears it."""
-        if state['schema_version'] != '2':
+        if state['schema_version'] not in ('2', '3'):
             return state
         spent = state['spent']
         state['hp_current'] = max(0, self.derived['hit_points'] - spent['hp_damage'])
@@ -268,7 +404,7 @@ class StateAdapter:
     def reconcile(self, value, previous):
         """Preserve spent resources and damage while adopting validated maxima."""
         state = previous.validate(value)
-        if state['schema_version'] == '2':
+        if state['schema_version'] in ('2', '3'):
             # HP are a real bounded counter, unlike discrete resource uses.
             # Keep current HP across level changes; never hide negative HP or
             # heal merely because a maximum grows or an old level is restored.
@@ -297,11 +433,11 @@ class StateAdapter:
             }
         if self.game and exhaustion_effects(self.catalog, state['exhaustion'])['dead']:
             state['hp_current'] = 0
-            if state['schema_version'] == '2':
+            if state['schema_version'] in ('2', '3'):
                 state['spent']['hp_damage'] = self.derived['hit_points']
         training = self.armor_training()
         for item in state['inventory']:
-            data = self.item(item['ref'])
+            data = self.item(item['ref'], item)
             if item['equipped'] and data['category'] == 'armor' and data['armor_category'] not in training:
                 item['equipped'] = False
         return self.validate(state)
@@ -395,6 +531,39 @@ class StateAdapter:
                     if recharge and level >= recharge.get('minimum_class_level', 1):
                         spent['class_resources'][ref] = (0 if recharge['amount'] == 'all' else
                             max(0, spent['class_resources'].get(ref, 0) - recharge['amount']))
+            for ability in state.get('abilities', []):
+                if ability['recharge'] == kind or (kind == 'long_rest' and ability['recharge'] == 'short_rest'):
+                    ability['spent'] = 0
+                    state['ability_debts'][ability['ref']] = 0
+        elif kind in ('grant_ability', 'use_ability', 'remove_ability', 'restore_ability'):
+            ability = next((row for row in state.get('abilities', []) if row['ref'] == request.ref), None)
+            if kind == 'grant_ability':
+                if ability is not None:
+                    raise ValueError('Ability already granted')
+                if not isinstance(evidence, dict) or set(evidence) != {'ability'}:
+                    raise ValueError('Missing ability source')
+                granted = GameAbility.model_validate(evidence['ability']).model_dump()
+                if granted['ref'] != request.ref:
+                    raise ValueError('Wrong ability source')
+                state['schema_version'] = '3'
+                state.setdefault('ability_debts', {})
+                granted['spent'] = state['ability_debts'].get(request.ref, 0)
+                state['ability_debts'][request.ref] = granted['spent']
+                state.setdefault('abilities', []).append(granted)
+                state['abilities'].sort(key=lambda row: row['ref'])
+            elif ability is None:
+                raise ValueError('Ability not granted')
+            elif kind == 'use_ability':
+                if ability['max_uses'] is not None and ability['spent'] + request.amount > ability['max_uses']:
+                    raise ValueError('Insufficient ability uses')
+                if ability['max_uses'] is not None:
+                    ability['spent'] += request.amount
+                    state['ability_debts'][request.ref] = ability['spent']
+            elif kind == 'remove_ability':
+                state['abilities'].remove(ability)
+            else:
+                ability['spent'] = 0
+                state['ability_debts'][request.ref] = 0
         elif kind == 'damage':
             absorbed = min(request.amount, state['hp_temporary'])
             state['hp_temporary'] -= absorbed
@@ -431,9 +600,59 @@ class StateAdapter:
                 if request.ref not in state['conditions']:
                     raise ValueError('Condition not present')
                 state['conditions'].remove(request.ref)
+        elif kind in ('grant_item', 'confiscate_item', 'gift_out', 'gift_in', 'force_out', 'force_in'):
+            snapshot = None
+            if request.ref.startswith('codex:item/'):
+                if kind == 'grant_item':
+                    if not isinstance(evidence, dict) or set(evidence) != {'codex_item'}:
+                        raise ValueError('Missing codex item evidence')
+                    snapshot = CodexItemSnapshot.model_validate(evidence['codex_item']).model_dump()
+                elif kind in ('gift_in', 'force_in'):
+                    snapshot = request.codex_item.model_dump() if request.codex_item else None
+            else:
+                self.item(request.ref)
+            instance = str(request.instance_id) if request.instance_id is not None else None
+            slot = next((row for row in state['inventory'] if row['ref'] == request.ref
+                         and row.get('instance_id') == instance), None)
+            outgoing = kind in ('confiscate_item', 'gift_out', 'force_out')
+            if outgoing:
+                if slot is None or slot.get('binding', 'free') != request.binding or slot['quantity'] < request.quantity:
+                    raise ValueError('Item not available')
+                slot['quantity'] -= request.quantity
+                slot['equipped'] = False
+                if slot['quantity'] == 0:
+                    state['inventory'].remove(slot)
+            else:
+                if instance is not None and slot is not None:
+                    raise ValueError('Instance already held')
+                if slot is not None:
+                    if slot.get('binding', 'free') != request.binding:
+                        raise ValueError('Item binding mismatch')
+                    if request.ref.startswith('codex:item/') and slot.get('codex_item') != snapshot:
+                        raise ValueError('Codex item snapshot changed')
+                    slot['quantity'] += request.quantity
+                else:
+                    item = {'ref': request.ref, 'quantity': request.quantity, 'equipped': False}
+                    if request.binding != 'free':
+                        item['binding'] = request.binding
+                    if instance is not None:
+                        item['instance_id'] = instance
+                    if request.ref.startswith('codex:item/'):
+                        if snapshot is None or snapshot['id'] != request.ref.removeprefix('codex:'):
+                            raise ValueError('Invalid codex item evidence')
+                        item['codex_item'] = snapshot
+                    state['inventory'].append(item)
+                state['inventory'].sort(key=lambda row: (row['ref'], row.get('instance_id') or ''))
+            if state['schema_version'] == '2':
+                state['schema_version'] = '3'
+                state['abilities'] = []
+                state['ability_debts'] = {}
         elif kind in ('add_item', 'remove_item', 'equip'):
-            self.item(request.ref)
-            slot = next((item for item in state['inventory'] if item['ref'] == request.ref), None)
+            if kind != 'equip':
+                self.item(request.ref)
+            slot = next((item for item in state['inventory'] if item['ref'] == request.ref
+                         and item.get('instance_id') == (request.instance_id if kind == 'equip' else None)
+                         and (kind == 'equip' or item.get('binding', 'free') == 'free')), None)
             if kind == 'add_item':
                 if slot:
                     slot['quantity'] += request.quantity
@@ -444,6 +663,7 @@ class StateAdapter:
                 if slot is None:
                     raise ValueError('Item not present')
                 if kind == 'equip':
+                    self.item(request.ref, slot)
                     slot['equipped'] = request.equipped
                 else:
                     if slot['quantity'] < request.quantity:
@@ -478,6 +698,7 @@ class HitDieOperation(Mutation):
 
 
 Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
-                                  InventoryOperation | EquipOperation | ResourceOperation |
+                                  InventoryOperation | EquipOperation | AbilityOperation | ItemGrantOperation |
+                                  TransferLeg | ResourceOperation |
                                   ExhaustionOperation | RestOperation | HitDieOperation,
                                   Field(discriminator='kind')])

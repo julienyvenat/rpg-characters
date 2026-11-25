@@ -1,0 +1,14 @@
+{% extends 'base.html' %}{% block content %}
+<h1>{{ t.portrait_job }}</h1><p>{{ character.name }}</p>
+{% if job.status == 'done' and asset_ref and profile_owner %}
+<p>{{ t.portrait_current }} : {{ asset_ref }}</p>
+<form method="post" action="/characters/{{ ident }}/portrait?lang={{ lang }}">
+<input name="csrf_token" type="hidden" value="{{ csrf_token }}">
+<input name="operation_id" type="hidden" value="{{ new_operation_id() }}">
+<input name="expected_version" type="hidden" value="{{ character.version }}">
+<input name="asset_ref" type="hidden" value="{{ asset_ref }}">
+<button>{{ t.portrait_associate }}</button></form>
+{% elif job.status == 'failed' %}<p>{{ t.portrait_failed }}</p>
+{% else %}<p>{{ t.portrait_pending }}</p><a href="{{ request.url.path }}?lang={{ lang }}">{{ t.portrait_job }}</a>{% endif %}
+<p><a href="/characters/{{ ident }}?lang={{ lang }}">{{ t.sheet }}</a></p>
+{% endblock %}

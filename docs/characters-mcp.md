@@ -26,6 +26,21 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `list_systems`, `get_character_schema` : capacités/schema/attribution.
 - `create_character`, `list_characters`, `list_party`, `get_character`.
 - `update_choices`, `level_up`, `update_state` : body identique à REST.
+- `detach_character_campaign`, `archive_character` : détachement de campagne et
+  archivage (suppression douce), propriétaire seul, gardes Hub (engagement en
+  session, affectation) fail closed ; voir `characters-rest.md`.
+- `restore_character` : annule l'archivage (REST `POST /characters/{id}/restore`),
+  propriétaire humain seul, version + UUID idempotent ; une fiche de campagne est
+  revalidée auprès du Hub (membre courant, campagne existante, fiche non
+  engagée/affectée) sinon 409/503. Option du corps
+  `detach_if_campaign_invalid: true` (explicite, `false` par défaut) : si le Hub
+  prouve explicitement que la campagne est inutilisable (propriétaire exclu,
+  campagne absente, édition/univers changés), la fiche est restaurée détachée
+  (`detached: true`, `previous_campaign_ref`) ; jamais sur simple panne (503),
+  ni si engagée/affectée ou chargée d'objets/capacités Codex (409). Même réponse
+  et même reçu que REST. La fiche à restaurer se trouve avec
+  `list_characters` et `archived: "only"` (ses seules fiches archivées, résumé
+  avec `version`) ; voir `characters-rest.md`.
 - `apply_damage`, `heal`, `spend_slot`, `add_condition`, `rest` : opérations
   d'état avec UUID de fiche, expected_version et operation_id UUID explicites.
 - `equip_item`, `get_inventory`, `get_history`, `export_character`.
@@ -36,6 +51,11 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `add_character_note`, `list_character_notes` : informations du MJ (onglet Histoire).
 - `roll_check` : jet de d20 automatique ou saisi, modificateur ajouté par le serveur.
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
+- `grant_item`, `transfer_item`, `approve_quest_gift` : octroi/confiscation,
+  don immédiat/force/annulation auditée, approbation préalable d'un don `quest`.
+- `operate_ability`, `get_abilities`, `approve_ability_removal` : capacités et
+  charges, vote humain préalable au retrait. Les outils suivent les mêmes
+  scopes, contrôles Hub frais et contrats de version que REST.
 
 Tous les outils privés exigent les scopes REST correspondants. La campagne
 est un filtre, jamais une preuve de droit. Joueur tiers : projection publique,
@@ -72,9 +92,11 @@ Protocole SDK HTTP réel par socket et stdio par sous-processus ; concordance
 REST, receipts partagés, fresh hub/revocation, scopes, masquage, FR/EN, absence
 de secret, tokenfile relu/FIFO refusé et logs corrélés.
 
-Restent bloqués : détachement/suppression (hub 11), grant/use (codex 14),
-affichage/génération du portrait dans l'interface (outil `set_character_portrait` livré en tâche 15), skill checks (règle manquante).
-Revue indépendante requise avant tout PASS.
+Les capacités et les dons d'objets rules/Codex sont livrés par la tâche 16,
+avec les mêmes droits que REST. `skill/<compétence>` est calculé depuis la table
+compétence → caractéristique épinglée (lots 1–5, `core/checks.py`).
+L'affichage et la génération du portrait relèvent de l'interface ; l'outil
+`set_character_portrait` et les routes de job/image sont disponibles.
 
 Mêmes règles que REST : `rest` refusé au propriétaire et au joueur tiers,
 `initial_hp` est une déclaration MJ non prouvée, un MJ propriétaire de la

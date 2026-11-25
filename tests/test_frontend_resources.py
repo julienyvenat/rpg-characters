@@ -27,8 +27,8 @@ def test_campaign_resources_rest_and_hit_dice_forms(game_api):
     assert 'id="rest"' not in client.get(web + '/resources').text
     login(client, token, sub='user/bob', campaigns={CAMPAIGN: 'gm'})
     form = select_form(client, web + '/resources', 'short')
-    form['values'].update(started_at=['0'], ended_at=['3600'], sleep_seconds=['0'],
-                          light_activity_seconds=['3600'], interruptions=[''])
+    form['values'].update(start_day=['0'],start_hour=['0'],start_minute=['0'],duration_hours=['1'],duration_minutes=['0'],
+                          sleep_hours=['0'],sleep_minutes=['0'],light_hours=['1'],light_minutes=['0'],interruptions=[])
     assert post(client, form['action'], form['values'] | {'owner_sub':['user/bob']}).status_code == 422
     assert post(client, form['action'], form['values']).status_code == 303
     assert post(client, form['action'], form['values']).status_code == 303  # receipt

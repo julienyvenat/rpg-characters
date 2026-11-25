@@ -116,8 +116,38 @@ sans modification automatique de leur univers.
 
 Le formulaire de création permet une campagne optionnelle et un univers
 optionnel ; sans ces deux champs il produit une fiche privée. Ce delta ne clôt
-ni le ticket07 général, ni08, ni les parcours UI complets, ni les contrats de
-transfert/détachement ou de fiche engagée dans une session.
+ni le ticket07 général, ni08, ni les parcours UI complets, ni le contrat de
+transfert ; le détachement et l'archivage sous contrôle de la fiche engagée en
+session, ainsi que la restauration d'une fiche archivée (revalidation de la
+campagne, jamais de fiche restaurée vers une campagne dont le propriétaire est
+exclu), sont décrits dans `characters-rest.md`.
+
+Impasse de la restauration résolue : une fiche archivée garde son `campaign_ref`
+et ne peut être détachée tant qu'elle est archivée ; si la campagne disparaît,
+devient incohérente (édition/univers) ou si le propriétaire en est exclu,
+`restore` était donc refusé sans issue. `restore` accepte maintenant l'option
+explicite `detach_if_campaign_invalid` (propriétaire seul, défaut `false`) :
+sur preuve **explicite** du Hub/Codex (propriétaire non membre, campagne absente
+= 404 après contrôle d'identité réussi, édition/univers différents dans des
+réponses bien formées) la fiche est
+restaurée détachée dans la même transaction (`campaign_ref`, `universe_ref`,
+`portrait_asset` à `null`, comme `detach_campaign`), avec `detached: true` et
+l'ancienne campagne dans la réponse, le reçu et l'historique. Une panne ou une
+réponse ambiguë ou mal formée (corps sans les champs attendus, `id` différent)
+reste un 503 (jamais un détachement), une fiche engagée/affectée ou portant des
+objets/capacités Codex ou marqués reste un 409 (règle de `detach_campaign`
+inchangée). La fiche détachée reste soumise à « une seule campagne » : elle ne
+se ré-associe qu'à la même, si elle redevient valide. Contrat Hub exploité :
+`identity/check` répond `active: false` pour un non-membre (200) mais 403 si le
+service n'est pas alloué ; les lectures de campagne répondent 404 pour une
+campagne absente ou non allouée, d'où la règle « 404 = absence seulement après
+un contrôle d'identité réussi ».
+
+Limite connue (TOCTOU) : la garde « fiche non engagée » interroge le Hub avant
+l'écriture locale, sans verrou côté Hub ; une session ouverte pendant l'appel
+(quelques ms à 5 s) n'est pas détectée. Atténuation : garde rappelée juste avant
+l'UPDATE et compare-and-swap sur la version locale (qui ne couvre pas l'état Hub).
+Détails et conséquences dans `characters-rest.md`.
 
 ## Preuves
 

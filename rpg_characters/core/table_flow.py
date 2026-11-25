@@ -216,7 +216,11 @@ class TableFlow:
         if value.decision == 'accept':
             operation = {**row.change, 'expected_version': value.expected_version,
                          'operation_id': value.operation_id}
-            self.operate(principal, character_id, operation, catalog,
+            # Campaign inventory is otherwise only changed by audited grants/transfers: an item
+            # given or taken by the GM is accepted by the owner alone and audited with the proposal.
+            item = proposal_id if row.change.get('kind') in ('add_item', 'remove_item') else None
+            self.operate(principal, character_id, operation, catalog, require_sources={'player'},
+                         item_proposal=item,
                          before_commit=lambda session, character, source: close(session, character.version))
         else:
             with Session(self.engine) as session:

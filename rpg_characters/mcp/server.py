@@ -16,9 +16,11 @@ from rpg_kit.secrets import read_token_file
 from rpg_characters.core.observability import LOGGER
 
 TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
-         'list_characters', 'list_party', 'get_character', 'set_character_campaign', 'set_character_portrait', 'update_choices', 'level_up',
+         'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
+         'operate_ability', 'get_abilities', 'approve_ability_removal',
+         'grant_item', 'transfer_item', 'approve_quest_gift',
          'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check'}
 
 
@@ -109,7 +111,7 @@ def create_mcp(app, *, transport='http'):
     if transport not in ('http', 'stdio'):
         raise ValueError('Invalid transport')
     bridge = RestBridge(app, transport)
-    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. La progression de campagne reste indisponible. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
+    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. Le propriétaire peut progresser avec level_up ; le MJ déclare les repos avec rest. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
@@ -134,22 +136,36 @@ def create_mcp(app, *, transport='http'):
     async def create_character(body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'create_character', 'POST', '/api/v1/characters', body=body, lang=lang)
 
-    @server.tool(description='Rattacher sa fiche privée à une campagne courante. Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write. Aucun transfert ou détachement.')
+    @server.tool(description='Rattacher sa fiche privée à une campagne courante. Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write. Le détachement a son outil dédié detach_character_campaign.')
     async def set_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'set_character_campaign', 'PATCH', '/api/v1/characters/' + str(ident) + '/campaign', body=body, lang=lang)
+
+    @server.tool(description='Détacher une fiche de sa campagne sous contrôle du verrou de session Hub et des affectations des membres. Propriétaire humain, version et UUID idempotent.')
+    async def detach_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'detach_character_campaign', 'POST', '/api/v1/characters/' + str(ident) + '/campaign/detach', body=body, lang=lang)
+
+    @server.tool(description='Archiver logiquement sa fiche, sans perdre l’historique des transferts ; refus si engagée en session, affectée à un membre Hub ou chargée d’actifs de campagne (objets/capacités Codex, objets marqués). Propriétaire, version et UUID idempotent.')
+    async def archive_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'archive_character', 'DELETE', '/api/v1/characters/' + str(ident), body=body, lang=lang)
+
+    @server.tool(description='Restaurer sa fiche archivée (annule archive_character) ; la retrouver via list_characters archived=only. Propriétaire humain seul, version et UUID idempotent. Fiche de campagne : refus 409/503 si la campagne n’existe plus, si vous n’en êtes plus membre ou si la fiche est engagée/affectée. Option du corps detach_if_campaign_invalid=true (explicite, défaut false) : si le Hub répond explicitement campagne absente, propriétaire non membre ou campagne incohérente, la fiche est restaurée détachée (privée) ; jamais sur simple panne (503) ni si engagée/affectée ou chargée d’objets/capacités Codex (409).')
+    async def restore_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'restore_character', 'POST', '/api/v1/characters/' + str(ident) + '/restore', body=body, lang=lang)
 
     @server.tool(description='Associer un portrait media possédé à sa fiche ; body strict asset_ref/expected_version/operation_id. Preuve media et contrôle de version requis.')
     async def set_character_portrait(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'set_character_portrait', 'PATCH', '/api/v1/characters/' + str(ident) + '/portrait', body=body, lang=lang)
 
-    @server.tool(description='Lister seulement les fiches visibles ; projection publique des autres joueurs avant total/pagination. characters:read.')
+    @server.tool(description='Lister seulement les fiches visibles ; projection publique des autres joueurs avant total/pagination. characters:read. archived=only : vos propres fiches archivées (propriétaire humain seul), résumé avec version pour restore_character.')
     async def list_characters(ctx: Context, campaign_ref: str | None = None, universe_ref: str | None = None,
+                              archived: Literal['exclude', 'only'] = 'exclude',
                               limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
                               offset: Annotated[int, Field(strict=True, ge=0)] = 0,
                               lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         params = {'limit': limit, 'offset': offset}
         if campaign_ref is not None: params['campaign_ref'] = campaign_ref
         if universe_ref is not None: params['universe_ref'] = universe_ref
+        if archived != 'exclude': params['archived'] = archived
         return await bridge.invoke(ctx, 'list_characters', 'GET', '/api/v1/characters', params=params, lang=lang)
 
     @server.tool(description='Lire le groupe d’une campagne explicite, membership courant et projection publique contrôlés ; characters:read. Le total ne révèle aucune fiche invisible.')
@@ -163,6 +179,10 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Lire une fiche par UUID ; propriétaire/MJ complet, joueur tiers public, invisible 404. characters:read.')
     async def get_character(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_character', 'GET', '/api/v1/characters/' + str(ident), lang=lang)
+
+    @server.tool(description='Lire les métadonnées d’autorité courantes, sans état ni catalogue ; lecture complète requise. characters:read.')
+    async def get_character_authority(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_character_authority', 'GET', '/api/v1/characters/' + str(ident) + '/authority', lang=lang)
 
     @server.tool(description='Remplacer les choix avant progression/état ; propriétaire humain characters:write. body REST strict, expected_version/operation_id ; retry autorisé après contrôle hub live.')
     async def update_choices(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
@@ -281,6 +301,37 @@ def create_mcp(app, *, transport='http'):
                             offset: Annotated[int, Field(strict=True, ge=0)] = 0, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_inventory', 'GET', '/api/v1/characters/' + str(ident) + '/inventory',
                                    params={'limit': limit, 'offset': offset}, lang=lang)
+
+    @server.tool(description='Octroyer, utiliser, retirer ou restaurer une capacité. Corps REST strict kind/ref/version/operation_id ; octroi/restauration MJ avec characters:grant, retrait confirmé par le propriétaire, usage characters:state.')
+    async def operate_ability(ident: UUID, body: dict, ctx: Context,
+                              lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'operate_ability', 'POST', '/api/v1/characters/' + str(ident) + '/abilities/operations', body=body, lang=lang)
+
+    @server.tool(description='Lire les capacités privées et leurs charges, propriétaire ou MJ, characters:read.')
+    async def get_abilities(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_abilities', 'GET', '/api/v1/characters/' + str(ident) + '/abilities', lang=lang)
+
+    @server.tool(description='Confirmer un retrait de capacité par le propriétaire ou voter en tant que joueur actif. Corps strict ref/expected_version/operation_id ; aucun service ne vote pour un humain.')
+    async def approve_ability_removal(ident: UUID, body: dict, ctx: Context,
+                                      lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'approve_ability_removal', 'POST',
+                                   '/api/v1/characters/' + str(ident) + '/abilities/removal-approvals', body=body, lang=lang)
+
+    @server.tool(description='Octroyer ou confisquer un objet, avec binding/instance_id pour quest ou bound. MJ characters:grant et motif requis.')
+    async def grant_item(ident: UUID, body: dict, ctx: Context,
+                         lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'grant_item', 'POST', '/api/v1/characters/' + str(ident) + '/inventory/grants', body=body, lang=lang)
+
+    @server.tool(description='Don immédiat entre deux fiches de la même campagne ou transfert forcé MJ ; versions CAS des deux fiches et operation_id UUID requis.')
+    async def transfer_item(ident: UUID, body: dict, ctx: Context,
+                            lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'transfer_item', 'POST', '/api/v1/characters/' + str(ident) + '/inventory/transfers', body=body, lang=lang)
+
+    @server.tool(description='Approuver à l’avance un don immédiat d’objet quest précis ; MJ humain characters:grant, mêmes versions et UUID que le futur don.')
+    async def approve_quest_gift(ident: UUID, body: dict, ctx: Context,
+                                 lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'approve_quest_gift', 'POST',
+                                   '/api/v1/characters/' + str(ident) + '/inventory/quest-gift-approvals', body=body, lang=lang)
 
     @server.tool(description='Lire le journal privé append-only paginé, propriétaire/MJ seulement ; characters:read.')
     async def get_history(ident: UUID, ctx: Context, limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,

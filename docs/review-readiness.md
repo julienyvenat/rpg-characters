@@ -1,5 +1,7 @@
 # Revue indépendante et état de livraison — 2026-10-14
 
+> Archive historique. La revue finale actuelle est `docs/review-11-final.md` (PASS, 2026-10-21) ; les tâches 07 et 08 ont leur verdict dans `docs/review-07-08-final.md`.
+
 Le code livré des tickets 07, 08 et 09 reçoit un **PASS limité** aux fonctions
 ci-dessous. L'objectif complet reste **bloqué** : ces tickets sont incomplets.
 Docker et l'extension du formulaire de profil ont reçu les revues complémentaires
