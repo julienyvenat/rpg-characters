@@ -61,9 +61,10 @@ class RestTransport:
 
     def fetch(self, edition, lang, kind, typ, slug, request_id, version=None):
         path = (f'/api/v1/editions/{edition}/character-mechanics' if kind == 'mechanics' else
+                f'/api/v1/editions/{edition}/resolution' if kind == 'resolution' else
                 f'/api/v1/editions/{edition}/entity-types' if kind == 'types' else
                 f'/api/v1/editions/{edition}/entities/{typ}/{slug}')
-        limit = 2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES
+        limit = 2 * 1024 * 1024 if kind in ('mechanics', 'resolution') else MAX_BYTES
         try:
             with httpx.Client(transport=self.transport, timeout=5, follow_redirects=False, trust_env=False) as client:
                 with client.stream('GET', self.origin + path, params={'lang': lang, **({'version': version} if kind == 'mechanics' and version else {})},
@@ -95,13 +96,14 @@ class McpTransport:
             args = {'edition': edition, 'lang': lang}
             if kind == 'mechanics' and version:
                 args['version'] = version
-            name = 'get_character_mechanics' if kind == 'mechanics' else 'list_entity_types'
+            name = ('get_character_mechanics' if kind == 'mechanics' else
+                    'get_resolution_catalog' if kind == 'resolution' else 'list_entity_types')
             if kind == 'entity':
                 name = 'get_entity'
                 args.update(type=typ, slug_or_name=slug)
             async with httpx2.AsyncClient(timeout=5, follow_redirects=False, trust_env=False,
                                          headers={'X-Request-ID': request_id}) as client:
-                async with streamable_http_client(self.origin + '/mcp', http_client=client, max_sse_event_size=2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES) as (read, write):
+                async with streamable_http_client(self.origin + '/mcp', http_client=client, max_sse_event_size=2 * 1024 * 1024 if kind in ('mechanics', 'resolution') else MAX_BYTES) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         result = await session.call_tool(name, args)
@@ -112,7 +114,7 @@ class McpTransport:
             if result.is_error:
                 code = payload.get('error', {}).get('code') if isinstance(payload, dict) else None
                 raise RulesError('not_found' if code == 'not_found' else 'service_unavailable')
-            encode(payload, 2 * 1024 * 1024 if kind == 'mechanics' else MAX_BYTES)
+            encode(payload, 2 * 1024 * 1024 if kind in ('mechanics', 'resolution') else MAX_BYTES)
             return payload
         except RulesError:
             raise

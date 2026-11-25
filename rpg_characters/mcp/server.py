@@ -15,7 +15,7 @@ from rpg_kit.secrets import read_token_file
 
 from rpg_characters.core.observability import LOGGER
 
-TOOLS = {'service_info', 'list_systems', 'get_character_schema', 'create_character',
+TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_systems', 'get_character_schema', 'create_character',
          'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
@@ -195,6 +195,14 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Appliquer une opération d’état contrôlée, body identique REST. characters:state ; initialisation exige aussi characters:write. Aucune donnée d’état libre ni grant arbitraire.')
     async def update_state(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'update_state', 'POST', '/api/v1/characters/' + str(ident) + '/state', body=body, lang=lang)
+
+    @server.tool(description='Lire l’extrait de fiche envoyé à rpg-rules avec chaque résolution (caractéristiques, maîtrises, classes, emplacements restants, pacte, manifestations, sorts préparés, inventaire, PV). Lecture complète requise, characters:read.')
+    async def get_rules_context(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_rules_context', 'GET', '/api/v1/characters/' + str(ident) + '/rules-context', lang=lang)
+
+    @server.tool(description='Appliquer la part de la fiche d’une résolution rpg-rules : briques resource.spend (emplacement de sort ou de pacte) et item.consume (seulement avec confirmed=true, après confirmation du joueur). body = {expected_version, operation_id, effects, confirmed}. characters:state, idempotent.')
+    async def apply_rules_effects(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'apply_rules_effects', 'POST', '/api/v1/characters/' + str(ident) + '/rules-effects', body=body, lang=lang)
 
     async def state_call(ctx, name, ident, expected_version, operation_id, kind, lang, **fields):
         return await bridge.invoke(ctx, name, 'POST', '/api/v1/characters/' + str(ident) + '/state',

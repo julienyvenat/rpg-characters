@@ -100,6 +100,10 @@ conditions non modélisés sont signalés. `GET .../check-bonuses` renvoie tous 
 checks d'un coup. Propositions du MJ, informations d'histoire et jets de d20 :
 voir [flux de table](character-table-flow.md).
 
+Moteur de règles (lot 9) : `GET /api/v1/characters/{id}/rules-context` renvoie l'extrait de fiche envoyé
+à rpg-rules, et `POST .../rules-effects` applique les briques `resource.spend`, `item.consume` (après
+confirmation du joueur) et les dégâts ou soins résolus. Voir [contexte de règles](rules-context.md).
+
 Sur une fiche de campagne, le propriétaire ne peut que monter de niveau :
 rollback et changement de choix sont refusés (422, décision : seule la
 progression lui est réservée). Les checks `ability/*` et `save/*` sont
