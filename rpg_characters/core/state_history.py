@@ -14,7 +14,7 @@ from sqlmodel import SQLModel, Field as SQLField, Session, select
 
 from .character import Character, UnsupportedMechanics
 from .creation import CreationValidationError
-from .game_state import Operation, StateAdapter
+from .game_state import Operation, StateAdapter, GameAbility
 from .history import Revision, VersionConflict, Rollback
 from .progression_history import ProgressionHistory, LevelUp
 from .progression_adapter import ProgressionAdapter
@@ -71,6 +71,45 @@ class ResourceTurn(SQLModel, table=True):
     version: int
 
 
+class AbilityAudit(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    operation_id: str
+    version: int
+    request_id: str
+    service: str | None = None
+    reason: str | None = None
+
+
+class ItemAudit(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    character_id: str = SQLField(index=True)
+    operation_id: str
+    version: int
+    request_id: str
+    service: str | None = None
+    reason: str | None = None
+
+
+class ItemInstance(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    campaign_ref: str = SQLField(index=True)
+    ref: str
+    binding: str
+    holder_id: str | None
+    retired: bool = False
+
+
+class QuestGiftApproval(SQLModel, table=True):
+    id: str = SQLField(primary_key=True)
+    source_id: str
+    recipient_id: str
+    campaign_ref: str
+    operation_id: str
+    request_sha256: str
+    approver_sub: str
+
+
 
 class StateHistory(ProgressionHistory):
     def __init__(self, engine, *, state_authorizer=None):
@@ -78,7 +117,7 @@ class StateHistory(ProgressionHistory):
             raise ValueError('Invalid state authorization provider')
         self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__])
 
     def _adapter(self, catalog, owner, character=None):
         version = catalog.get('data', {}).get('version')
@@ -112,7 +151,7 @@ class StateHistory(ProgressionHistory):
         if not actor.startswith(prefix):
             raise PermissionError('Forbidden')
         character = session.get(Character, character_id)
-        if character is None:
+        if character is None or character.archived_at is not None:
             raise LookupError('Not found')
         # The provider refreshes account/membership and returns a server-derived
         # source. It is a callable dependency, never a body/JWT claim override.
@@ -202,6 +241,28 @@ class StateHistory(ProgressionHistory):
         return payload
 
     def _evidence_for(self, session, character, request, adapter, server_context):
+        if request.kind == 'grant_item' and request.ref.startswith('codex:item/'):
+            if not isinstance(server_context, dict) or set(server_context) != {'codex_item'}:
+                raise ValueError('Trusted codex item source required')
+            from .game_state import CodexItemSnapshot
+            snapshot = CodexItemSnapshot.model_validate(server_context['codex_item']).model_dump()
+            if snapshot['id'] != request.ref.removeprefix('codex:'):
+                raise ValueError('Wrong codex item source')
+            return {'codex_item': snapshot}
+        if request.kind == 'remove_ability':
+            if (not isinstance(server_context, dict) or set(server_context) != {'approval'}
+                    or not isinstance(server_context['approval'], dict)
+                    or set(server_context['approval']) != {'owner', 'players', 'voters'}):
+                raise ValueError('Ability removal approval required')
+            self._digest(server_context)
+            return deepcopy(server_context)
+        if request.kind == 'grant_ability':
+            if not isinstance(server_context, dict) or set(server_context) != {'ability'}:
+                raise ValueError('Trusted ability source required')
+            ability = GameAbility.model_validate(server_context['ability']).model_dump()
+            if ability['ref'] != request.ref:
+                raise ValueError('Wrong ability source')
+            return {'ability': ability}
         if adapter.game is None:
             return None
         if request.kind == 'spend_resource':
@@ -272,10 +333,25 @@ class StateHistory(ProgressionHistory):
                 if event is None:
                     raise ValueError('Missing state event')
                 request = Operation.validate_python(event.request)
+                if request.kind in ('grant_ability', 'use_ability', 'remove_ability', 'restore_ability'):
+                    audit = session.get(AbilityAudit, character.id + '/' + row.operation_id)
+                    if (audit is None or audit.version != row.version or audit.character_id != character.id
+                            or audit.operation_id != row.operation_id or not audit.request_id
+                            or audit.reason != request.reason
+                            or audit.service != (event.actor_sub if event.actor_source == 'agent' else None)):
+                        raise ValueError('Invalid ability audit')
+                if request.kind in ('grant_item', 'confiscate_item', 'gift_out', 'gift_in', 'force_out', 'force_in'):
+                    audit = session.get(ItemAudit, character.id + '/' + row.operation_id)
+                    if (audit is None or audit.version != row.version or audit.character_id != character.id
+                            or audit.operation_id != row.operation_id or not audit.request_id
+                            or audit.reason != request.reason
+                            or audit.service != (event.actor_sub if event.actor_source == 'agent' else None)):
+                        raise ValueError('Invalid item audit')
                 if (request.operation() != row.operation_id or event.operation_id != row.operation_id
                         or event.kind != request.kind or row.kind != 'state:' + request.kind
                         or event.actor_sub != row.actor_sub
-                        or (event.actor_source == 'player' and event.actor_sub != character.owner_sub)
+                        or (event.actor_source == 'player' and event.actor_sub != character.owner_sub
+                            and request.kind != 'gift_in')
                         or (event.actor_source == 'human_gm' and not event.actor_sub.startswith('user/'))
                         or (event.actor_source == 'agent' and not event.actor_sub.startswith('service/'))
                         or event.actor_source not in ('player', 'human_gm', 'agent')
@@ -283,6 +359,40 @@ class StateHistory(ProgressionHistory):
                         or row.request_sha256 != self._digest(event.request)
                         or data != previous['data'] or derived != previous['derived']):
                     raise ValueError('Invalid state journal')
+                if request.kind in ('gift_out', 'gift_in', 'force_out', 'force_in'):
+                    counterpart = session.exec(select(StateEvent).where(
+                        StateEvent.character_id == request.peer_character,
+                        StateEvent.operation_id == row.operation_id)).first()
+                    peer = session.get(Character, request.peer_character)
+                    opposite = request.kind.rsplit('_', 1)[0] + ('_in' if request.kind.endswith('_out') else '_out')
+                    peer_revision = session.exec(select(Revision).where(
+                        Revision.character_id == request.peer_character,
+                        Revision.version == counterpart.version)).first() if counterpart else None
+                    if (counterpart is None or counterpart.kind != opposite
+                            or peer is None or peer_revision is None
+                            or (request.kind.startswith('gift_') and event.actor_sub !=
+                                (character.owner_sub if request.kind == 'gift_out' else peer.owner_sub))
+                            or peer_revision.kind != 'state:' + counterpart.kind
+                            or peer_revision.request_sha256 != self._digest(counterpart.request)
+                            or peer_revision.snapshot_sha256 != self._digest(peer_revision.snapshot)
+                            or peer_revision.operation_id != row.operation_id
+                            or counterpart.actor_sub != event.actor_sub
+                            or counterpart.request.get('peer_character') != character.id
+                            or any(counterpart.request.get(key) != event.request.get(key)
+                                   for key in ('ref', 'quantity', 'binding', 'instance_id', 'codex_item',
+                                               'reason', 'reverses_operation_id', 'approval_sha256'))):
+                        raise ValueError('Invalid transfer counterpart')
+                    if request.kind.startswith('gift_') and request.binding == 'quest':
+                        source_id = character.id if request.kind == 'gift_out' else request.peer_character
+                        approval = session.get(QuestGiftApproval, source_id + '/' + row.operation_id)
+                        registered = session.get(ItemInstance, request.instance_id)
+                        if (approval is None or approval.request_sha256 != request.approval_sha256
+                                or approval.recipient_id != (request.peer_character if request.kind == 'gift_out' else character.id)
+                                or registered is None or registered.binding != 'quest'
+                                or registered.ref != request.ref
+                                or approval.campaign_ref != registered.campaign_ref
+                                or not approval.approver_sub.startswith('user/')):
+                            raise ValueError('Missing quest gift approval')
                 if previous['state'] == {}:
                     if request.kind != 'initialize':
                         raise ValueError('State initialization missing')
@@ -411,11 +521,11 @@ class StateHistory(ProgressionHistory):
         return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
 
     def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None,
-                before_commit=None):
+                request_id=None, before_commit=None, item_proposal=None):
         lang = catalog.get('lang', 'en')
         try:
-            return self._operate(principal, character_id, value, catalog, server_context, require_sources,
-                                 before_commit)
+            return self._operate(principal, character_id, value, catalog, server_context, require_sources, request_id,
+                                 before_commit, item_proposal)
         except ValidationError:
             raise CreationValidationError([{
                 'code': 'invalid_state_operation', 'path': 'operation',
@@ -423,15 +533,25 @@ class StateHistory(ProgressionHistory):
             }]) from None
 
     def _operate(self, principal, character_id, value, catalog, server_context=None, require_sources=None,
-                 before_commit=None):
+                 request_id=None, before_commit=None, item_proposal=None):
         request = Operation.validate_python(value)
+        if request.kind in ('gift_out', 'gift_in', 'force_out', 'force_in'):
+            raise PermissionError('Transfer legs require atomic two-character operation')
         operation = request.operation()
         payload = request.model_dump()
         request_hash = self._digest(payload)
         with Session(self.engine) as session:
             # Inventory requires write; game counters require state.
-            scope = 'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else 'characters:state'
+            scope = ('characters:grant' if request.kind in ('grant_ability', 'restore_ability', 'remove_ability',
+                                                           'grant_item', 'confiscate_item') else
+                     'characters:write' if request.kind in ('initialize', 'equip', 'add_item', 'remove_item') else
+                     'characters:state')
             character, actor, actor_source = self._state_owned(session, character_id, principal, scope)
+            if (request.kind in ('add_item', 'remove_item') and character.campaign_ref is not None
+                    and item_proposal is None):
+                # Only exception: a campaign GM proposal the owner accepts (core/table_flow.py),
+                # audited below with the proposal as reason.
+                raise PermissionError('Campaign inventory requires audited grant or transfer')
             if require_sources is not None and actor_source not in require_sources:
                 raise PermissionError('Forbidden')
             if request.kind == 'initialize':
@@ -455,6 +575,26 @@ class StateHistory(ProgressionHistory):
                 return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
             if character.version != request.expected_version:
                 raise VersionConflict('Stale version')
+            instance = str(request.instance_id) if request.kind in ('grant_item', 'confiscate_item') and request.instance_id else None
+            if request.kind in ('grant_item', 'confiscate_item') and instance:
+                existing_instance = session.get(ItemInstance, instance)
+                if request.kind == 'grant_item':
+                    if existing_instance is not None:
+                        raise ValueError('Item instance already issued')
+                    if character.campaign_ref is None:
+                        raise ValueError('Marked item requires campaign')
+                    session.add(ItemInstance(id=instance, campaign_ref=character.campaign_ref,
+                                             ref=request.ref, binding=request.binding,
+                                             holder_id=character_id))
+                elif (existing_instance is None or existing_instance.retired
+                      or existing_instance.holder_id != character_id
+                      or existing_instance.campaign_ref != character.campaign_ref
+                      or existing_instance.ref != request.ref or existing_instance.binding != request.binding):
+                    raise ValueError('Item instance registry mismatch')
+                else:
+                    existing_instance.holder_id = None
+                    existing_instance.retired = True
+                    session.add(existing_instance)
             evidence = self._evidence_for(session, character, request, adapter, server_context)
             if request.kind == 'initialize':
                 if character.state != {}:
@@ -476,6 +616,23 @@ class StateHistory(ProgressionHistory):
             session.add(StateEvent(id='state-event/' + str(uuid4()), character_id=character_id,
                                    version=character.version, actor_sub=actor, actor_source=actor_source,
                                    operation_id=operation, kind=request.kind, request=payload))
+            if request.kind in ('grant_ability', 'use_ability', 'remove_ability', 'restore_ability'):
+                session.add(AbilityAudit(id=character_id + '/' + operation, character_id=character_id,
+                                         operation_id=operation, version=character.version,
+                                         request_id=request_id or str(uuid4()),
+                                         service=actor if actor_source == 'agent' else None,
+                                         reason=request.reason))
+            if request.kind in ('add_item', 'remove_item') and character.campaign_ref is not None:
+                session.add(ItemAudit(id=character_id + '/' + operation, character_id=character_id,
+                                      operation_id=operation, version=character.version,
+                                      request_id=request_id or str(uuid4()), service=None,
+                                      reason=item_proposal))
+            if request.kind in ('grant_item', 'confiscate_item'):
+                session.add(ItemAudit(id=character_id + '/' + operation, character_id=character_id,
+                                      operation_id=operation, version=character.version,
+                                      request_id=request_id or str(uuid4()),
+                                      service=actor if actor_source == 'agent' else None,
+                                      reason=request.reason))
             if evidence is not None:
                 session.add(StateEvidence(id='state-evidence/' + str(uuid4()), character_id=character_id,
                                           operation_id=operation, version=character.version,

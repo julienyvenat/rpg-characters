@@ -17,6 +17,11 @@ POST /api/v1/characters/{id}/proposals
 `damage`/`heal`/`temporary_hp` (`amount`), `add_condition`/`remove_condition`
 (`ref`), `add_item`/`remove_item` (`ref` équipement, `quantity`). Un objet donné
 par le MJ n'arrive dans l'inventaire que par ce flux (l'ajout direct reste refusé).
+En campagne, l'inventaire n'est sinon modifié que par octroi/transfert audités
+(`/inventory/grants`, `/inventory/transfers`) : une proposition d'objet acceptée
+par le propriétaire est la seule autre voie ; elle reste limitée aux objets libres
+du catalogue rules (ni `codex:item/*`, ni objet marqué) et écrit, dans la même
+transaction, une ligne `ItemAudit` dont la raison est l'identifiant de la proposition.
 Même `operation_id` et même contenu : même proposition (201) ; contenu différent : 409.
 
 `GET /api/v1/characters/{id}/proposals?status=pending` : propriétaire et MJ.

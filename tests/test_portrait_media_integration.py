@@ -26,7 +26,7 @@ from test_api_characters import CatalogTransport
 from test_creation_complete import valid_choices
 
 
-def test_portrait_assignment_uses_real_media_proof_and_server_sheet_owner(real_hub, tmp_path, progression_snapshot):
+def test_portrait_assignment_uses_real_media_proof_and_server_sheet_owner(real_hub, tmp_path, progression_snapshot, monkeypatch):
     proc, hub, command = real_hub
     jwks = tmp_path / 'public-jwks.json'
     jwks.write_text(httpx.get(hub['origin'] + '/.well-known/jwks.json', trust_env=False).text)
@@ -94,6 +94,33 @@ def test_portrait_assignment_uses_real_media_proof_and_server_sheet_owner(real_h
             assert revealed.status_code == 200
             assert media.get('/api/v1/assets/' + other_uuid, headers=auth['alice']).status_code == 200
 
+            public_owner = characters.post('/api/v1/characters', headers=chars_auth['admin'], json={
+                'name': 'Revealed portrait hero', 'expected_version': 0,
+                'operation_id': str(uuid4()), 'choices': valid_choices(progression_snapshot)})
+            assert public_owner.status_code == 201, public_owner.text
+            public_id = public_owner.json()['id'].split('/')[-1]
+            with Session(characters.app.state.characters.engine) as db:
+                sheet = db.get(Character, 'character/' + public_id)
+                sheet.campaign_ref = campaign
+                db.add(sheet)
+                db.commit()
+            linked = characters.patch('/api/v1/characters/' + public_id + '/portrait',
+                                      headers=chars_auth['admin'], json={
+                'asset_ref': other, 'expected_version': 1, 'operation_id': str(uuid4())})
+            assert linked.status_code == 200, linked.text
+            viewer_path = '/api/v1/characters/' + public_id
+            public = characters.get(viewer_path, headers=chars_auth['alice'])
+            assert public.status_code == 200 and public.json()['portrait_asset'] == other, public.text
+            assert public.json()['portrait_revealed'] is True
+            public_image = characters.get(viewer_path + '/revealed-portrait-image', headers=chars_auth['alice'])
+            assert public_image.status_code == 200 and public_image.content.startswith(b'\x89PNG')
+            hidden = media.patch('/api/v1/assets/' + other_uuid + '/visibility', headers=auth['admin'], json={
+                'operation_id': str(uuid4()), 'expected_version': 2, 'revealed': False})
+            assert hidden.status_code == 200, hidden.text
+            assert 'portrait_asset' not in characters.get(viewer_path, headers=chars_auth['alice']).json()
+            assert characters.get(viewer_path + '/revealed-portrait-image',
+                                  headers=chars_auth['alice']).status_code == 404
+
             for scope, asset_ref in ((None, private), (campaign, scoped)):
                 path = '/api/v1/characters/' + ids[scope] + '/portrait'
                 body = {'asset_ref': asset_ref, 'expected_version': 1, 'operation_id': str(uuid4())}
@@ -102,6 +129,44 @@ def test_portrait_assignment_uses_real_media_proof_and_server_sheet_owner(real_h
                 assert success.json()['portrait_asset'] == asset_ref
                 assert success.json()['version'] == 2
                 assert characters.patch(path, headers=chars_auth['alice'], json=body).json() == success.json()
+
+            # The UI's free generation path crosses both services with the real
+            # Hub identities, then serves the owner-only bytes through Characters.
+            from decimal import Decimal
+            from rpg_media.providers.images import OpenRouterImageProvider, FakeImageProvider, ImageResult
+            from rpg_media.providers.registry import ProviderRegistry, image_provider_key
+            provider = OpenRouterImageProvider(model='test/free-portrait', api_key='test')
+            media.app.state.queue.providers = ProviderRegistry(
+                {image_provider_key(provider.model): provider},
+                image_models=[provider.model], default_image_model=provider.model)
+
+            async def free_model(self):
+                return ['image']
+
+            async def free_generate(self, request):
+                fake = await FakeImageProvider().generate(request)
+                return ImageResult(fake.content, fake.mime, self.name, self.model, Decimal('0'))
+
+            monkeypatch.setattr(OpenRouterImageProvider, 'validate_free_model', free_model)
+            monkeypatch.setattr(OpenRouterImageProvider, 'generate', free_generate)
+            personal_path = '/api/v1/characters/' + ids[None]
+            created_job = characters.post(personal_path + '/portrait-jobs', headers=chars_auth['alice'],
+                                          json={'prompt': 'A free private hero portrait'})
+            assert created_job.status_code == 202, created_job.text
+            job_id = created_job.json()['id'].split('/')[-1]
+            asyncio.run(media.app.state.queue.run_one())
+            finished = characters.get(personal_path + '/portrait-jobs/' + job_id,
+                                      headers=chars_auth['alice'])
+            assert finished.status_code == 200 and finished.json()['status'] == 'done', finished.text
+            generated_ref = 'media:' + finished.json()['asset_ids'][0]
+            associated = characters.patch(personal_path + '/portrait', headers=chars_auth['alice'], json={
+                'asset_ref': generated_ref, 'expected_version': 2, 'operation_id': str(uuid4())})
+            assert associated.status_code == 200, associated.text
+            image = characters.get(personal_path + '/portrait-image', headers=chars_auth['alice'])
+            assert image.status_code == 200 and image.content.startswith(b'\x89PNG')
+            assert image.headers['cache-control'] == 'no-store'
+            assert characters.get(personal_path + '/portrait-image',
+                                  headers=chars_auth['admin']).status_code in (403, 404)
 
             campaign_path = '/api/v1/characters/' + ids[campaign] + '/portrait'
             denied = characters.patch(campaign_path, headers=chars_auth['alice'], json={

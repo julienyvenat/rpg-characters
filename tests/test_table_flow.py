@@ -5,6 +5,7 @@ from sqlmodel import Session, select
 
 from rpg_characters.core.checks import CHECK_RULES_SHA256, SKILL_ABILITIES, check_rules_digest
 from rpg_characters.core.history import Revision
+from rpg_characters.core.state_history import ItemAudit
 from rpg_characters.core.table_flow import Proposal, d20_total
 from test_api_characters import headers
 from test_campaign_operations import CAMPAIGN, attached, game_api, gm
@@ -119,6 +120,15 @@ def test_item_given_by_gm_reaches_inventory_only_after_confirmation(game_api):
     assert accepted.status_code == 200, accepted.text
     items = {item['ref']: item['quantity'] for item in sheet(client, path, owner)['state']['inventory']}
     assert items['equipment/dagger'] >= 2
+    # Campaign inventory stays audited (NAS task 16): the accepted proposal is the audit reason.
+    with Session(store.engine) as session:
+        audits = session.exec(select(ItemAudit).where(ItemAudit.character_id == char['id'])).all()
+        assert [row.reason for row in audits] == [proposal['id']]
+        assert audits[0].version == accepted.json()['applied_version'] and audits[0].service is None
+    # The direct inventory routes still refuse the owner on a campaign sheet.
+    assert client.post(path + '/inventory/operations', headers=owner, json={
+        'kind': 'add_item', 'ref': 'equipment/dagger', 'quantity': 1, 'expected_version': 4,
+        'operation_id': str(uuid4())}).status_code == 422
 
 
 def test_proposal_permissions(game_api):

@@ -1,8 +1,9 @@
 """Session-only server pages, with all business mutations delegated to REST."""
+from rpg_characters.core.sso import login_redirect
 from pathlib import Path
 import secrets
 from urllib.parse import parse_qs, urlencode
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 from fastapi import HTTPException, Request, Query
@@ -17,6 +18,7 @@ from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
 from rpg_characters.core.sso import csrf
 from .frontend_forms import creation_form, label, submitted_choices
+from .frontend_portrait import register_portrait, PORTRAIT_TEXT
 from .frontend_progression import progression_form, submitted_progression
 from .frontend_state import permissions, game_context, state_body, rest_body, last_short_rest
 from . import frontend_sheet as sheet_view
@@ -108,6 +110,10 @@ for _lang in TEXT:
     TEXT[_lang].update(sheet_view.TEXT[_lang])
 
 
+for lang, entries in PORTRAIT_TEXT.items():
+    TEXT[lang].update(entries)
+
+
 def register_frontend(app, settings):
     templates = Jinja2Templates(directory=ROOT / 'templates')
     app.mount('/characters-static', StaticFiles(directory=ROOT / 'static'), name='characters-static')
@@ -133,6 +139,7 @@ def register_frontend(app, settings):
                    'switch_url': request.url.path + '?' + urlencode(params),
                    'csrf_token': csrf(request.cookies.get(app.state.sso.settings.cookie, '')),
                    'actor': actor, 'hub_origin': app.state.sso.settings.hub_origin,
+                   'portrait_generation_enabled': settings.portrait_generation_enabled,
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
                    'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()),
                    'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
@@ -216,22 +223,88 @@ def register_frontend(app, settings):
     @app.get('/characters', include_in_schema=False)
     async def characters(request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, page = await rest(request, 'GET', '/api/v1/characters', params={'limit': limit, 'offset': offset})
         if status != 200: return failure(request, status, actor)
         return render(request, 'list.html', actor=actor, page=page, labels=await names(request))
+
+    async def campaign_choices(request, actor):
+        from rpg_characters.core.access import DependencyUnavailable
+        try:
+            return await run_in_threadpool(app.state.characters.access.campaign_choices, actor, request.state.request_id), None
+        except (DependencyUnavailable, AttributeError):
+            return [], TEXT[language(request)]['unavailable']
 
     async def setup(request, actor, class_ref, species_ref, background_ref, error=None):
         status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
         if status != 200: return failure(request, status, actor)
         try: defaults, fields = creation_form(options, class_ref, species_ref, background_ref)
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
-        return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error)
+        campaigns, campaign_error = await campaign_choices(request, actor)
+        return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error)
+
+    @app.get('/characters/describe', include_in_schema=False)
+    async def describe(request: Request):
+        actor=actor_or_login(request)
+        if actor is None: return login_redirect(request)
+        if 'characters:write' not in actor['scope']: return failure(request,403,actor)
+        campaigns,campaign_error=await campaign_choices(request,actor)
+        return render(request,'describe.html',actor=actor,campaigns=campaigns,campaign_error=campaign_error)
+
+    @app.post('/characters/describe', include_in_schema=False)
+    async def propose_description(request: Request):
+        from rpg_characters.core.description_creation import ProposalBusy
+        from .frontend_description import prepare_form
+        from rpg_characters.core.access import DependencyUnavailable
+        from rpg_characters.core.creation import CreationValidationError
+        actor=principal(request)
+        if 'characters:write' not in actor['scope']: return failure(request,403,actor)
+        form=await form_data(request)
+        if set(form)-{'csrf_token','operation_id','description','campaign_ref'}: return failure(request,422,actor)
+        description=one(form,'description').strip()
+        campaign=one(form,'campaign_ref').strip()
+        try: operation=str(UUID(one(form,'operation_id')))
+        except ValueError: return failure(request,422,actor)
+        if not 10<=len(description)<=4000: return failure(request,422,actor)
+        await run_in_threadpool(app.state.characters.authorize_mutation,actor,request.state.request_id)
+        campaigns,campaign_error=await campaign_choices(request,actor)
+        def current_author():
+            current=principal(request)
+            if current['sub']!=actor['sub'] or 'characters:write' not in current['scope']: raise HTTPException(403)
+            return current
+        async def retry(message, status=503):
+            current=current_author()
+            return render(request,'describe.html',status=status,actor=current,campaigns=campaigns,
+                          campaign_error=campaign_error,entered=form,error=message)
+        if campaign and campaign not in {item['ref'] for item in campaigns}:
+            return await retry('Choisissez une campagne disponible.' if language(request)=='fr' else 'Choose an available campaign.',422)
+        try:
+            catalog=await run_in_threadpool(get_mechanics,app.state.rules,lang=language(request),
+                version=settings.mechanics_version,request_id=request.state.request_id)
+            from rpg_characters.core.creation import CreationGuide
+            options=CreationGuide(catalog,language(request)).options()
+            current_author()
+            profile=await run_in_threadpool(app.state.description_client.propose,actor['sub'],description,
+                language(request),operation,options,request.state.request_id)
+            current=principal(request)
+            if current['sub']!=actor['sub'] or 'characters:write' not in current['scope']: return failure(request,403,current)
+            await run_in_threadpool(app.state.characters.authorize_mutation,current,request.state.request_id)
+            campaigns,campaign_error=await campaign_choices(request,current)
+            if campaign and campaign not in {item['ref'] for item in campaigns}:
+                return await retry('La campagne n’est plus disponible. Choisissez à nouveau.' if language(request)=='fr' else 'The campaign is no longer available. Choose again.',422)
+            defaults,fields,wizard=prepare_form(catalog,profile,str(uuid4()),campaign)
+        except ProposalBusy:
+            return await retry('Une proposition est déjà en cours ou vient d’être demandée. Réessayez dans trente secondes.' if language(request)=='fr' else 'A proposal is already running or was just requested. Retry in thirty seconds.',429)
+        except (DependencyUnavailable,RulesError,CreationValidationError,ValueError,KeyError,TypeError):
+            return await retry('La proposition est indisponible pour le moment. Votre description est conservée ; vous pouvez réessayer ou utiliser la création guidée.' if language(request)=='fr' else 'The proposal is temporarily unavailable. Your description is preserved; retry or use guided creation.')
+        current=current_author()
+        return render(request,'new.html',actor=current,options=options,defaults=defaults,fields=fields,
+                      wizard_form=wizard,campaigns=campaigns,campaign_error=campaign_error,proposed_profile=profile)
 
     @app.get('/characters/new', include_in_schema=False)
     async def new(request: Request, class_ref: str = 'class/fighter', species_ref: str = 'species/dwarf', background_ref: str = 'background/soldier'):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         if 'characters:write' not in actor['scope']: return failure(request, 403, actor)
         return await setup(request, actor, class_ref, species_ref, background_ref)
 
@@ -243,13 +316,34 @@ def register_frontend(app, settings):
             refs = tuple(one(form, key) for key in ('class_ref', 'species_ref', 'background_ref'))
             status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
             if status != 200: return failure(request, status, actor)
-            defaults, fields = creation_form(options, *refs)
+            action = one(form, 'action') if 'action' in form else 'save'
+            if action not in ('create', 'save', 'roll', 'refresh'): raise ValueError()
+            if action == 'roll':
+                roll_operation = str(uuid5(UUID(one(form, 'operation_id')), 'ability-rolls'))
+                status, rolled = await rest(request, 'POST', '/api/v1/systems/dnd5e-srd-5.2.1/ability-rolls',
+                    body={'operation_id': roll_operation, 'expected_version': 0}, form=form)
+                if status != 200: return failure(request, status, actor)
+                form['roll_id'] = [rolled['roll_id']]
+                form['ability_method'] = ['rolled']
+                for key, score in zip(ABILITIES, rolled['scores']): form['base_abilities.'+key] = [str(score)]
+            defaults, fields = creation_form(options, *refs, form=form)
+            if action in ('roll', 'refresh'):
+                campaigns, campaign_error = await campaign_choices(request, actor)
+                return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
+                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error,
+                              rolled_scores=rolled['scores'] if action == 'roll' else [])
             choices = submitted_choices(defaults, fields, form)
+            campaigns, campaign_error = await campaign_choices(request, actor)
+            campaign = one(form, 'campaign_ref').strip()
+            if campaign and campaign not in {item['ref'] for item in campaigns}:
+                return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
+                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error,
+                              error='Choisissez une campagne disponible ou un personnage privé.' if language(request)=='fr'
+                              else 'Choose an available campaign or a private character.')
             body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'),
                     'name': one(form, 'name'), 'choices': choices}
-            universe = one(form, 'universe').strip()
-            campaign = one(form, 'campaign_ref').strip()
-            if universe: body['universe_ref'] = 'codex:universe/' + universe
+            if 'description' in form: body['description'] = one(form, 'description')
+            # Universe is resolved by the existing campaign authority at REST creation.
             if campaign: body['campaign_ref'] = campaign
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         status, character = await rest(request, 'POST', '/api/v1/characters', body=body, form=form)
@@ -257,16 +351,22 @@ def register_frontend(app, settings):
         return RedirectResponse('/characters/' + character['id'].split('/')[-1] + '?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}', include_in_schema=False)
-    async def sheet(request: Request, ident: UUID):
+    async def sheet(request: Request, ident: UUID, portrait_offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
         bonuses = {}
         if character.get('owner_sub') and character['data'].get('progression'):
             status, bonuses = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/check-bonuses')
             if status != 200: bonuses = {}
+        campaigns, campaign_error = await campaign_choices(request, actor)
+        portraits, portrait_error = {'items': [], 'total': 0, 'offset': portrait_offset, 'limit': 50}, None
+        if character.get('owner_sub') == actor['sub']:
+            try: portraits = await run_in_threadpool(app.state.media.choices, actor['sub'], character.get('campaign_ref'), request.state.request_id, portrait_offset)
+            except Exception: portrait_error = TEXT[language(request)]['unavailable']
         return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats',
+                      campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character),
                       proposals=await pending(request, ident, character), stats=sheet_view.stats(character, bonuses))
 
@@ -291,7 +391,7 @@ def register_frontend(app, settings):
     async def details(request: Request, ident: UUID, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                       q: str = Query('', max_length=100)):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         kind = request.url.path.rsplit('/', 1)[-1]
         status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/' + kind,
                                    params={'limit': limit, 'offset': offset})
@@ -307,7 +407,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/resources', include_in_schema=False)
     async def resources(request: Request, ident: UUID):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         path = '/api/v1/characters/' + str(ident)
         status, result = await rest(request, 'GET', path + '/export')
         if status != 200: return failure(request, status, actor)
@@ -402,7 +502,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/level-up', include_in_schema=False)
     async def level_up_page(request: Request, ident: UUID):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, character, choices, labels = await progression_context(request, ident, actor)
         if status != 200: return failure(request, status, actor)
         return render(request, 'level.html', actor=actor, character=character, choices=choices, labels=labels or {}, ident=str(ident))
@@ -434,7 +534,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/spells', include_in_schema=False)
     async def spells(request: Request, ident: UUID):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
         if not character.get('owner_sub'): return failure(request, 403, actor)
@@ -451,7 +551,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/story', include_in_schema=False)
     async def story(request: Request, ident: UUID):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
         status, notes = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/notes', params={'limit': 200})
@@ -473,7 +573,7 @@ def register_frontend(app, settings):
     @app.get('/characters/{ident}/roll', include_in_schema=False)
     async def roll_form(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$')):
         actor = actor_or_login(request)
-        if actor is None: return RedirectResponse('/', 303, headers=HEADERS)
+        if actor is None: return login_redirect(request)
         return await roll_page(request, ident, actor, check)
 
     @app.post('/characters/{ident}/roll', include_in_schema=False)
@@ -541,3 +641,7 @@ def register_frontend(app, settings):
         status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/notes', body=body, form=form)
         if status != 201: return failure(request, status, actor)
         return back(request, ident, 'story')
+
+    register_portrait(app, principal=principal, actor_or_login=actor_or_login,
+                      form_data=form_data, one=one, rest=rest, render=render,
+                      failure=failure, language=language, headers=HEADERS)

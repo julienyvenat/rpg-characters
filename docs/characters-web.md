@@ -27,6 +27,13 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
   classe et dés de vie après repos court. Les actions exigeant un contexte de
   combat restent signalées sans commande dépourvue de preuve serveur.
 - Repos déclaré par le MJ de campagne ; rattachement d'une fiche à une campagne.
+- Portrait FR/EN : génération gratuite best effort par Media pour le propriétaire,
+  suivi du job, association REST de l'asset terminé et affichage privé depuis
+  une route Characters authentifiée. Media revalide propriétaire, campagne, type
+  et job terminé ; le navigateur ne reçoit ni jeton media ni URL de fichier media.
+  En campagne, un membre tiers voit sur la fiche le portrait révélé par Media ;
+  le retrait de la révélation supprime l'image et sa référence de la projection
+  publique. La preuve de lecture ne permet pas d'associer l'asset à une fiche.
 
 Les formulaires n'acceptent ni JSON d'état libre ni propriétaire/derived/
 provenance fournis par le navigateur. Un retry UI/REST partage son receipt.
@@ -98,15 +105,16 @@ utilise l'univers fourni par le hub et les autorisations courantes ; une
 erreur de dépendance n'enregistre aucune mutation.
 
 L'assistant expose les jets serveur, achats, dons d'origine et choix dépendants
-(livraison `4a97dc1`). Les portraits asynchrones et opérations de ressources
-exigeant un contexte de combat attesté ne sont pas encore proposés par ces
-écrans. Les fiches déjà initialisées sur l'ancien catalogue 1.2 n'offrent pas
+(livraison `4a97dc1`). Les opérations de ressources exigeant un contexte de combat attesté ne sont
+pas encore proposées par ces écrans. Sans modèle image gratuit approuvé, la
+génération échoue sans dépense ; l'association d'un portrait existant reste possible. Les fiches déjà initialisées sur l'ancien catalogue 1.2 n'offrent pas
 la progression, refusée par le core ; aucune migration silencieuse vers 1.3.
 Les versions compatibles adoptées explicitement restent gouvernées par le core.
-Ces limites et les dépendances 07/08 empêchent un PASS du ticket 09 complet.
+Ces limites ne modifient pas les contrôles de création ou de progression.
 
-Lot 2 : « utiliser » un objet et « donner » à un autre personnage exigent des
-validateurs d'effets et de transfert absents ; l'XP n'est pas suivie par le core
-et la CA n'est pas calculée par l'adaptateur de progression ; le portrait media
-n'est pas chargé (CSP `img-src 'self'`, pas de proxy media) : l'en-tête montre
-l'initiale du personnage.
+Lot 2 : « utiliser » un objet n'a pas de validateur d'effets ; « donner » à un
+autre personnage existe en REST/MCP (transferts audités, `docs/characters-rest.md`)
+mais pas encore dans ces écrans ; l'XP n'est pas suivie par le core et la CA
+n'est pas calculée par l'adaptateur de progression. L'en-tête montre l'initiale
+du personnage ; le portrait associé (route Characters authentifiée, CSP
+`img-src 'self'`) s'affiche en bas de l'onglet Stats.

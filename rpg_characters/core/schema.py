@@ -18,7 +18,8 @@ def optional_character_universe(engine, table):
             if next(column for column in columns if column['name'] == 'universe_ref')['nullable']:
                 connection.commit()
                 return
-            if {column['name'] for column in columns} != {column.name for column in table.columns}:
+            expected = {column.name for column in table.columns}
+            if {column['name'] for column in columns} not in (expected, expected - {'archived_at'}):
                 raise ValueError('Unsupported character schema')
             original = Table(table.name, MetaData(), autoload_with=connection)
             original.c.universe_ref.nullable = True
@@ -26,7 +27,7 @@ def optional_character_universe(engine, table):
             extras = connection.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE tbl_name='character' AND type IN ('index','trigger') AND sql IS NOT NULL").all()
             temporary = original.to_metadata(MetaData(), name='character_optional_universe')
             connection.execute(CreateTable(temporary))
-            names = ', '.join('"' + column.name + '"' for column in table.columns)
+            names = ', '.join('"' + column['name'] + '"' for column in columns)
             connection.exec_driver_sql(f'INSERT INTO "{temporary.name}" ({names}) SELECT {names} FROM "{table.name}"')
             connection.exec_driver_sql(f'DROP TABLE "{table.name}"')
             connection.exec_driver_sql(f'ALTER TABLE "{temporary.name}" RENAME TO "{table.name}"')
@@ -45,3 +46,30 @@ def optional_character_universe(engine, table):
         finally:
             connection.exec_driver_sql('PRAGMA foreign_keys=' + ('ON' if previous_foreign_keys else 'OFF'))
             connection.commit()
+
+
+def postgres_archive_statement(engine, table):
+    """ADD COLUMN statement for the nullable tombstone, typed from the model column."""
+    column = table.c.archived_at
+    return ('ALTER TABLE ' + engine.dialect.identifier_preparer.format_table(table)
+            + ' ADD COLUMN IF NOT EXISTS archived_at ' + column.type.compile(dialect=engine.dialect))
+
+
+def optional_character_archive(engine):
+    """Add the nullable tombstone field to preexisting character rows (SQLite, PostgreSQL)."""
+    if engine.dialect.name == 'postgresql':
+        from .character import Character
+        # Idempotent and metadata-only (nullable, no default): safe if several
+        # replicas start together. lock_timeout fails fast instead of queueing
+        # behind a long transaction; the app role must own the table (it created
+        # it through create_all), otherwise run the statement as the operator.
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+            connection.exec_driver_sql(postgres_archive_statement(engine, Character.__table__))
+        return
+    if engine.dialect.name != 'sqlite':
+        return
+    with engine.begin() as connection:
+        columns = {column['name'] for column in inspect(connection).get_columns('character')}
+        if 'archived_at' not in columns:
+            connection.exec_driver_sql('ALTER TABLE character ADD COLUMN archived_at DATETIME')

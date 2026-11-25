@@ -1,0 +1,9 @@
+sources/
+*.json
+*.sqlite
+*.db
+.venv/
+__pycache__/
+node_modules/
+.git/
+.ai/vault_root/

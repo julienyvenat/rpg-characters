@@ -40,9 +40,32 @@ L'authentification SSO avec cookies Secure exige un accès HTTPS cohérent avec
 `CHARACTERS_UI_ORIGIN` ; le contrôle local HTTP de santé ne nécessite pas de login.
 Une éventuelle intégration HTTPS/Traefik relève d'une configuration distincte.
 
+Le secret du client de service hub `characters` (`CHARACTERS_HUB_SECRET_FILE`, voir
+[service-tokens.md](service-tokens.md)) est la voie recommandée : sans lui, aucun jeton de
+service n'est émis. Pour le `compose.yaml` racine (non modifié ici), ajouter au service
+`rpg-characters` :
+
+```yaml
+    volumes:
+      - type: bind
+        source: ${CHARACTERS_HUB_SECRET_DIRECTORY:-./.local/hub-identity/characters}
+        target: /run/hub-identity
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      CHARACTERS_HUB_SECRET_FILE: /run/hub-identity/hub.secret
+      CHARACTERS_ALLOWED_HOSTS: characters.${PLATFORM_DOMAIN},characters.${PLATFORM_DOMAIN}:*
+```
+
+(dossier 700 / fichier 600 appartenant à `CHARACTERS_UID`). `CHARACTERS_ALLOWED_HOSTS` est
+la liste d'hôtes de la protection anti DNS rebinding du MCP (`rpg_characters/api/app.py`) :
+absente, seuls localhost/127.0.0.1/[::1] passent et `POST /mcp` répond 421 pour
+`characters.<domaine>`.
+
 Les secrets de service optionnels doivent rester dans des fichiers privés montés
 en lecture seule, lisibles par l’UID du conteneur avec des permissions 0600,
-et référencés par les paramètres `CHARACTERS_HUB_TOKEN_FILE` et
+et référencés (repli historique, sans renouvellement) par les paramètres `CHARACTERS_HUB_TOKEN_FILE` et
 `CHARACTERS_CODEX_TOKEN_FILE` et `CHARACTERS_MEDIA_TOKEN_FILE` via une surcharge locale. Ils ne figurent ni dans
 l'image ni dans le Compose de base. Sans eux, les autorisations externes
 correspondantes restent refusées.

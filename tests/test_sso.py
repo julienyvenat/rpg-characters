@@ -24,7 +24,7 @@ class Hidden(HTMLParser):
 def test_login_start_requires_origin_csrf_and_stores_server_side_pkce(tmp_path):
     app = create_app(Settings(data_dir=tmp_path))
     with TestClient(app, base_url='https://characters.jdr.yvenat.eu') as client:
-        home = client.get('/')
+        home = client.get('/auth/manual')
         assert home.status_code == 200 and 'Se connecter avec RPG Hub' in home.text
         assert home.headers['Referrer-Policy'] == 'same-origin'
         assert "form-action 'self' https://hub.jdr.yvenat.eu" in home.headers['Content-Security-Policy']

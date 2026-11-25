@@ -55,12 +55,18 @@ def test_attach_atomic_retry_audit_progression_state_and_restart(api, identity):
         'kind': 'initialize', 'expected_version': 1, 'operation_id': str(uuid4())})
     assert init.status_code == 200, init.text
     current = init.json()
+    with Session(store.engine) as session:
+        sheet = session.get(Character, char['id'])
+        sheet.portrait_asset = 'media:asset/' + str(uuid4())
+        session.add(sheet)
+        session.commit()
     body = request(2)
     response = client.patch(path + '/campaign', headers=auth, json=body)
     assert response.status_code == 200, response.text
     result = response.json()
     assert result['version'] == 3 and result['campaign_ref'] == 'campaign/first'
     assert result['universe_ref'] == 'codex:universe/test'
+    assert result['portrait_asset'] is None
     for key in ('data', 'derived', 'state', 'adapter_version', 'mechanics_sha256'):
         assert result[key] == current[key]
     assert result['combat']['character_version'] == 3

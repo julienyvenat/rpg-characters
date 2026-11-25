@@ -65,6 +65,7 @@ class Character(SQLModel, table=True):
     version: int = 1
     created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
+    archived_at: datetime | None = None
     data: dict = SQLField(sa_column=Column(JSON, nullable=False))
     derived: dict = SQLField(sa_column=Column(JSON, nullable=False))
     state: dict = SQLField(default_factory=dict, sa_column=Column(JSON, nullable=False))

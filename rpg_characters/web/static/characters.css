@@ -33,3 +33,4 @@ form.inline{display:inline;margin:0}.roll{min-width:5rem;text-align:center}
 @media(min-width:700px){.abilities{grid-template-columns:repeat(6,1fr)}.items{grid-template-columns:repeat(2,1fr)}}
 @media print{.hero{position:static}.private,.note.private{background:#fff}}
 .hero-name{margin:0;line-height:1.2}
+figure.portrait{display:block;width:auto;height:auto;max-width:20rem;margin:1.5rem 0;border:0;border-radius:0;background:none;font-size:inherit;font-weight:inherit}figure.portrait img{display:block;width:100%;height:auto;max-height:24rem;object-fit:contain;border-radius:.75rem}

@@ -31,6 +31,10 @@ class Settings:
     mechanics_version: str = '1.2.0'
     media_origin: str = 'https://media.jdr.yvenat.eu'
     media_token_file: Path | None = None
+    hub_secret_file: Path | None = None
+
+    portrait_generation_enabled: bool = False
+    gm_agents_origin: str = "https://gm-agents.jdr.yvenat.eu"
 
     def __post_init__(self):
         if self.mechanics_version not in ('1.2.0', '1.3.1'):
@@ -39,6 +43,7 @@ class Settings:
         trusted_origin(self.hub_origin, self.development)
         trusted_origin(self.codex_origin, self.development)
         trusted_origin(self.media_origin, self.development)
+        trusted_origin(self.gm_agents_origin, self.development)
         if self.rules_transport not in ('rest', 'mcp') or not 0 <= self.cache_ttl <= 3600:
             raise ValueError('Invalid rules configuration')
         if self.jwks_file and not self.development:
@@ -51,8 +56,10 @@ class Settings:
         mode = os.environ.get('CHARACTERS_DEVELOPMENT', 'false')
         if mode not in ('true', 'false'):
             raise ValueError('Invalid development mode')
+        portrait_mode = os.environ.get('CHARACTERS_PORTRAIT_GENERATION_ENABLED', 'false')
+        if portrait_mode not in ('true','false'): raise ValueError('Invalid portrait mode')
         key = os.environ.get('CHARACTERS_JWKS_FILE')
-        return cls(data_dir=Path(os.environ.get('CHARACTERS_DATA_DIR', './var/characters')),
+        return cls(gm_agents_origin=os.environ.get('CHARACTERS_GM_AGENTS_ORIGIN','https://gm-agents.jdr.yvenat.eu'), portrait_generation_enabled=portrait_mode=='true', data_dir=Path(os.environ.get('CHARACTERS_DATA_DIR', './var/characters')),
                    development=mode == 'true',
                    issuer=os.environ.get('CHARACTERS_JWT_ISSUER', 'https://hub.jdr.yvenat.eu'),
                    jwks_file=Path(key) if key else None,
@@ -66,4 +73,5 @@ class Settings:
                    codex_token_file=Path(os.environ['CHARACTERS_CODEX_TOKEN_FILE']) if os.environ.get('CHARACTERS_CODEX_TOKEN_FILE') else None,
                    mechanics_version=os.environ.get('CHARACTERS_MECHANICS_VERSION', '1.2.0'),
                    media_origin=os.environ.get('CHARACTERS_MEDIA_ORIGIN', 'https://media.jdr.yvenat.eu'),
-                   media_token_file=Path(os.environ['CHARACTERS_MEDIA_TOKEN_FILE']) if os.environ.get('CHARACTERS_MEDIA_TOKEN_FILE') else None)
+                   media_token_file=Path(os.environ['CHARACTERS_MEDIA_TOKEN_FILE']) if os.environ.get('CHARACTERS_MEDIA_TOKEN_FILE') else None,
+                   hub_secret_file=Path(os.environ['CHARACTERS_HUB_SECRET_FILE']) if os.environ.get('CHARACTERS_HUB_SECRET_FILE') else None)

@@ -8,29 +8,39 @@ from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from rpg_characters.core.access import AccessGateway
+from rpg_characters.core.access import AccessGateway, service_tokens
 from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.media import PortraitMedia
+from rpg_characters.core.media_jobs import CharacterPortraitMedia
+from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
+from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, CreationReceipt, RestDeclaration
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
 from rpg_characters.core.sso import csrf
 from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
 
 
-def register_characters(app, settings, rules, *, access=None, media_transport=None):
-    access = access or AccessGateway(settings)
-    media = PortraitMedia(settings, transport=media_transport)
+def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None):
+    # One token issuer (CHARACTERS_HUB_SECRET_FILE) shared by hub, codex and media callers: a single cache per audience.
+    tokens = service_tokens(settings, hub_transport)
+    access = access or AccessGateway(settings, tokens=tokens)
+    media = PortraitMedia(settings, transport=media_transport, tokens=tokens)
+    portrait_media = CharacterPortraitMedia(settings, transport=media_transport, tokens=tokens)
     # Establish the catalog cache schema before concurrent requests reach lazy reads.
     SQLModel.metadata.create_all(rules.engine, tables=[PinnedMechanics.__table__])
     engine = create_engine('sqlite:///' + str(settings.data_dir / 'characters.sqlite'),
                            connect_args={'check_same_thread': False})
     repository = CharacterRepository(engine, access, combat_catalog=lambda character: get_mechanics(
-        rules, character.edition_id, 'en', version=character.adapter_version))
+        rules, character.edition_id, 'en', version=character.adapter_version),
+        portrait_visibility=portrait_media.revealed,
+        portrait_visibility_batch=portrait_media.revealed_batch)
     app.state.characters = repository
     app.state.media = media
+    from rpg_characters.core.description_creation import DescriptionClient
+    app.state.description_client = DescriptionClient(settings, tokens)
 
     catalog_lock = Lock()
 
@@ -48,6 +58,9 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                     or not secrets.compare_digest(csrf(cookie), request.headers.get('X-CSRF-Token', ''))):
                 raise HTTPException(403)
         return principal
+
+    register_portrait_jobs(app, settings, repository, mutation=mutation, media_transport=media_transport,
+                           tokens=tokens)
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,
@@ -108,13 +121,21 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                    universe_ref: str | None = Query(None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128),
                    campaign_ref: str | None = Query(None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128),
+                   archived: Literal['exclude', 'only'] = 'exclude',
                    principal=Depends(read_principal)):
+        if archived == 'only':
+            return repository.archived_page(principal, request.state.request_id, limit=limit, offset=offset,
+                                            universe_ref=universe_ref, campaign_ref=campaign_ref)
         return repository.page(principal, request.state.request_id, limit=limit, offset=offset,
                                universe_ref=universe_ref, campaign_ref=campaign_ref)
 
     @app.get('/api/v1/characters/{ident}')
     def character(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.visible(principal, 'character/' + str(ident), request.state.request_id)
+
+    @app.get('/api/v1/characters/{ident}/authority')
+    def authority(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        return repository.authority(principal, 'character/' + str(ident), request.state.request_id)
 
     @app.get('/api/v1/characters/{ident}/check-bonus')
     def check_bonus(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$'),
@@ -157,6 +178,45 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                             request.state.request_id, universe_ref=universe)
             return repository.set_campaign(principal, character_id, value, catalog, universe)
 
+    @app.post('/api/v1/characters/{ident}/campaign/detach')
+    def detach_campaign(request: Request, ident: UUID, value: DetachCharacterCampaign,
+                        lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        current = repository.authorize_campaign(principal, character_id, request.state.request_id)
+        try:
+            return repository.detach_campaign(principal, character_id, value,
+                snapshot(request, lang, current['adapter_version']), request.state.request_id)
+        except IntegrityError:
+            repository.authorize_campaign(principal, character_id, request.state.request_id)
+            return repository.detach_campaign(principal, character_id, value,
+                snapshot(request, lang, current['adapter_version']), request.state.request_id)
+
+    @app.delete('/api/v1/characters/{ident}')
+    def archive(request: Request, ident: UUID, value: DetachCharacterCampaign,
+                lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        version = repository.archive_context(principal, character_id)
+        try:
+            return repository.archive(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+        except IntegrityError:
+            version = repository.archive_context(principal, character_id)
+            return repository.archive(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/restore')
+    def restore(request: Request, ident: UUID, value: RestoreCharacter,
+                lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        version = repository.archive_context(principal, character_id)
+        try:
+            return repository.restore(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+        except IntegrityError:
+            version = repository.archive_context(principal, character_id)
+            return repository.restore(principal, character_id, value,
+                snapshot(request, lang, version), request.state.request_id)
+
     @app.patch('/api/v1/characters/{ident}/choices')
     def choices(request: Request, ident: UUID, value: UpdateChoices, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)
@@ -174,11 +234,49 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     @app.post('/api/v1/characters/{ident}/state')
     def state(request: Request, ident: UUID, value: dict, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
-        if value.get('kind') in ('equip', 'add_item', 'remove_item'):
+        if value.get('kind') in ('equip', 'add_item', 'remove_item', 'grant_ability',
+                                 'use_ability', 'remove_ability', 'restore_ability',
+                                 'grant_item', 'confiscate_item', 'gift_out', 'gift_in',
+                                 'force_out', 'force_in'):
             raise HTTPException(422)
         scope = 'characters:write' if value.get('kind') == 'initialize' else 'characters:state'
         version = authorize(request, principal, ident, scope)
         return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/abilities/operations')
+    def ability_operation(request: Request, ident: UUID, value: AbilityOperation,
+                          lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        scope = ('characters:grant' if value.kind in ('grant_ability', 'restore_ability', 'remove_ability') else
+                 'characters:state')
+        character, source = repository.ability_context(principal, character_id, scope)
+        if value.kind in ('grant_ability', 'restore_ability', 'remove_ability') and source not in ('human_gm', 'agent'):
+            raise PermissionError('Forbidden')
+        if source != 'player' and not value.reason:
+            raise PermissionError('Forbidden')
+        catalog = snapshot(request, lang, character.adapter_version)
+        evidence = None
+        if value.kind == 'grant_ability':
+            ability = access.ability(character, value.ref, catalog, request.state.request_id)
+            evidence = {'ability': {**ability, 'granted_by': principal['sub'], 'spent': 0}}
+        elif value.kind == 'remove_ability':
+            evidence = repository.ability_removal_evidence(character, value, request.state.request_id)
+        return repository.operate(principal, character_id, value.model_dump(), catalog,
+                                  server_context=evidence,
+                                  require_sources={'human_gm', 'agent'} if value.kind in ('grant_ability', 'restore_ability', 'remove_ability')
+                                  else None, request_id=request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/abilities/removal-approvals')
+    def approve_ability_removal(request: Request, ident: UUID, value: ApproveAbilityRemoval,
+                                principal=Depends(mutation)):
+        return repository.approve_ability_removal(principal, 'character/' + str(ident),
+                                                  value, request.state.request_id)
+
+    @app.get('/api/v1/characters/{ident}/abilities')
+    def abilities(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+                  principal=Depends(read_principal)):
+        value = repository.visible(principal, 'character/' + str(ident), request.state.request_id, full=True)
+        return {'items': value['state'].get('abilities', [])}
 
     @app.post('/api/v1/characters/{ident}/rest')
     def rest(request: Request, ident: UUID, value: RestDeclaration, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
@@ -193,6 +291,42 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             raise HTTPException(422)
         version = authorize(request, principal, ident)
         return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.post('/api/v1/characters/{ident}/inventory/grants')
+    def item_grant(request: Request, ident: UUID, value: ItemGrantOperation,
+                   lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id = 'character/' + str(ident)
+        character, source = repository.ability_context(principal, character_id, 'characters:grant')
+        if source not in ('human_gm', 'agent'):
+            raise PermissionError('Forbidden')
+        if value.kind == 'confiscate_item' and value.binding != 'free' and source != 'human_gm':
+            raise PermissionError('Forbidden')
+        catalog = snapshot(request, lang, character.adapter_version)
+        evidence = None
+        if value.kind == 'grant_item' and value.ref.startswith('codex:item/'):
+            evidence = {'codex_item': access.item(character, value.ref, catalog, request.state.request_id)}
+        try:
+            return repository.operate(principal, character_id, value.model_dump(mode='json'),
+                                      catalog, server_context=evidence,
+                                      require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
+        except IntegrityError:
+            # Concurrent instance issuance or identical idempotent receipt.
+            return repository.operate(principal, character_id, value.model_dump(mode='json'),
+                                      catalog, server_context=evidence,
+                                      require_sources={'human_gm', 'agent'}, request_id=request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/inventory/transfers')
+    def transfer_item(request: Request, ident: UUID, value: TransferItem,
+                      lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        return repository.transfer_item(principal, 'character/' + str(ident), value,
+                                        lambda version: snapshot(request, lang, version),
+                                        request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/inventory/quest-gift-approvals')
+    def approve_quest_gift(request: Request, ident: UUID, value: TransferItem,
+                           principal=Depends(mutation)):
+        return repository.approve_quest_gift(principal, 'character/' + str(ident),
+                                             value, request.state.request_id)
 
     @app.get('/api/v1/characters/{ident}/inventory')
     def inventory(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
@@ -223,6 +357,30 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                         raise ValueError('Missing campaign history')
                     item.update(campaign_ref=binding.campaign_ref, universe_ref=binding.universe_ref,
                                 previous_universe_ref=binding.previous_universe_ref)
+                if row.kind == 'detach_campaign':
+                    receipt = session.get(DetachReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.version != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing detach history')
+                    item.update(previous_campaign_ref=receipt.campaign_ref,
+                                campaign_ref=None, universe_ref=None)
+                if row.kind == 'archive':
+                    receipt = session.get(ArchiveReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.version != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing archive history')
+                    item['archived'] = True
+                if row.kind == 'restore':
+                    receipt = session.get(RestoreReceipt, character_id + '/' + row.operation_id)
+                    if (receipt is None or receipt.version != row.version
+                            or repository._digest(receipt.result) != receipt.result_sha256):
+                        raise ValueError('Missing restore history')
+                    item['restored'] = True
+                    if receipt.result.get('detached'):
+                        item.update(detached=True, previous_campaign_ref=receipt.result['previous_campaign_ref'],
+                                    previous_universe_ref=receipt.result['previous_universe_ref'],
+                                    detach_reason=receipt.result['detach_reason'],
+                                    campaign_ref=None, universe_ref=None)
                 if row.kind == 'portrait':
                     receipt = session.get(PortraitReceipt, character_id + '/' + row.operation_id)
                     if (receipt is None or receipt.result.get('version') != row.version

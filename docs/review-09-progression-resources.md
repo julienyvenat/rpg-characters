@@ -54,3 +54,7 @@ serveur dédiée à media, sans retransmission du JWT d'audience characters.
 ## Actualisation 2026-10-19
 
 Le contrat media11 est désormais livré et revu PASS. Characters15 consomme son attestation dans `PATCH /api/v1/characters/{uuid}/portrait` et `set_character_portrait`, avec propriétaire de la fiche dérivé côté serveur, version/reçu et intégration réelle Hub/media. Rapport : [review-15](review-15.md). L’interface portrait du ticket09 reste à implémenter.
+
+## Résolution ultérieure — 2026-10-19
+R09-01 corrigé par `9ba10fc` ; la sonde xfail est devenue PASS. Revue
+indépendante PASS limitée au correctif : `docs/review-09-followup.md`.
