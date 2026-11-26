@@ -46,6 +46,8 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `equip_item`, `get_inventory`, `get_history`, `export_character`.
 - `check_bonus` : initiative, `ability/<a>`, `save/<a>`, `skill/<compétence>`
   (REST `/check-bonus`).
+- `get_rules_context`, `apply_rules_effects` : moteur de règles (lot 9), voir
+  [contexte de règles](rules-context.md).
 - `propose_change`, `list_proposals`, `decide_proposal` : le MJ propose, le joueur
   accepte, répond « déjà fait » ou refuse ([flux de table](character-table-flow.md)).
 - `add_character_note`, `list_character_notes` : informations du MJ (onglet Histoire).

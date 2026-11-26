@@ -154,6 +154,15 @@ class InventoryOperation(Mutation):
     quantity: Positive
 
 
+class ConsumeItemOperation(Mutation):
+    """Item consumed by a rules effect (`item.consume`, RM-16), only after the player's confirmation."""
+    kind: Literal['consume_item']
+    ref: Reference
+    quantity: Positive = 1
+    spell: str = Field(min_length=1, max_length=128)
+    confirmed_by: Literal['player']
+
+
 class EquipOperation(Mutation):
     kind: Literal['equip']
     ref: Reference
@@ -647,6 +656,14 @@ class StateAdapter:
                 state['schema_version'] = '3'
                 state['abilities'] = []
                 state['ability_debts'] = {}
+        elif kind == 'consume_item':
+            slot = next((item for item in state['inventory'] if item['ref'] == request.ref
+                         and item.get('instance_id') is None and item.get('binding', 'free') == 'free'), None)
+            if slot is None or slot['quantity'] < request.quantity:
+                raise ValueError('Item not available')
+            slot['quantity'] -= request.quantity
+            if slot['quantity'] == 0:
+                state['inventory'].remove(slot)
         elif kind in ('add_item', 'remove_item', 'equip'):
             if kind != 'equip':
                 self.item(request.ref)
@@ -698,7 +715,7 @@ class HitDieOperation(Mutation):
 
 
 Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
-                                  InventoryOperation | EquipOperation | AbilityOperation | ItemGrantOperation |
+                                  InventoryOperation | ConsumeItemOperation | EquipOperation | AbilityOperation | ItemGrantOperation |
                                   TransferLeg | ResourceOperation |
                                   ExhaustionOperation | RestOperation | HitDieOperation,
                                   Field(discriminator='kind')])

@@ -360,6 +360,17 @@ class CharacterRepository(StateHistory, TableFlow):
                 raise PermissionError('Forbidden')
             return check_bonus(character, self.combat_catalog(character), check)
 
+    def rules_context(self, principal, character_id, request_id, resolution):
+        from .rules_context import rules_context
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            return rules_context(character, self.combat_catalog(character), resolution)
+
     def check_bonuses(self, principal, character_id, request_id):
         from .checks import check_bonuses
         with Session(self.engine) as session:

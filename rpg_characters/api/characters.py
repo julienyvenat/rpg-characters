@@ -5,13 +5,14 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query, Request
+from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from rpg_characters.core.access import AccessGateway, service_tokens
 from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
-from rpg_characters.core.history import Revision, Rollback, VersionConflict
+from rpg_characters.core.history import Mutation, Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
 from rpg_characters.core.media import PortraitMedia
 from rpg_characters.core.media_jobs import CharacterPortraitMedia
@@ -21,6 +22,42 @@ from rpg_characters.core.progression_history import LevelUp
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
 from rpg_characters.core.sso import csrf
 from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
+
+
+class RulesEffects(Mutation):
+    """Bricks emitted by rpg-rules for the sheet; `confirmed` records the player's confirmation (RM-16)."""
+    effects: list[dict] = Field(min_length=1, max_length=10)
+    confirmed: bool = False
+
+
+def rules_operations(value):
+    """Map engine bricks onto existing sheet operations; anything else is refused, never guessed."""
+    operations = []
+    for effect in value.effects:
+        brick = effect.get('brick')
+        if brick == 'resource.spend' and effect.get('resource') in ('spell_slot', 'pact_slot'):
+            level = effect.get('slot_level')
+            if type(level) is not int or not 1 <= level <= 9:
+                raise HTTPException(422)
+            operations.append({'kind': 'spend_slot', 'pool': 'spellcasting' if effect['resource'] == 'spell_slot' else 'pact',
+                               'level': level})
+        elif brick == 'item.consume':
+            item, quantity, spell = effect.get('item'), effect.get('quantity', 1), effect.get('spell')
+            if (not value.confirmed or not isinstance(item, str) or '#' in item or type(quantity) is not int
+                    or quantity < 1 or not isinstance(spell, str)):
+                raise HTTPException(422)
+            operations.append({'kind': 'consume_item', 'ref': item, 'quantity': quantity, 'spell': spell,
+                               'confirmed_by': 'player'})
+        elif brick in ('outcome.damage', 'outcome.healing'):
+            # Hit points live on the sheet: the resolved total is applied as is (temporary HP first, cap at maximum).
+            total = effect.get('total')
+            if type(total) is not int or not 0 <= total <= 1000000:
+                raise HTTPException(422)
+            if total:
+                operations.append({'kind': 'damage' if brick == 'outcome.damage' else 'heal', 'amount': total})
+        else:
+            raise HTTPException(422)
+    return operations
 
 
 def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None):
@@ -242,6 +279,35 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         scope = 'characters:write' if value.get('kind') == 'initialize' else 'characters:state'
         version = authorize(request, principal, ident, scope)
         return repository.operate(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+
+    @app.get('/api/v1/characters/{ident}/rules-context')
+    def character_rules_context(request: Request, ident: UUID, principal=Depends(read_principal)):
+        """Creature extract sent by the table to rpg-rules with every resolution (RM-2, RM-14 to RM-16)."""
+        from rpg_characters.core.rules_context import get_resolution
+        character = repository.authority(principal, 'character/' + str(ident), request.state.request_id)
+        resolution = get_resolution(rules, character['edition_id'], request_id=request.state.request_id)
+        return repository.rules_context(principal, 'character/' + str(ident), request.state.request_id, resolution)
+
+    @app.post('/api/v1/characters/{ident}/rules-effects')
+    def rules_effects(request: Request, ident: UUID, value: RulesEffects, lang: Literal['en', 'fr'] = 'en',
+                      principal=Depends(mutation)):
+        """Apply the sheet's share of a resolution: spent slots and confirmed consumed items (RM-14, RM-16)."""
+        from uuid import uuid5
+        character_id = 'character/' + str(ident)
+        value.operation()
+        operations = rules_operations(value)
+        version = authorize(request, principal, ident, 'characters:state')
+        catalog = snapshot(request, lang, version)
+        if not operations:
+            character = repository.authority(principal, character_id, request.state.request_id)
+            return {'id': character_id, 'version': character['version'], 'applied': [], 'state': None}
+        result, applied = None, []
+        for index, operation in enumerate(operations):
+            body = operation | {'operation_id': str(uuid5(UUID(value.operation_id), str(index))),
+                                'expected_version': value.expected_version + index}
+            result = repository.operate(principal, character_id, body, catalog, request_id=request.state.request_id)
+            applied.append({key: body[key] for key in body if key not in ('operation_id', 'expected_version')})
+        return {'id': character_id, 'version': result['version'], 'applied': applied, 'state': result.get('state')}
 
     @app.post('/api/v1/characters/{ident}/abilities/operations')
     def ability_operation(request: Request, ident: UUID, value: AbilityOperation,

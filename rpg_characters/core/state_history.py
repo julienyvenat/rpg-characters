@@ -627,6 +627,12 @@ class StateHistory(ProgressionHistory):
                                       operation_id=operation, version=character.version,
                                       request_id=request_id or str(uuid4()), service=None,
                                       reason=item_proposal))
+            if request.kind == 'consume_item':
+                session.add(ItemAudit(id=character_id + '/' + operation, character_id=character_id,
+                                      operation_id=operation, version=character.version,
+                                      request_id=request_id or str(uuid4()),
+                                      service=actor if actor_source == 'agent' else None,
+                                      reason='rules:' + request.spell))
             if request.kind in ('grant_item', 'confiscate_item'):
                 session.add(ItemAudit(id=character_id + '/' + operation, character_id=character_id,
                                       operation_id=operation, version=character.version,
