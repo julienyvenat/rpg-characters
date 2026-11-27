@@ -47,6 +47,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'character_not_attached': ('Cette fiche ne dépend pas d’une campagne.', 'This character is not attached to a campaign.'),
             'character_not_archived': ('Cette fiche n’est pas archivée.', 'This character is not archived.'),
             'campaign_invalid': ('La campagne n’est plus accessible ou compatible.', 'The campaign is no longer accessible or compatible.'),
+            'text_only_sheet': ('Cette fiche est en texte seul : aucune mécanique de jeu n’y est disponible.', 'This is a text-only sheet: no game mechanics are available.'),
             'operation_conflict': ('Cette opération a déjà été utilisée avec d’autres paramètres.', 'This operation was already used with different parameters.'),
         }
         localized = messages.get(code)

@@ -1,0 +1,1 @@
+{% set chosen = campaigns|default([])|selectattr('ref', 'equalto', join.campaign_ref)|first %}<input type="hidden" name="campaign_ref" value="{{ join.campaign_ref }}"><p class="joined"><span class="muted">{{ t.campaign }}</span><br><strong>{{ chosen.name if chosen else join.campaign_ref }}</strong></p>

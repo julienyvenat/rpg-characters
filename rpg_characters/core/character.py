@@ -8,6 +8,9 @@ from sqlmodel import SQLModel, Field as SQLField
 from .mechanics import EDITION, VERSION, SHA256, validate_snapshot
 
 ABILITIES = ('strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma')
+# R-4: universe without a supported rules system. The sheet is free text, never mechanics.
+TEXT_ADAPTER = 'text'
+TEXT_SHEET_MAX = 20000
 
 
 class StrictModel(BaseModel):
@@ -73,6 +76,29 @@ class Character(SQLModel, table=True):
 
 class UnsupportedMechanics(ValueError):
     pass
+
+
+class TextSheet(StrictModel):
+    """Stored ``data`` of a text-only sheet: no derived values, no state, no adapter."""
+    text_sheet: str = Field(min_length=1, max_length=TEXT_SHEET_MAX)
+
+    @model_validator(mode='after')
+    def not_blank(self):
+        if not self.text_sheet.strip():
+            raise ValueError('Empty text sheet')
+        return self
+
+
+def sheet_mode(character):
+    """'text' for an R-4 text-only sheet, 'rules' for every mechanics adapter."""
+    return 'text' if getattr(character, 'adapter_version', None) == TEXT_ADAPTER else 'rules'
+
+
+def text_only(character):
+    """Mechanics refuse a text-only sheet with a stable 409 code, after authorization."""
+    if sheet_mode(character) == 'text':
+        from .history import VersionConflict
+        raise VersionConflict('Text-only sheet', 'text_only_sheet')
 
 
 class DndAdapter:

@@ -12,7 +12,7 @@ from pydantic import Field, StrictBool, model_validator
 from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
 
-from .character import Character, StrictModel, UnsupportedMechanics
+from .character import Character, StrictModel, UnsupportedMechanics, TEXT_ADAPTER, TEXT_SHEET_MAX, TextSheet, sheet_mode, text_only
 from .access import CampaignIncompatible, DependencyNotFound, DependencyUnavailable
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
@@ -33,13 +33,22 @@ class CreateCharacter(NewMutation):
     description: str = Field(default='', max_length=16000)
     universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
     campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
-    edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
-    choices: CompleteCreationChoices
+    # Any other edition is a text-only sheet (R-4): no choices, only bounded free text.
+    edition_id: str = Field(default=EDITION, pattern=r'^[a-z0-9]+(?:[-_.][a-z0-9]+)*$', max_length=64)
+    choices: CompleteCreationChoices | None = None
+    text_sheet: str | None = Field(default=None, min_length=1, max_length=TEXT_SHEET_MAX)
 
     @model_validator(mode='after')
     def campaign_universe(self):
         if self.universe_ref is not None and self.campaign_ref is None:
             raise ValueError('An universe requires a campaign')
+        if self.edition_id == EDITION:
+            if self.choices is None or self.text_sheet is not None:
+                raise ValueError('A rules sheet requires choices only')
+        elif self.choices is not None or self.text_sheet is None:
+            raise ValueError('A text-only sheet requires text_sheet only')
+        else:
+            TextSheet(text_sheet=self.text_sheet)
         return self
 
 
@@ -267,8 +276,8 @@ class CharacterRepository(StateHistory, TableFlow):
         return None
 
     def full(self, character):
-        result = deepcopy(character.model_dump(mode='json'))
-        if self.combat_catalog is not None:
+        result = deepcopy(character.model_dump(mode='json')) | {'sheet_mode': sheet_mode(character)}
+        if self.combat_catalog is not None and result['sheet_mode'] == 'rules':
             from .combat import combat_snapshot
             result['combat'] = combat_snapshot(character, self.combat_catalog(character))
         return result
@@ -278,7 +287,8 @@ class CharacterRepository(StateHistory, TableFlow):
         result = {'id': character.id, 'name': character.name,
                 'description_public': character.description_public,
                 'level': character.derived.get('total_level', origin.get('level')),
-                'class_ref': origin.get('class_ref'), 'species_ref': origin.get('species_ref')}
+                'class_ref': origin.get('class_ref'), 'species_ref': origin.get('species_ref'),
+                'sheet_mode': sheet_mode(character)}
         if (self._portrait_revealed(character, principal, request_id)
                 if portrait_revealed is None else portrait_revealed):
             result['portrait_asset'] = character.portrait_asset
@@ -358,6 +368,7 @@ class CharacterRepository(StateHistory, TableFlow):
                 raise LookupError('Not found')
             if permission != 'full':
                 raise PermissionError('Forbidden')
+            text_only(character)
             return check_bonus(character, self.combat_catalog(character), check)
 
     def rules_context(self, principal, character_id, request_id, resolution):
@@ -369,6 +380,7 @@ class CharacterRepository(StateHistory, TableFlow):
                 raise LookupError('Not found')
             if permission != 'full':
                 raise PermissionError('Forbidden')
+            text_only(character)
             return rules_context(character, self.combat_catalog(character), resolution)
 
     def check_bonuses(self, principal, character_id, request_id):
@@ -380,6 +392,7 @@ class CharacterRepository(StateHistory, TableFlow):
                 raise LookupError('Not found')
             if permission != 'full':
                 raise PermissionError('Forbidden')
+            text_only(character)
             return check_bonuses(character, self.combat_catalog(character))
 
     def archived_page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
@@ -458,6 +471,7 @@ class CharacterRepository(StateHistory, TableFlow):
             character, _, source = self._state_owned(session, character_id, principal, scope)
             if character.campaign_ref is None:
                 raise LookupError('Not found')
+            text_only(character)
             return character, source
 
     def approve_quest_gift(self, principal, source_id, value, request_id):
@@ -682,8 +696,7 @@ class CharacterRepository(StateHistory, TableFlow):
         receipt_id = character_id + '/' + operation
         with Session(self.engine) as session:
             character, actor, _ = self._state_owned(session, character_id, principal, 'characters:write')
-            adapter = self._trusted(character, catalog)
-            self._replay(session, character, adapter)
+            self._verified(session, character, catalog)
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                           Revision.operation_id == operation)).first()
             if previous:
@@ -758,8 +771,7 @@ class CharacterRepository(StateHistory, TableFlow):
             if (source != 'player' or actor != owner or character.owner_sub != owner
                     or character.campaign_ref != campaign or character.adapter_version != adapter_version):
                 raise VersionConflict('Character changed during attestation')
-            adapter = self._trusted(character, catalog)
-            self._replay(session, character, adapter)
+            self._verified(session, character, catalog)
             previous = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                           Revision.operation_id == operation)).first()
             if previous:
@@ -789,11 +801,21 @@ class CharacterRepository(StateHistory, TableFlow):
             session.commit()
             return result
 
+    def _verified(self, session, character, catalog):
+        """Replay a rules sheet; a text-only sheet only proves its bounded text and empty mechanics."""
+        if sheet_mode(character) == 'text':
+            TextSheet.model_validate(character.data)
+            if character.derived != {} or character.edition_id == EDITION:
+                raise ValueError('Invalid text-only sheet')
+            return
+        self._replay(session, character, self._trusted(character, catalog))
+
     def create_http(self, principal, value, catalog):
         universe = self.authorize_creation(principal, value, str(uuid4()))
         value = value.model_copy(update={'universe_ref': universe})
         operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
-        creation_payload = value.model_dump(exclude={'description'})
+        # Unused variant fields stay out of the hash: receipts written before R-4 still replay.
+        creation_payload = value.model_dump(exclude={'description', 'text_sheet' if value.text_sheet is None else 'choices'})
         if value.description: creation_payload['description'] = value.description
         request_hash = self._digest({'kind': 'creation', **creation_payload})
         actor = self._actor(principal, 'characters:write')
@@ -808,15 +830,19 @@ class CharacterRepository(StateHistory, TableFlow):
                     raise LookupError('Not found')
                 self.authorize_creation(principal, value, str(uuid4()))
                 return deepcopy(previous.result)
-            adapter = self._adapter(catalog, actor)
-            data, derived = adapter.create(value.choices.model_dump())
+            if value.text_sheet is None:
+                adapter = self._adapter(catalog, actor)
+                data, derived = adapter.create(value.choices.model_dump())
+                versions = {'adapter_version': adapter.catalog['version'], 'mechanics_sha256': adapter.catalog['sha256']}
+            else:
+                data, derived = {'text_sheet': value.text_sheet}, {}
+                versions = {'adapter_version': TEXT_ADAPTER, 'mechanics_sha256': ''}
             # Creation may perform substantial catalogue validation. Refresh
             # target authority at the write boundary, including retries above.
             self.authorize_creation(principal, value, str(uuid4()))
             character = Character(id='character/' + str(uuid4()), owner_sub=actor,
                                   name=value.name, description=value.description, universe_ref=value.universe_ref, campaign_ref=value.campaign_ref, data=data,
-                                  derived=derived, adapter_version=adapter.catalog['version'],
-                                  mechanics_sha256=adapter.catalog['sha256'])
+                                  derived=derived, edition_id=value.edition_id, **versions)
             session.add(character)
             self._append(session, character, actor, operation, 'creation', request_hash)
             result = self.full(character)
@@ -855,6 +881,7 @@ class CharacterRepository(StateHistory, TableFlow):
         request_hash = self._digest({'kind': 'choices', **value.model_dump()})
         with Session(self.engine) as session:
             character = self._owned(session, character_id, principal, 'characters:write')
+            text_only(character)
             if character.campaign_ref is not None:
                 raise UnsupportedMechanics('campaign_choices')
             adapter = self._adapter(catalog, principal['sub'], character)
@@ -927,8 +954,7 @@ class CharacterRepository(StateHistory, TableFlow):
             character, actor, source = self._state_owned(session, character_id, principal, 'characters:write')
             if source != 'player' or character.owner_sub != actor:
                 raise LookupError('Not found')
-            adapter = self._trusted(character, catalog)
-            self._replay(session, character, adapter)
+            self._verified(session, character, catalog)
             # The old sheet may be private. Its authorization is insufficient
             # for the target campaign after replay/catalogue work. This gate
             # precedes both the receipt path and the compare-and-swap write.
@@ -1004,8 +1030,7 @@ class CharacterRepository(StateHistory, TableFlow):
                     raise VersionConflict('Character assigned in Hub', 'character_assigned')
 
             guard()
-            adapter = self._trusted(character, catalog)
-            self._replay(session, character, adapter)
+            self._verified(session, character, catalog)
             if prior:
                 if (prior.kind != 'detach_campaign' or prior.actor_sub != actor
                         or prior.request_sha256 != request_hash or receipt is None
@@ -1073,8 +1098,7 @@ class CharacterRepository(StateHistory, TableFlow):
                         raise VersionConflict('Character assigned in Hub', 'character_assigned')
 
             guard()
-            adapter = self._trusted(character, catalog)
-            self._replay(session, character, adapter)
+            self._verified(session, character, catalog)
             prior = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                       Revision.operation_id == operation)).first()
             receipt = session.get(ArchiveReceipt, character_id + '/' + operation) if prior else None
@@ -1196,8 +1220,7 @@ class CharacterRepository(StateHistory, TableFlow):
                     raise VersionConflict('Character assigned in Hub', 'character_assigned')
                 return reason
 
-            adapter = self._trusted(character, catalog)
-            self._replay(session, character, adapter)
+            self._verified(session, character, catalog)
             if prior:
                 if (prior.kind != 'restore' or prior.actor_sub != actor
                         or prior.request_sha256 != request_hash or receipt is None

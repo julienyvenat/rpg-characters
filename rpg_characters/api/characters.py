@@ -11,6 +11,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from rpg_characters.core.access import AccessGateway, service_tokens
 from rpg_characters.core.auth import authenticated_principal, read_principal
+from rpg_characters.core.character import TEXT_ADAPTER
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Mutation, Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
@@ -83,9 +84,16 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     def snapshot(request, lang, version=None):
         version = version or settings.mechanics_version
+        if version == TEXT_ADAPTER:
+            # Reached only after the endpoint authorized the caller on this sheet.
+            raise VersionConflict('Text-only sheet', 'text_only_sheet')
         with catalog_lock:
             return get_mechanics(rules, EDITION, lang, version=version,
                                  request_id=request.state.request_id)
+
+    def sheet_snapshot(request, lang, version):
+        """Profile, portrait, campaign and archive also apply to a text-only sheet, without catalogue."""
+        return None if version == TEXT_ADAPTER else snapshot(request, lang, version)
 
     def mutation(request: Request, principal=Depends(authenticated_principal)):
         if not request.headers.get('Authorization'):
@@ -144,7 +152,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         authorize(request, principal)
         universe = repository.authorize_creation(principal, value, request.state.request_id)
         value = value.model_copy(update={'universe_ref': universe})
-        catalog = snapshot(request, lang)
+        catalog = snapshot(request, lang) if value.text_sheet is None else None
         try:
             return repository.create_http(principal, value, catalog)
         except IntegrityError:
@@ -186,7 +194,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     @app.patch('/api/v1/characters/{ident}')
     def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)
-        return repository.update_metadata(principal, 'character/' + str(ident), value, snapshot(request, lang, version))
+        return repository.update_metadata(principal, 'character/' + str(ident), value, sheet_snapshot(request, lang, version))
 
     @app.patch('/api/v1/characters/{ident}/portrait')
     def portrait(request: Request, ident: UUID, value: UpdatePortrait,
@@ -195,7 +203,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         context = repository.portrait_context(principal, character_id, value)
         media.verify(value.asset_ref, context[0], context[1], request.state.request_id)
         return repository.update_portrait(principal, character_id, value,
-                                          snapshot(request, lang, context[2]), context)
+                                          sheet_snapshot(request, lang, context[2]), context)
 
     @app.patch('/api/v1/characters/{ident}/campaign')
     def campaign(request: Request, ident: UUID, value: SetCharacterCampaign,
@@ -206,7 +214,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             raise VersionConflict('Character already attached')
         universe = access.campaign(principal, value.campaign_ref, current['edition_id'],
                                   request.state.request_id, universe_ref=current['universe_ref'])
-        catalog = snapshot(request, lang, current['adapter_version'])
+        catalog = sheet_snapshot(request, lang, current['adapter_version'])
         try:
             return repository.set_campaign(principal, character_id, value, catalog, universe)
         except (IntegrityError, VersionConflict):
@@ -222,11 +230,11 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         current = repository.authorize_campaign(principal, character_id, request.state.request_id)
         try:
             return repository.detach_campaign(principal, character_id, value,
-                snapshot(request, lang, current['adapter_version']), request.state.request_id)
+                sheet_snapshot(request, lang, current['adapter_version']), request.state.request_id)
         except IntegrityError:
             repository.authorize_campaign(principal, character_id, request.state.request_id)
             return repository.detach_campaign(principal, character_id, value,
-                snapshot(request, lang, current['adapter_version']), request.state.request_id)
+                sheet_snapshot(request, lang, current['adapter_version']), request.state.request_id)
 
     @app.delete('/api/v1/characters/{ident}')
     def archive(request: Request, ident: UUID, value: DetachCharacterCampaign,
@@ -235,11 +243,11 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         version = repository.archive_context(principal, character_id)
         try:
             return repository.archive(principal, character_id, value,
-                snapshot(request, lang, version), request.state.request_id)
+                sheet_snapshot(request, lang, version), request.state.request_id)
         except IntegrityError:
             version = repository.archive_context(principal, character_id)
             return repository.archive(principal, character_id, value,
-                snapshot(request, lang, version), request.state.request_id)
+                sheet_snapshot(request, lang, version), request.state.request_id)
 
     @app.post('/api/v1/characters/{ident}/restore')
     def restore(request: Request, ident: UUID, value: RestoreCharacter,
@@ -248,11 +256,11 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         version = repository.archive_context(principal, character_id)
         try:
             return repository.restore(principal, character_id, value,
-                snapshot(request, lang, version), request.state.request_id)
+                sheet_snapshot(request, lang, version), request.state.request_id)
         except IntegrityError:
             version = repository.archive_context(principal, character_id)
             return repository.restore(principal, character_id, value,
-                snapshot(request, lang, version), request.state.request_id)
+                sheet_snapshot(request, lang, version), request.state.request_id)
 
     @app.patch('/api/v1/characters/{ident}/choices')
     def choices(request: Request, ident: UUID, value: UpdateChoices, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
@@ -285,6 +293,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         """Creature extract sent by the table to rpg-rules with every resolution (RM-2, RM-14 to RM-16)."""
         from rpg_characters.core.rules_context import get_resolution
         character = repository.authority(principal, 'character/' + str(ident), request.state.request_id)
+        if character['edition_id'] != EDITION:
+            raise VersionConflict('Text-only sheet', 'text_only_sheet')
         resolution = get_resolution(rules, character['edition_id'], request_id=request.state.request_id)
         return repository.rules_context(principal, 'character/' + str(ident), request.state.request_id, resolution)
 

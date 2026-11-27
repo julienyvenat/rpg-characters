@@ -1,14 +1,22 @@
 {% extends 'base.html' %}{% block content %}
-<h1>{{ t.portrait_job }}</h1><p>{{ character.name }}</p>
-{% if job.status == 'done' and asset_ref and profile_owner %}
+{% set back = '&return_to=' ~ (return_to|urlencode) if return_to else '' %}
+<h1>{{ t.portrait_step if step else t.portrait_job }}</h1><p>{{ character.name }}</p>
+{% if step %}<p>{{ t.portrait_step_note }}</p>
+{% if profile_owner and portrait_generation_enabled|default(false) %}<form class="step" method="post" action="/characters/{{ ident }}/portrait-jobs?lang={{ lang }}">
+<input name="csrf_token" type="hidden" value="{{ csrf_token }}"><input name="return_to" type="hidden" value="{{ return_to }}">
+<label>{{ t.portrait_prompt }}<textarea name="prompt" maxlength="600" rows="4" required>{{ (character.get('description') or '')[:600] }}</textarea></label>
+<button class="big">{{ t.portrait_mine }}</button></form>
+{% else %}<p class="muted">{{ t.portrait_disabled }}</p>{% endif %}
+{% elif job.status == 'done' and asset_ref and profile_owner %}
 <p>{{ t.portrait_current }} : {{ asset_ref }}</p>
 <form method="post" action="/characters/{{ ident }}/portrait?lang={{ lang }}">
 <input name="csrf_token" type="hidden" value="{{ csrf_token }}">
 <input name="operation_id" type="hidden" value="{{ new_operation_id() }}">
 <input name="expected_version" type="hidden" value="{{ character.version }}">
-<input name="asset_ref" type="hidden" value="{{ asset_ref }}">
-<button>{{ t.portrait_associate }}</button></form>
-{% elif job.status == 'failed' %}<p>{{ t.portrait_failed }}</p>
-{% else %}<p>{{ t.portrait_pending }}</p><a href="{{ request.url.path }}?lang={{ lang }}">{{ t.portrait_job }}</a>{% endif %}
-<p><a href="/characters/{{ ident }}?lang={{ lang }}">{{ t.sheet }}</a></p>
+<input name="asset_ref" type="hidden" value="{{ asset_ref }}">{% if return_to %}<input name="return_to" type="hidden" value="{{ return_to }}">{% endif %}
+<button class="{{ 'big' if return_to else '' }}">{{ t.portrait_use if return_to else t.portrait_associate }}</button></form>
+{% elif job.status == 'failed' %}<p>{{ t.portrait_failed }}</p>{% if return_to %}<p><a class="button secondary" href="/characters/{{ ident }}/portrait-step?lang={{ lang }}{{ back }}">{{ t.portrait_mine }}</a></p>{% endif %}
+{% else %}<p>{{ t.portrait_pending }}</p><a class="button secondary" href="{{ request.url.path }}?lang={{ lang }}{{ back }}">{{ t.portrait_job }}</a>{% endif %}
+{% if return_to %}<p><a class="button secondary big" href="/characters/{{ ident }}/portrait-step/continue?lang={{ lang }}{{ back }}">{{ t.portrait_skip }}</a></p>
+{% else %}<p><a href="/characters/{{ ident }}?lang={{ lang }}">{{ t.sheet }}</a></p>{% endif %}
 {% endblock %}

@@ -153,7 +153,7 @@ def test_projection_permissions_filter_before_count_and_campaign_exclusion(api):
     assert page['total'] == 2 and len(page['items']) == 1
     path = '/api/v1/characters/' + other['id'].split('/')[-1]
     view = client.get(path, headers=h).json()
-    assert set(view) == {'id', 'name', 'description_public', 'level', 'class_ref', 'species_ref'}
+    assert set(view) == {'id', 'name', 'description_public', 'level', 'class_ref', 'species_ref', 'sheet_mode'}
     assert 'SECRET' not in str(view)
     for suffix in ('history', 'inventory', 'export'):
         assert client.get(path + '/' + suffix, headers=h).status_code == 403
