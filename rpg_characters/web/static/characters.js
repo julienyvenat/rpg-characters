@@ -34,6 +34,10 @@ document.querySelectorAll('[data-dictate]').forEach(function (button) {
   if (!Recognition || !field) return;
   let active = null;
   button.hidden = false;
+  // Never keep the microphone open once the idea is sent or the page is left.
+  function stop() { if (active) active.stop(); }
+  if (button.form) button.form.addEventListener('submit', stop);
+  window.addEventListener('pagehide', stop);
   function stopped() {
     active = null;
     button.setAttribute('aria-pressed', 'false');

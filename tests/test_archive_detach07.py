@@ -330,3 +330,34 @@ def test_postgres_archive_migration_statement_and_idempotence_without_server():
     optional_character_archive(fake)
     optional_character_archive(fake)
     assert executed == ["SET LOCAL lock_timeout = '10s'", statement] * 2
+
+
+def test_postgres_continuation_migration_is_idempotent_sql():
+    """Same check as the archive migration, for the nullable R-5 continued_from link."""
+    from sqlalchemy.dialects import postgresql
+    from rpg_characters.core.schema import optional_character_continuation
+    dialect = postgresql.dialect()
+    model_ddl = str(CreateTable(Character.__table__).compile(dialect=dialect))
+    assert '\tcontinued_from VARCHAR,' in model_ddl
+
+    class Engine:
+        pass
+    fake = Engine()
+    fake.dialect = dialect
+    executed = []
+
+    class Connection:
+        def exec_driver_sql(self, sql):
+            executed.append(sql)
+
+    class Begin:
+        def __enter__(self):
+            return Connection()
+
+        def __exit__(self, *args):
+            return False
+    fake.begin = Begin
+    optional_character_continuation(fake)
+    optional_character_continuation(fake)
+    statement = 'ALTER TABLE character ADD COLUMN IF NOT EXISTS continued_from VARCHAR'
+    assert executed == ["SET LOCAL lock_timeout = '10s'", statement] * 2

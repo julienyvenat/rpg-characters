@@ -118,3 +118,48 @@ def test_text_sheet_continues_and_mcp_tool(text_api):
     renamed = client.patch('/api/v1/characters/' + copy['id'].split('/')[-1], headers=alice,
                            json=op(expected_version=1, name='Kira II'))
     assert renamed.status_code == 200, renamed.text
+
+
+def test_lineage_archived_copies_owner_only_link_and_history(text_api):
+    client, token, store, access, snapshot = text_api
+    c1, c2, c3 = (campaign_with(access) for _ in range(3))
+    alice = {'Authorization': 'Bearer ' + token(campaigns={c1: 'player', c2: 'player', c3: 'player'},
+                                                scope=['characters:read', 'characters:write'])}
+    a = client.post('/api/v1/characters', headers=alice, json=text_body(campaign_ref=c1)).json()
+    path_a = '/api/v1/characters/' + a['id'].split('/')[-1]
+    b = continued(client, path_a, alice, c2, 1).json()
+    path_b = '/api/v1/characters/' + b['id'].split('/')[-1]
+    # A in C1 -> B in C2 -> B back into C1: the lineage already lives there.
+    back = continued(client, path_b, alice, c1, 1)
+    assert back.status_code == 409 and back.json()['error']['code'] == 'continuation_exists'
+    # An archived copy no longer blocks; replaying its operation still returns the stored result.
+    first = op(campaign_ref=c3, expected_version=1)
+    copy = client.post(path_b + '/continuations', headers=alice, json=first)
+    assert copy.status_code == 201, copy.text
+    path_copy = '/api/v1/characters/' + copy.json()['id'].split('/')[-1]
+    assert continued(client, path_a, alice, c3, 1).json()['error']['code'] == 'continuation_exists'
+    assert client.request('DELETE', path_copy, headers=alice, json=op(expected_version=1)).status_code == 200
+    assert client.post(path_b + '/continuations', headers=alice, json=first).json() == copy.json()
+    again = continued(client, path_a, alice, c3, 1)
+    assert again.status_code == 201, again.text
+    assert again.json()['continued_from'] == 'characters:' + a['id']
+    assert continued(client, path_b, alice, c3, 1).json()['error']['code'] == 'continuation_exists'
+    # continued_from is the owner's: not shown to the new campaign's GM or services.
+    gm, service = as_(token, 'user/gm', c2, 'gm'), as_(token, 'service/gm-agents', c2, 'gm')
+    assert client.get(path_b, headers=alice).json()['continued_from'] == 'characters:' + a['id']
+    owner_list = client.get('/api/v1/characters?campaign_ref=' + c2, headers=alice).json()['items']
+    assert [item['continued_from'] for item in owner_list] == ['characters:' + a['id']]
+    for reader in (gm, service):
+        assert 'continued_from' not in client.get(path_b, headers=reader).json()
+        assert 'continued_from' not in client.get('/api/v1/characters?campaign_ref=' + c2, headers=reader).json()['items'][0]
+        assert 'continued_from' not in client.get(path_b + '/export', headers=reader).json()['character']
+        row = client.get(path_b + '/history', headers=reader).json()['items'][0]
+        assert row['campaign_ref'] == c2 and 'continued_from' not in row
+    row = client.get(path_b + '/history', headers=alice).json()['items'][0]
+    assert row['kind'] == 'creation' and row['campaign_ref'] == c2 and row['continued_from'] == 'characters:' + a['id']
+    assert row['universe_ref'] == 'codex:universe/test'
+
+
+def test_dictation_stops_on_submit_and_pagehide(text_api):
+    script = text_api[0].get('/characters-static/characters.js').text
+    assert "addEventListener('submit', stop)" in script and "addEventListener('pagehide', stop)" in script

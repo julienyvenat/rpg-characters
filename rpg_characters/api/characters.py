@@ -20,7 +20,7 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem, ContinueCharacter
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem, ContinueCharacter, ContinuationReceipt
 from rpg_characters.core.sso import csrf
 from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
 
@@ -430,7 +430,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def history(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):
         character_id = 'character/' + str(ident)
-        repository.visible(principal, character_id, request.state.request_id, full=True)
+        sheet = repository.visible(principal, character_id, request.state.request_id, full=True)
         with Session(engine) as session:
             rows = session.exec(select(Revision).where(Revision.character_id == character_id)
                                 .order_by(Revision.version)).all()
@@ -442,6 +442,13 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                         CreationReceipt.actor_sub == row.actor_sub, CreationReceipt.operation_id == row.operation_id)).first()
                     if receipt is not None and receipt.result.get('id') == character_id:
                         item.update(campaign_ref=receipt.result.get('campaign_ref'), universe_ref=receipt.result.get('universe_ref'))
+                    continuation = session.exec(select(ContinuationReceipt).where(
+                        ContinuationReceipt.character_id == character_id)).first() if receipt is None else None
+                    if continuation is not None and continuation.operation_id == row.operation_id:
+                        item.update(campaign_ref=continuation.campaign_ref,
+                                    universe_ref=continuation.result.get('universe_ref'))
+                        if 'continued_from' in sheet:  # owner only, as on the sheet itself
+                            item['continued_from'] = 'characters:' + continuation.source_id
                 if row.kind == 'campaign':
                     binding = session.get(CampaignReceipt, character_id + '/' + row.operation_id)
                     if binding is None or binding.version != row.version:

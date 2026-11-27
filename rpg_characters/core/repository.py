@@ -66,7 +66,7 @@ class ContinueCharacter(Mutation):
 
 
 class ContinuationReceipt(SQLModel, table=True):
-    # One continuation per (source, campaign); the operation id is unique per actor.
+    # Keyed by the new sheet; one live sheet per lineage and campaign is checked in continue_character.
     __table_args__ = (UniqueConstraint('actor_sub', 'operation_id'),)
     id: str = SQLField(primary_key=True)
     source_id: str = SQLField(index=True)
@@ -325,10 +325,17 @@ class CharacterRepository(StateHistory, TableFlow):
             # A portrait is optional; a Media outage must not hide the sheet.
             return False
 
+    @staticmethod
+    def owner_only(result, character, principal):
+        # R-5 lineage links the owner's sheets across campaigns: never shown to the new campaign's GM or services.
+        if principal.get('token_use') != 'user' or principal.get('sub') != character.owner_sub:
+            result.pop('continued_from', None)
+        return result
+
     def view(self, character, permission, principal, request_id, *, portrait_revealed=None):
         if permission != 'full':
             return self.public(character, principal, request_id, portrait_revealed=portrait_revealed)
-        result = self.full(character)
+        result = self.owner_only(self.full(character), character, principal)
         if (character.owner_sub != principal['sub'] and
                 (self._portrait_revealed(character, principal, request_id)
                  if portrait_revealed is None else portrait_revealed)):
@@ -359,7 +366,9 @@ class CharacterRepository(StateHistory, TableFlow):
                 raise LookupError('Not found')
             if full and permission != 'full':
                 raise PermissionError('Forbidden')
-            return self.full(character) if full else self.view(character, permission, principal, request_id)
+            if full:
+                return self.owner_only(self.full(character), character, principal)
+            return self.view(character, permission, principal, request_id)
 
     def authority(self, principal, character_id, request_id):
         # Fresh authorization metadata, not a gameplay sheet and never a cache lease.
@@ -1300,6 +1309,23 @@ class CharacterRepository(StateHistory, TableFlow):
             raise PermissionError('Forbidden')
         return character, actor
 
+    @staticmethod
+    def _lineage(session, character):
+        """The root sheet and every continuation of it (all share the owner), archived ones included."""
+        rows = {row.id: row for row in session.exec(select(Character).where(Character.owner_sub == character.owner_sub))}
+
+        def root(row):
+            seen = set()
+            while row.continued_from and row.id not in seen:
+                seen.add(row.id)
+                parent = rows.get(row.continued_from.removeprefix('characters:'))
+                if parent is None:
+                    break
+                row = parent
+            return row.id
+        origin = root(character)
+        return [row for row in rows.values() if root(row) == origin]
+
     def continuation_context(self, principal, character_id, request_id):
         with Session(self.engine) as session:
             return self._continuation_source(session, principal, character_id, request_id)[0].adapter_version
@@ -1333,11 +1359,12 @@ class CharacterRepository(StateHistory, TableFlow):
                 if (prior.request_sha256 != request_hash or prior.source_id != character_id
                         or self._digest(prior.result) != prior.result_sha256):
                     raise VersionConflict('Conflicting operation', 'operation_conflict')
-                created = session.get(Character, prior.character_id)
-                if created is None or created.archived_at is not None:
+                # The stored result stays the answer, even once that copy is archived.
+                if session.get(Character, prior.character_id) is None:
                     raise LookupError('Not found')
                 return deepcopy(prior.result)
-            if session.get(ContinuationReceipt, character_id + '|' + value.campaign_ref) is not None:
+            if any(row.campaign_ref == value.campaign_ref and row.archived_at is None
+                   for row in self._lineage(session, source)):
                 raise VersionConflict('Character already continued in this campaign', 'continuation_exists')
             if source.version != value.expected_version:
                 raise VersionConflict('Stale version')
@@ -1359,7 +1386,7 @@ class CharacterRepository(StateHistory, TableFlow):
             self._current_campaign_target(principal, value.campaign_ref, source.edition_id,
                                           request_id, universe_ref=source.universe_ref)
             result = self.full(character)
-            session.add(ContinuationReceipt(id=character_id + '|' + value.campaign_ref, source_id=character_id,
+            session.add(ContinuationReceipt(id=character.id, source_id=character_id,
                         character_id=character.id, campaign_ref=value.campaign_ref, actor_sub=actor,
                         operation_id=operation, request_sha256=request_hash, result=result,
                         result_sha256=self._digest(result)))
