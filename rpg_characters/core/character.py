@@ -65,6 +65,8 @@ class Character(SQLModel, table=True):
     description: str = ''
     description_public: str = ''
     portrait_asset: str | None = None
+    # R-5: ``characters:character/<uuid>`` of the sheet this one continues in a new campaign.
+    continued_from: str | None = None
     version: int = 1
     created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))

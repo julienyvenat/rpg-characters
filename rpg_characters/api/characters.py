@@ -20,7 +20,7 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem, ContinueCharacter
 from rpg_characters.core.sso import csrf
 from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
 
@@ -247,6 +247,21 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         except IntegrityError:
             version = repository.archive_context(principal, character_id)
             return repository.archive(principal, character_id, value,
+                sheet_snapshot(request, lang, version), request.state.request_id)
+
+    @app.post('/api/v1/characters/{ident}/continuations', status_code=201)
+    def continuation(request: Request, ident: UUID, value: ContinueCharacter,
+                     lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        """R-5: the owner continues the sheet in another campaign of its universe, as a new sheet."""
+        character_id = 'character/' + str(ident)
+        version = repository.continuation_context(principal, character_id, request.state.request_id)
+        try:
+            return repository.continue_character(principal, character_id, value,
+                sheet_snapshot(request, lang, version), request.state.request_id)
+        except IntegrityError:
+            # A concurrent identical continuation committed its unique receipt first.
+            repository.continuation_context(principal, character_id, request.state.request_id)
+            return repository.continue_character(principal, character_id, value,
                 sheet_snapshot(request, lang, version), request.state.request_id)
 
     @app.post('/api/v1/characters/{ident}/restore')

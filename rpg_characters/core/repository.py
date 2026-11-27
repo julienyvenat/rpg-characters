@@ -4,7 +4,7 @@ import json
 import secrets
 from time import time
 from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from typing import Annotated, Literal
 
@@ -58,6 +58,25 @@ class SetCharacterCampaign(Mutation):
 
 class DetachCharacterCampaign(Mutation):
     pass
+
+
+class ContinueCharacter(Mutation):
+    """R-5: the owner's sheet continues, as a new sheet, in another campaign of the same universe."""
+    campaign_ref: str = Field(pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+
+
+class ContinuationReceipt(SQLModel, table=True):
+    # One continuation per (source, campaign); the operation id is unique per actor.
+    __table_args__ = (UniqueConstraint('actor_sub', 'operation_id'),)
+    id: str = SQLField(primary_key=True)
+    source_id: str = SQLField(index=True)
+    character_id: str
+    campaign_ref: str
+    actor_sub: str
+    operation_id: str
+    request_sha256: str
+    result: dict = SQLField(sa_column=Column(JSON, nullable=False))
+    result_sha256: str
 
 
 class RestoreCharacter(Mutation):
@@ -249,7 +268,7 @@ class CharacterRepository(StateHistory, TableFlow):
         self.portrait_visibility = portrait_visibility
         self.portrait_visibility_batch = portrait_visibility_batch
         super().__init__(engine, state_authorizer=self.state_permission)
-        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, DetachReceipt.__table__, ArchiveReceipt.__table__, RestoreReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__])
+        SQLModel.metadata.create_all(engine, tables=[CreationReceipt.__table__, MetadataReceipt.__table__, PortraitReceipt.__table__, CampaignReceipt.__table__, DetachReceipt.__table__, ArchiveReceipt.__table__, RestoreReceipt.__table__, AbilityRemovalApproval.__table__, TransferReceipt.__table__, TransferReversal.__table__, ContinuationReceipt.__table__])
         self._init_table_flow()
 
     def state_permission(self, principal, character, scope):
@@ -1268,6 +1287,82 @@ class CharacterRepository(StateHistory, TableFlow):
                 character_id=character_id, actor_sub=actor, campaign_ref=campaign_ref,
                 version=character.version, request_sha256=request_hash,
                 result=result, result_sha256=self._digest(result)))
+            session.commit()
+            return result
+
+    def _continuation_source(self, session, principal, character_id, request_id):
+        # The sheet stays its owner's property: no membership in its former campaign is required.
+        actor = self._actor(principal, 'characters:write')
+        character = session.get(Character, character_id)
+        if character is None or character.archived_at is not None or character.owner_sub != actor:
+            raise LookupError('Not found')
+        if self.access.check(principal, None, request_id) != 'active':
+            raise PermissionError('Forbidden')
+        return character, actor
+
+    def continuation_context(self, principal, character_id, request_id):
+        with Session(self.engine) as session:
+            return self._continuation_source(session, principal, character_id, request_id)[0].adapter_version
+
+    def _continuation_history(self, character, catalog):
+        """Revisions of the new sheet: its creation, then each level step, all revalidated."""
+        if sheet_mode(character) == 'text':
+            self._verified(None, character, catalog)
+            return [('creation', deepcopy(character.data), {})]
+        adapter = self._adapter(catalog, character.owner_sub, character)
+        chain = adapter.history(character.data)
+        if chain[-1][1] != character.derived:
+            raise ValueError('Invalid derived state')
+        return [('creation' if index == 0 else 'level_up', data, derived) for index, (data, derived) in enumerate(chain)]
+
+    def continue_character(self, principal, character_id, value, catalog, request_id):
+        """New sheet, same owner, mechanics and progression, fresh (uninitialized) state, target campaign.
+
+        The source keeps its single campaign history; it is never changed here."""
+        operation = value.operation()
+        request_hash = self._digest({'kind': 'continuation', 'source': character_id, **value.model_dump()})
+        with Session(self.engine) as session:
+            source, actor = self._continuation_source(session, principal, character_id, request_id)
+            if value.campaign_ref == source.campaign_ref:
+                raise VersionConflict('Character already in this campaign', 'same_campaign')
+            universe = self._current_campaign_target(principal, value.campaign_ref, source.edition_id,
+                                                     request_id, universe_ref=source.universe_ref)
+            prior = session.exec(select(ContinuationReceipt).where(ContinuationReceipt.actor_sub == actor,
+                                 ContinuationReceipt.operation_id == operation)).first()
+            if prior is not None:
+                if (prior.request_sha256 != request_hash or prior.source_id != character_id
+                        or self._digest(prior.result) != prior.result_sha256):
+                    raise VersionConflict('Conflicting operation', 'operation_conflict')
+                created = session.get(Character, prior.character_id)
+                if created is None or created.archived_at is not None:
+                    raise LookupError('Not found')
+                return deepcopy(prior.result)
+            if session.get(ContinuationReceipt, character_id + '|' + value.campaign_ref) is not None:
+                raise VersionConflict('Character already continued in this campaign', 'continuation_exists')
+            if source.version != value.expected_version:
+                raise VersionConflict('Stale version')
+            revisions = self._continuation_history(source, catalog)
+            versions = {key: getattr(source, key) for key in ('edition_id', 'adapter_version', 'mechanics_sha256')}
+            character = Character(id='character/' + str(uuid4()), owner_sub=actor, campaign_ref=value.campaign_ref,
+                                  universe_ref=universe, name=source.name, description=source.description,
+                                  description_public=source.description_public, portrait_asset=None,
+                                  continued_from='characters:' + source.id, data=deepcopy(revisions[-1][1]),
+                                  derived=deepcopy(revisions[-1][2]), state={}, version=len(revisions), **versions)
+            session.add(character)
+            for version, (kind, data, derived) in enumerate(revisions, 1):
+                payload = {'data': deepcopy(data), 'derived': deepcopy(derived), 'state': {}, **versions}
+                session.add(Revision(id='character-event/' + str(uuid4()), character_id=character.id, version=version,
+                                     actor_sub=actor, kind=kind, request_sha256=request_hash, snapshot=payload,
+                                     snapshot_sha256=self._digest(payload),
+                                     operation_id=operation if version == 1 else str(uuid5(UUID(operation), str(version)))))
+            # Catalogue replay may be long: target authority is re-read at the write boundary.
+            self._current_campaign_target(principal, value.campaign_ref, source.edition_id,
+                                          request_id, universe_ref=source.universe_ref)
+            result = self.full(character)
+            session.add(ContinuationReceipt(id=character_id + '|' + value.campaign_ref, source_id=character_id,
+                        character_id=character.id, campaign_ref=value.campaign_ref, actor_sub=actor,
+                        operation_id=operation, request_sha256=request_hash, result=result,
+                        result_sha256=self._digest(result)))
             session.commit()
             return result
 

@@ -16,7 +16,7 @@ from rpg_kit.secrets import read_token_file
 from rpg_characters.core.observability import LOGGER
 
 TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_systems', 'get_character_schema', 'create_character',
-         'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
+         'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'continue_character', 'set_character_portrait', 'update_choices', 'level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
@@ -139,6 +139,10 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Rattacher sa fiche privée à une campagne courante. Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write. Le détachement a son outil dédié detach_character_campaign.')
     async def set_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'set_character_campaign', 'PATCH', '/api/v1/characters/' + str(ident) + '/campaign', body=body, lang=lang)
+
+    @server.tool(description='Reprendre sa fiche dans une autre campagne du même univers : crée une NOUVELLE fiche (même propriétaire, progression conservée, état à initialiser, continued_from). Corps strict campaign_ref/expected_version/operation_id ; propriétaire humain characters:write.')
+    async def continue_character(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'continue_character', 'POST', '/api/v1/characters/' + str(ident) + '/continuations', body=body, lang=lang)
 
     @server.tool(description='Détacher une fiche de sa campagne sous contrôle du verrou de session Hub et des affectations des membres. Propriétaire humain, version et UUID idempotent.')
     async def detach_character_campaign(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

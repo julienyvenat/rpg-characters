@@ -19,7 +19,8 @@ def optional_character_universe(engine, table):
                 connection.commit()
                 return
             expected = {column.name for column in table.columns}
-            if {column['name'] for column in columns} not in (expected, expected - {'archived_at'}):
+            if {column['name'] for column in columns} not in (expected, expected - {'archived_at'}, expected - {'continued_from'},
+                                                              expected - {'archived_at', 'continued_from'}):
                 raise ValueError('Unsupported character schema')
             original = Table(table.name, MetaData(), autoload_with=connection)
             original.c.universe_ref.nullable = True
@@ -46,6 +47,21 @@ def optional_character_universe(engine, table):
         finally:
             connection.exec_driver_sql('PRAGMA foreign_keys=' + ('ON' if previous_foreign_keys else 'OFF'))
             connection.commit()
+
+
+def optional_character_continuation(engine):
+    """Nullable R-5 link to the continued sheet on preexisting rows (SQLite, PostgreSQL)."""
+    if engine.dialect.name == 'postgresql':
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+            connection.exec_driver_sql('ALTER TABLE character ADD COLUMN IF NOT EXISTS continued_from VARCHAR')
+        return
+    if engine.dialect.name != 'sqlite':
+        return
+    with engine.begin() as connection:
+        columns = {column['name'] for column in inspect(connection).get_columns('character')}
+        if 'continued_from' not in columns:
+            connection.exec_driver_sql('ALTER TABLE character ADD COLUMN continued_from VARCHAR')
 
 
 def postgres_archive_statement(engine, table):

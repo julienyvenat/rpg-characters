@@ -48,6 +48,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'character_not_archived': ('Cette fiche n’est pas archivée.', 'This character is not archived.'),
             'campaign_invalid': ('La campagne n’est plus accessible ou compatible.', 'The campaign is no longer accessible or compatible.'),
             'text_only_sheet': ('Cette fiche est en texte seul : aucune mécanique de jeu n’y est disponible.', 'This is a text-only sheet: no game mechanics are available.'),
+            'same_campaign': ('Cette fiche appartient déjà à cette campagne.', 'This character already belongs to this campaign.'),
+            'continuation_exists': ('Cette fiche a déjà été reprise dans cette campagne.', 'This character was already continued in this campaign.'),
             'operation_conflict': ('Cette opération a déjà été utilisée avec d’autres paramètres.', 'This operation was already used with different parameters.'),
         }
         localized = messages.get(code)

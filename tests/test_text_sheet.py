@@ -24,6 +24,7 @@ class TextAccess(CurrentAccess):
     def __init__(self):
         super().__init__()
         self.editions = {}
+        self.universes = {}
 
     def campaign(self, principal, campaign_ref, edition, request_id, *, universe_ref=None):
         claimed = principal.get('campaigns', {}).get(campaign_ref)
@@ -31,9 +32,10 @@ class TextAccess(CurrentAccess):
             raise LookupError('Not found')
         if self.editions.get(campaign_ref, 'dnd5e-srd-5.2.1') != edition:
             raise CampaignIncompatible('Incompatible campaign edition')
-        if universe_ref not in (None, 'codex:universe/test'):
+        universe = self.universes.get(campaign_ref, 'codex:universe/test')
+        if universe_ref not in (None, universe):
             raise CampaignIncompatible('Incompatible campaign universe')
-        return 'codex:universe/test'
+        return universe
 
     def character_engagement(self, campaign_ref, character_id, request_id):
         return False
