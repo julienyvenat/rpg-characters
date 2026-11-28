@@ -4,7 +4,7 @@
 {% if step %}<p>{{ t.portrait_step_note }}</p>
 {% if profile_owner and portrait_generation_enabled|default(false) %}<form class="step" method="post" action="/characters/{{ ident }}/portrait-jobs?lang={{ lang }}">
 <input name="csrf_token" type="hidden" value="{{ csrf_token }}"><input name="return_to" type="hidden" value="{{ return_to }}">
-<label>{{ t.portrait_prompt }}<textarea name="prompt" maxlength="600" rows="4" required>{{ (character.get('description') or '')[:600] }}</textarea></label>
+<label>{{ t.portrait_prompt }}<textarea name="prompt" maxlength="600" rows="4" required>{{ (prompt or character.get('description') or '')[:600] }}</textarea></label>
 <button class="big">{{ t.portrait_mine }}</button></form>
 {% else %}<p class="muted">{{ t.portrait_disabled }}</p>{% endif %}
 {% elif job.status == 'done' and asset_ref and profile_owner %}

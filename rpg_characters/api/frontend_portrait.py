@@ -63,8 +63,11 @@ def register_portrait(app, *, principal, actor_or_login, form_data, one, rest, f
         status, character = await owned(request, ident, actor)
         if status != 200:
             return failure(request, status, actor)
+        # R-5: the hub sends a pregen's portrait prompt to prefill the form; anything unusable is ignored.
+        prompt = request.query_params.get('prompt', '').strip()
         return render(request, 'portrait_job.html', actor=actor, character=character, ident=str(ident),
                       job=None, step=True, return_to=return_to, asset_ref=None,
+                      prompt=prompt if 1 <= len(prompt) <= 600 else None,
                       profile_owner='characters:write' in actor['scope'])
 
     @app.get('/characters/{ident}/portrait-step/continue', include_in_schema=False)

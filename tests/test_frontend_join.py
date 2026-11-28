@@ -133,6 +133,11 @@ def test_portrait_generation_then_association_returns_to_hub(join_ui):
     generate = next(f for f in Forms(step.text).forms if '/portrait-jobs?' in f['action'])
     assert generate['values']['return_to'] == [SEAT + '?x=1']
     assert 'Une archère au regard perçant.</textarea>' in step.text
+    # R-5: the hub prefills a pregen's portrait prompt (escaped); an over-long one falls back to the description.
+    prefilled = client.get(created.headers['location'] + '&' + urlencode({'prompt': ' Naine <b>en armure</b> '}))
+    assert '>Naine &lt;b&gt;en armure&lt;/b&gt;</textarea>' in prefilled.text
+    too_long = client.get(created.headers['location'] + '&' + urlencode({'prompt': 'x' * 601}))
+    assert 'Une archère au regard perçant.</textarea>' in too_long.text
     generate['values']['prompt'] = ['Archère, portrait peint']
     started = post(client, generate['action'], generate['values'])
     assert started.status_code == 303 and state['prompts'] == ['Archère, portrait peint']
