@@ -248,7 +248,7 @@ def register_sso(app, settings, identity, *, transport=None):
 
     @app.get('/auth/style.css', include_in_schema=False)
     def css():
-        return Response('body{margin:0;background:#141923;color:#eee9df;font:1rem/1.6 system-ui}main{max-width:42rem;margin:2rem auto;padding:1.4rem}a{color:#e4bf7a}button{background:#d8b16b;color:#141923;padding:.8rem 1rem;border:0;border-radius:.5rem;font:inherit;cursor:pointer}p{overflow-wrap:anywhere}:focus-visible{outline:3px solid #a7d9ff;outline-offset:4px}', media_type='text/css', headers=HEADERS)
+        return Response('body{margin:0;background:#16161a;color:#ecebf1;font:1rem/1.6 system-ui}main{max-width:42rem;margin:2rem auto;padding:1.4rem}a{color:#d4af64}button{background:#d4af64;color:#16161a;min-height:44px;padding:.8rem 1rem;border:0;border-radius:.5rem;font:inherit;cursor:pointer}p{overflow-wrap:anywhere}:focus-visible{outline:3px solid #e9c983;outline-offset:4px}', media_type='text/css', headers=HEADERS)
 
     @app.get('/', include_in_schema=False)
     def home(request: Request):
