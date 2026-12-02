@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import SQLModel, Session, Field as SQLField
 
+from .observability import current_request_id
 from .rules import RulesError, RulesClient, encode
 
 EDITION = 'dnd5e-srd-5.2.1'
@@ -86,7 +87,7 @@ def get_mechanics(client: RulesClient, edition=EDITION, lang='en', *, request_id
                 except (ValueError, RulesError):
                     pass
     try:
-        rid = str(UUID(request_id))
+        rid = str(UUID(request_id or current_request_id()))
     except (ValueError, TypeError, AttributeError):
         rid = str(uuid4())
     payload = validate_snapshot(client.transport.fetch(edition, lang, 'mechanics', None, None, rid, version), edition, lang, version=version)
