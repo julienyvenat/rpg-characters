@@ -30,8 +30,7 @@ def envelope(code, request_id, lang='en'):
 
 
 def action(request):
-    """Own action context per tool call: the HTTP request id, or a fresh UUID in stdio. The SDK runs tools in a
-    session task whose context is not the current HTTP request's, so it is never reused."""
+    """Own action context per tool call: the HTTP request id, or a fresh UUID in stdio (one id per invocation)."""
     request_id = getattr(request.state, 'request_id', None) if request is not None else None
     request_id = request_id or str(uuid4())
     return request_id, begin(request_id)
