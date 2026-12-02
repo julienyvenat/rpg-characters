@@ -81,7 +81,7 @@ TEXT['fr'].update({'ability_method': 'Détermination des caractéristiques', 'cl
                    'orc': 'Orc', 'draconic': 'Draconique', 'abyssal': 'Abyssal', 'celestial': 'Céleste',
                    'infernal': 'Infernal', 'primordial': 'Primordial', 'sylvan': 'Sylvestre'})
 HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
-           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
+           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
 
 TEXT['en'].update({'resources': 'Resources', 'temporary_hp': 'Temporary hit points', 'spell_slots': 'Spell slots',
     'spend': 'Spend', 'pact': 'Pact magic', 'exhaustion': 'Exhaustion', 'change': 'Change', 'add_condition': 'Add condition',

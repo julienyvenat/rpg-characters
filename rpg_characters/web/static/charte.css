@@ -1,0 +1,78 @@
+/* Charte JDR 4.0 — CDC « Direction artistique », lot 0 (DA-1 à DA-5, DA-7).
+   Fichier identique dans rpg-table, rpg-hub et rpg-characters : le modifier dans les trois dépôts.
+   Polices auto-hébergées sous SIL Open Font License 1.1 (voir fonts/OFL-*.txt) ; aucun appel externe. */
+@font-face{font-family:'Cinzel';font-style:normal;font-weight:400 900;font-display:swap;src:url(./fonts/cinzel-latin-wght-normal.woff2) format('woff2')}
+@font-face{font-family:'Spectral';font-style:normal;font-weight:400;font-display:swap;src:url(./fonts/spectral-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Spectral';font-style:italic;font-weight:400;font-display:swap;src:url(./fonts/spectral-latin-400-italic.woff2) format('woff2')}
+@font-face{font-family:'Spectral';font-style:normal;font-weight:600;font-display:swap;src:url(./fonts/spectral-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'Geist';font-style:normal;font-weight:100 900;font-display:swap;src:url(./fonts/geist-latin-wght-normal.woff2) format('woff2')}
+
+:root{
+  /* DA-1 : fond anthracite, texte blanc cassé. */
+  --da-bg:#16161a;--da-surface:#1f1f25;--da-surface-2:#29292f;--da-line:#3a3944;--da-text:#ecebf1;--da-muted:#a3a2ad;
+  /* DA-2 : l'or, accent unique dans tous les modes. */
+  --da-gold:#d4af64;--da-gold-strong:#e9c983;--da-gold-soft:#d4af6426;--da-on-gold:#16161a;
+  /* DA-5 : couleurs de sens (texte ≥ 4,5:1 sur le fond et sur les surfaces). */
+  --da-danger:#e5675a;--da-move:#5fc98a;--da-bonus:#4cc9e0;--da-reaction:#e070c8;--da-private:#b99cff;--da-private-bg:#261d3a;
+  /* DA-3 : Cinzel (titres), Spectral (narration), Geist (interface). */
+  --da-font-title:'Cinzel',Georgia,serif;--da-font-story:'Spectral',Georgia,serif;--da-font-ui:'Geist',ui-sans-serif,system-ui,sans-serif;
+  /* DA-4 : hexagone (motif signature) et losange. DA-7 : zones tactiles de 44 px. */
+  --da-hexagon:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);
+  --da-hexagon-wide:polygon(1.4em 0,calc(100% - 1.4em) 0,100% 50%,calc(100% - 1.4em) 100%,1.4em 100%,0 50%);
+  --da-diamond:polygon(50% 0,100% 50%,50% 100%,0 50%);
+  --da-touch:44px;--da-radius:8px;
+  color-scheme:dark;background:var(--da-bg);color:var(--da-text);font-family:var(--da-font-ui);font-synthesis:none;font-variant-numeric:tabular-nums;
+}
+
+/* Typographie */
+.da-title{font-family:var(--da-font-title);font-weight:600;letter-spacing:.04em;color:var(--da-text)}
+.da-story{font-family:var(--da-font-story);font-size:1.08em;line-height:1.6}
+.da-aloud{font-family:var(--da-font-story);font-style:italic}
+.da-label{font-family:var(--da-font-ui);font-size:.75rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--da-muted)}
+
+/* Boutons : contour or ; .da-primary plein ; .da-hex pour « Fin du tour ». */
+.da-button{display:inline-flex;align-items:center;justify-content:center;gap:.5em;min-height:var(--da-touch);min-width:var(--da-touch);padding:.55rem 1.1rem;
+  border:1px solid var(--da-gold);border-radius:var(--da-radius);background:transparent;color:var(--da-gold);font:600 .9rem/1.2 var(--da-font-ui);
+  letter-spacing:.08em;text-transform:uppercase;text-decoration:none;cursor:pointer}
+.da-button:hover{background:var(--da-gold-soft)}
+.da-button:disabled{opacity:.45;cursor:default}
+.da-button.da-primary{background:var(--da-gold);color:var(--da-on-gold)}
+.da-button.da-primary:hover{background:var(--da-gold-strong)}
+.da-button.da-danger{border-color:var(--da-danger);color:var(--da-danger)}
+.da-button.da-hex{position:relative;isolation:isolate;min-height:56px;padding:.6rem 2.2em;border:0;border-radius:0;background:var(--da-gold);clip-path:var(--da-hexagon-wide);font-family:var(--da-font-title);font-size:1.05rem}
+.da-button.da-hex::before{content:'';position:absolute;inset:2px;z-index:-1;background:var(--da-bg);clip-path:var(--da-hexagon-wide)}
+.da-button.da-hex.da-primary::before{display:none}
+
+/* Hexagone et losange : cadres à liseré (or par défaut, couleur de sens avec un modificateur). */
+.da-hex-frame,.da-diamond{--da-shape:var(--da-hexagon);--da-edge:var(--da-gold);position:relative;isolation:isolate;display:inline-grid;place-items:center;
+  width:var(--da-size,3rem);height:calc(var(--da-size,3rem) * 1.1547);background:var(--da-edge);clip-path:var(--da-shape);color:var(--da-edge);font-weight:700;flex:0 0 auto}
+.da-hex-frame::before,.da-diamond::before{content:'';position:absolute;inset:2px;z-index:-1;background:var(--da-bg);clip-path:var(--da-shape)}
+.da-hex-frame>img{position:absolute;inset:2px;width:calc(100% - 4px);height:calc(100% - 4px);object-fit:cover;clip-path:var(--da-shape)}
+.da-diamond{--da-shape:var(--da-diamond);height:var(--da-size,3rem);font-size:.8rem}
+.da-hex-frame.da-filled::before,.da-diamond.da-filled::before{display:none}
+.da-hex-frame.da-filled,.da-diamond.da-filled{color:var(--da-on-gold)}
+.da-used{--da-edge:var(--da-line)!important;color:var(--da-muted)!important;opacity:.6}
+.da-danger-edge{--da-edge:var(--da-danger)}.da-move-edge{--da-edge:var(--da-move)}.da-bonus-edge{--da-edge:var(--da-bonus)}.da-reaction-edge{--da-edge:var(--da-reaction)}.da-private-edge{--da-edge:var(--da-private)}
+
+/* Puces */
+.da-chip{display:inline-flex;align-items:center;gap:.35em;min-height:28px;padding:.15rem .7rem;border:1px solid var(--da-line);border-radius:999px;background:var(--da-surface);color:var(--da-text);font:500 .8rem/1.2 var(--da-font-ui);white-space:nowrap}
+.da-chip.da-on{border-color:var(--da-gold);color:var(--da-gold);background:var(--da-gold-soft)}
+.da-chip.da-danger{border-color:var(--da-danger);color:var(--da-danger)}.da-chip.da-move{border-color:var(--da-move);color:var(--da-move)}
+.da-chip.da-bonus{border-color:var(--da-bonus);color:var(--da-bonus)}.da-chip.da-reaction{border-color:var(--da-reaction);color:var(--da-reaction)}
+.da-chip.da-private{border-color:var(--da-private);color:var(--da-private);background:var(--da-private-bg)}
+
+/* Onglets : l'onglet courant (aria-selected, aria-current ou .da-current) est souligné d'or. */
+.da-tabs{display:flex;gap:.2rem;border-bottom:1px solid var(--da-line)}
+.da-tabs>a,.da-tabs>button{display:inline-flex;align-items:center;justify-content:center;flex:1;min-height:var(--da-touch);padding:.4rem .6rem;border:0;border-bottom:2px solid transparent;border-radius:0;
+  background:transparent;color:var(--da-muted);font:600 .78rem/1.2 var(--da-font-ui);letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer}
+.da-tabs>[aria-selected=true],.da-tabs>[aria-current],.da-tabs>.da-current{color:var(--da-gold);border-bottom-color:var(--da-gold)}
+
+/* DA-2b : indicateur de mode, toujours en or ; le mode se reconnaît à son icône et à son nom. */
+.da-mode{display:inline-flex;align-items:center;gap:.55rem;color:var(--da-gold);font:600 .85rem/1.2 var(--da-font-ui);letter-spacing:.14em;text-transform:uppercase;white-space:nowrap}
+.da-mode .da-hex-frame{--da-size:2rem}
+.da-mode svg{width:55%;height:55%;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.da-mode-name{font-family:var(--da-font-title);letter-spacing:.1em}
+
+/* Cartes / panneaux */
+.da-card{background:var(--da-surface);border:1px solid var(--da-line);border-radius:12px;padding:1rem}
+.da-card.da-active{border-color:var(--da-gold);box-shadow:0 0 0 1px var(--da-gold)}
