@@ -21,4 +21,4 @@ include = ["rpg_characters*"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-rpg_characters = ["web/templates/*.html", "web/static/*.css", "web/static/*.js", "web/static/*.LICENSE"]
+rpg_characters = ["web/templates/*.html", "web/static/*.css", "web/static/*.js", "web/static/*.LICENSE", "web/static/fonts/*"]

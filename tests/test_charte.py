@@ -52,3 +52,13 @@ def test_character_screens_use_the_charte():
     assert 'var(--da-bg)' in css and 'var(--da-gold)' in css and 'var(--da-font-title)' in css
     for old in ('#131922', '#1e2733', '#e8c27e', '#425064', 'system-ui'):
         assert old not in css, old
+
+
+def test_wheel_ships_the_fonts_and_their_licences():
+    """Le Dockerfile installe le wheel : chaque fichier de static/ doit être couvert par package-data."""
+    from fnmatch import fnmatch
+    globs = re.findall(r'"(web/[^"]+)"', (WEB.parents[1] / 'pyproject.toml').read_text())
+    for file in STATIC.rglob('*'):
+        if file.is_file():
+            relative = file.relative_to(WEB.parent).as_posix()
+            assert any(fnmatch(relative, pattern) for pattern in globs), relative
