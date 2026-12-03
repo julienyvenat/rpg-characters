@@ -2,7 +2,8 @@
 {% if hero %}<section class="hero" aria-label="{{ t.sheet }}">
 <div class="portrait" role="img" aria-label="{{ t.portrait }} {{ character.name }}">{{ hero.initial }}</div>
 <div class="hero-id"><h1 class="hero-name">{{ character.name }}</h1><p class="muted">{{ hero.species }}{% if hero.classes %} · {{ hero.classes }}{% endif %} · {{ t.level }} <span data-field="level">{{ hero.level or '—' }}</span></p>
-<div class="xp" aria-label="{{ t.xp }}"><span class="bar"><span class="fill fill-0"></span></span><span class="muted">{{ t.xp }} {{ t.xp_untracked }}</span></div></div>
+<div class="xp" aria-label="{{ t.xp }}">{% if progress %}<span class="bar"><span class="fill fill-{{ progress.xp_percent }}"></span></span><span class="muted" data-field="xp">{{ t.xp }} {{ progress.xp }}{% if progress.next_level_xp %} / {{ progress.next_level_xp }}{% endif %}</span>{% else %}<span class="bar"><span class="fill fill-0"></span></span><span class="muted">{{ t.xp }} {{ t.xp_untracked }}</span>{% endif %}</div>
+{% if progress and progress.can_level_up %}<p class="notice" role="status" data-field="level-up">{{ progress.notice }} · {{ t.level }} {{ progress.pending_level }}</p>{% endif %}</div>
 {% if full %}<dl class="vitals">
 <div class="vital hp"><dt>{{ t.hp }}</dt><dd data-field="hp">{{ hero.hp if hero.hp is not none else '—' }} / {{ hero.hp_max or '—' }}{% if hero.hp_temp %} <small>+{{ hero.hp_temp }}</small>{% endif %}</dd>{% if hero.hp_percent is not none %}<span class="bar"><span class="fill fill-{{ (hero.hp_percent // 10) * 10 }}"></span></span>{% endif %}</div>
 <div class="vital"><dt>{{ t.ac }}</dt><dd>{{ hero.ac if hero.ac is not none else '—' }}</dd></div>

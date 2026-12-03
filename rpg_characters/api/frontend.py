@@ -143,7 +143,7 @@ def register_frontend(app, settings):
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
                    'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()),
                    'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
-                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None,
+                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None, 'progress': None,
                    'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
                    'dice_mode': dice_mode(request), **values}
         return templates.TemplateResponse(request=request, name=template, context=context,
@@ -173,6 +173,17 @@ def register_frontend(app, settings):
         status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/proposals',
                                   params={'status': 'pending', 'limit': 20})
         return page['items'] if status == 200 else None
+
+    async def progress(request, ident, character):
+        """XP et montée en attente (XP-8) ; une campagne absente ou un service indisponible laisse « non suivie »."""
+        if not character.get('campaign_ref'):
+            return None
+        status, body = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/progression')
+        if status != 200:
+            return None
+        goal = body.get('next_level_xp')
+        body['xp_percent'] = min(100, 10 * (10 * body['xp'] // goal)) if goal else 100
+        return body
 
     def back(request, ident, tab):
         paths = {'stats': '', 'inventory': '/inventory', 'spells': '/spells', 'story': '/story'}
@@ -368,7 +379,7 @@ def register_frontend(app, settings):
         return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats',
                       campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), stats=sheet_view.stats(character, bonuses))
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), stats=sheet_view.stats(character, bonuses))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)
     async def profile(request: Request, ident: UUID):
@@ -401,7 +412,7 @@ def register_frontend(app, settings):
         labels = await names(request, character)
         return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident),
                       **permissions(character, actor), labels=labels, tab='inventory' if kind == 'inventory' else 'story',
-                      proposals=await pending(request, ident, character),
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       bag=sheet_view.inventory(character, labels, q) if kind == 'inventory' else None)
 
     @app.get('/characters/{ident}/resources', include_in_schema=False)
@@ -545,7 +556,7 @@ def register_frontend(app, settings):
         except (RulesError, ValueError):
             labels, entities = {}, {}
         return render(request, 'spells.html', actor=actor, character=character, ident=str(ident), tab='spells',
-                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character),
+                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       magic=sheet_view.spells(character, entities))
 
     @app.get('/characters/{ident}/story', include_in_schema=False)
@@ -558,7 +569,7 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return render(request, 'story.html', actor=actor, character=character, ident=str(ident), tab='story',
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), notes=notes['items'])
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), notes=notes['items'])
 
     async def roll_page(request, ident, actor, check, result=None, status=200):
         status_code, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))

@@ -60,7 +60,8 @@ def rules_operations(value):
     return operations
 
 
-def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None):
+def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None,
+                        experience_rules=None):
     # One token issuer (CHARACTERS_HUB_SECRET_FILE) shared by hub, codex and media callers: a single cache per audience.
     tokens = service_tokens(settings, hub_transport)
     access = access or AccessGateway(settings, tokens=tokens)
@@ -98,6 +99,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     register_portrait_jobs(app, settings, repository, mutation=mutation, media_transport=media_transport,
                            tokens=tokens)
+    from rpg_characters.api.experience import register_experience
+    register_experience(app, settings, repository, access, experience_rules, mutation=mutation)
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,
