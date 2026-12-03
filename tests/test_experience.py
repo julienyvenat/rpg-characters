@@ -234,3 +234,46 @@ def test_sheet_shows_xp_and_tells_the_player_to_level_up(party):
     award(client, gm(token), source='manual', amount=600, reason='Quête')
     html = client.get(web).text
     assert 'XP 300 / 300' in html and 'Tu peux monter de niveau · Niveau 2' in html
+
+
+def test_hub_and_rules_wire_contracts(identity, tmp_path):
+    """Les vrais clients : progression et présence lues au hub, barème lu et calculé par rpg-rules."""
+    import httpx
+    from rpg_characters.core.access import AccessGateway
+    from rpg_characters.core.experience import ExperienceRules
+    settings, _ = identity
+    secret = tmp_path / 'hub-token'
+    secret.write_text('private-hub-credential')
+    secret.chmod(0o600)
+    campaign = 'campaign/0d6f1c2e-0b7a-4c5e-9d1f-1a2b3c4d5e6f'
+    body = {'id': campaign, 'gm_type': 'ai', 'progression': {'mode': 'milestones', 'absents_included': False, 'hit_points': 'roll'}}
+
+    def hub(request):
+        assert request.headers['Authorization'] == 'Bearer private-hub-credential'
+        if request.url.path.endswith('/attendance'):
+            return httpx.Response(200, json={'session_ref': SESSION, 'campaign_ref': campaign, 'state': 'closed',
+                                             'character_refs': ['characters:character/a']})
+        assert request.url.path == '/api/v1/campaigns/' + campaign.split('/')[1]
+        return httpx.Response(200, json=body)
+    gateway = AccessGateway(replace(settings, hub_token_file=secret), transport=httpx.MockTransport(hub))
+    assert gateway.campaign_progression(campaign, str(uuid4())) == {
+        'mode': 'milestones', 'absents_included': False, 'hit_points': 'roll', 'gm_type': 'ai'}
+    assert gateway.session_attendance(SESSION, campaign, str(uuid4())) == ['characters:character/a']
+    with pytest.raises(ValueError):
+        gateway.session_attendance(SESSION, 'campaign/' + str(uuid4()), str(uuid4()))
+    body['progression'] = {'mode': 'roleplay'}
+    with pytest.raises(DependencyUnavailable):
+        gateway.campaign_progression(campaign, str(uuid4()))
+
+    def rules(request):
+        if request.method == 'POST':
+            assert request.url.path == '/api/v1/editions/dnd5e-srd-5.2.1/encounter-xp'
+            return httpx.Response(200, json={'data': {'total': 100, 'share': 50}})
+        if request.url.path.endswith('/progression-rules'):
+            return httpx.Response(200, json={'data': {'levels': [{'level': 1, 'xp': 0}]}})
+        return httpx.Response(422, json={})
+    client = ExperienceRules(settings, transport=httpx.MockTransport(rules))
+    assert client.encounter('dnd5e-srd-5.2.1', {'bonus_xp': 100, 'recipients': 2}, str(uuid4()))['data']['share'] == 50
+    assert client.progression('dnd5e-srd-5.2.1', str(uuid4()))['data']['levels'][0]['xp'] == 0
+    with pytest.raises(ValueError):
+        client._call('GET', '/other', str(uuid4()))
