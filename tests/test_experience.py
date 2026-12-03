@@ -277,3 +277,94 @@ def test_hub_and_rules_wire_contracts(identity, tmp_path):
     assert client.progression('dnd5e-srd-5.2.1', str(uuid4()))['data']['levels'][0]['xp'] == 0
     with pytest.raises(ValueError):
         client._call('GET', '/other', str(uuid4()))
+
+
+def set_level(client, character_id, level):
+    from sqlmodel import Session
+    from rpg_characters.core.character import Character
+    with Session(client.app.state.characters.engine) as session:
+        character = session.get(Character, character_id)
+        character.derived = {**character.derived, 'total_level': level}
+        session.add(character)
+        session.commit()
+
+
+def test_a_higher_level_character_starts_from_its_level_threshold(party):
+    client, token, access, rules, (alice, carol) = party
+    set_level(client, alice, 3)
+    row = by_id(overview(client, player(token)))[alice]
+    assert (row['level'], row['xp'], row['next_level_xp'], row['can_level_up']) == (3, 900, 2700, False)
+    award(client, gm(token), source='manual', amount=3600, reason='Grande quête')  # 1800 chacun
+    row = by_id(overview(client, player(token)))[alice]
+    assert (row['xp'], row['pending_level'], row['can_level_up']) == (2700, 4, True)
+    # Le personnage monte (niveau 4) : plus rien en attente, l'XP reste.
+    set_level(client, alice, 4)
+    row = by_id(overview(client, player(token)))[alice]
+    assert (row['xp'], row['can_level_up'], row['next_level_xp']) == (2700, False, 6500)
+
+
+def test_concurrent_awards_are_all_counted(party):
+    from concurrent.futures import ThreadPoolExecutor
+    client, token, access, rules, (alice, carol) = party
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        codes = list(pool.map(lambda _: award(client, gm(token), source='manual', amount=20, reason='Pièce').status_code,
+                              range(8)))
+    assert codes == [201] * 8
+    assert {row['xp'] for row in overview(client, gm(token))['characters']} == {80}
+
+
+def test_rejected_and_cancelled_proposals_and_milestone_absents(party):
+    client, token, access, rules, (alice, carol) = party
+    access.settings.update(mode='milestones', absents_included=False)
+    access.present[SESSION] = ['characters:' + alice]
+    path = lambda entry, action: BASE + '/awards/' + entry['id'].split('/')[-1] + '/' + action  # noqa: E731
+    rejected = milestone(client, agent(token), title='Faux jalon').json()
+    response = client.post(path(rejected, 'decision'), headers=gm(token), json={'operation_id': str(uuid4()), 'decision': 'reject'})
+    assert response.json()['status'] == 'rejected'
+    assert all(row['pending_level'] is None for row in overview(client, gm(token))['characters'])
+    proposed = milestone(client, agent(token), title='Vrai jalon', session_ref=SESSION).json()
+    validated = client.post(path(proposed, 'decision'), headers=gm(token), json={'operation_id': str(uuid4()), 'decision': 'validate'})
+    assert [r['character_id'] for r in validated.json()['recipients']] == [alice]  # Carol absente, exclue
+    cancel = {'operation_id': str(uuid4())}
+    cancelled = client.post(path(proposed, 'cancel'), headers=gm(token), json=cancel)
+    assert cancelled.status_code == 200, cancelled.text
+    assert client.post(path(proposed, 'cancel'), headers=gm(token), json=cancel).json()['status'] == 'cancelled'
+    assert by_id(overview(client, gm(token)))[alice]['pending_level'] is None
+    # Le joueur voit le journal sans les identifiants du MJ ni la liste des présents.
+    seen = overview(client, player(token))['awards']
+    assert [a['status'] for a in seen] == ['cancelled'] and not {'actor_sub', 'decided_by', 'present'} & set(seen[0])
+
+
+def test_foreign_gm_and_other_services_cannot_award(party):
+    client, token, access, rules, (alice, carol) = party
+    foreign = headers(token, sub='user/mallory', token_use='user', roles=['user'], campaigns={CAMPAIGN: 'gm'})
+    assert award(client, foreign, source='manual', amount=10, reason='x').status_code == 404
+    access.roles['service/table', CAMPAIGN] = 'gm'
+    table = gm(token, 'service/table', 'service')
+    assert award(client, table, source='manual', amount=10, reason='x').status_code == 403
+    assert client.get(BASE + '/progression', headers=table).status_code == 200
+
+
+def test_gm_page_validates_proposals_and_players_only_read(party):
+    from test_frontend import Forms, login, post
+    client, token, access, rules, (alice, carol) = party
+    access.settings['mode'] = 'milestones'
+    milestone(client, agent(token), title='Le Phare des Brumes')
+    page = '/campaigns/' + CAMPAIGN.split('/')[1] + '/progression?lang=fr'
+    login(client, token, sub='user/bob', campaigns={CAMPAIGN: 'gm'})
+    html = client.get(page).text
+    assert 'Proposé par le MJ IA' in html and 'Jalons du scénario' in html
+    form = next(f for f in Forms(html).forms if f['values'].get('decision') == ['validate'])
+    response = post(client, form['action'], {k: v[0] for k, v in form['values'].items()})
+    assert response.status_code == 303, response.text
+    html = client.get(page).text
+    assert 'Attribué' in html and html.count('data-field="level-up"') == 2
+    form = next(f for f in Forms(html).forms if f['values'].get('action') == ['milestone'])
+    values = {k: v[0] for k, v in form['values'].items()} | {'title': 'Objectif atteint', 'reason': 'Lanterne'}
+    assert post(client, form['action'], values).status_code == 303
+    assert {row['pending_level'] for row in overview(client, gm(token))['characters']} == {3}
+    login(client, token, campaigns={CAMPAIGN: 'player'})
+    html = client.get(page).text
+    assert 'Objectif atteint' in html and 'name="decision"' not in html and 'name="action"' not in html
+    sheet = client.get('/characters/' + alice.split('/')[-1] + '?lang=fr').text
+    assert '/progression?lang=fr">Progression du groupe' in sheet

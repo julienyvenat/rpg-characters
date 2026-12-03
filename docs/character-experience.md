@@ -40,6 +40,20 @@ Le lot 2 (assistant de montée de niveau) n'est pas couvert ici : la montée res
 - Annulation (MJ humain) : l'XP est retirée et la montée en attente recalculée ;
   pour un jalon, le niveau en attente est retiré. L'entrée reste au journal.
 
+- Une fiche jamais créditée part du seuil d'XP de son niveau (un niveau 3 a 900 XP) ; si le niveau
+  dépasse l'XP (montée par jalon ou par le MJ), l'XP remonte au seuil de ce niveau.
+- Une attribution d'XP n'efface pas un niveau en attente venu d'un jalon.
+- Écritures sérialisées dans le processus (SQLite) : rejeu, proposition ouverte et XP sont relus dans la
+  transaction qui écrit ; deux attributions simultanées sont toutes deux comptées.
+- Seul le service `service/gm-agents` attribue au nom du MJ IA ; les autres services peuvent seulement lire.
+  Un joueur voit le journal sans les identifiants du MJ ni la liste brute des présents.
+
+## Écran web
+
+`/campaigns/{campaign}/progression` (lien « Progression du groupe » sous la barre d'XP de la fiche) : mode,
+XP et montée en attente de chacun, journal. Le MJ humain y valide ou rejette les propositions du MJ IA,
+annule une attribution, attribue de l'XP (mode XP) ou valide un jalon (mode jalons).
+
 ## Rôles
 
 | Action | Joueur | MJ humain | MJ IA (service) |

@@ -7,6 +7,7 @@ Chaque attribution est notée dans un journal visible des joueurs, idempotente p
 from datetime import datetime, timezone
 import hashlib
 import json
+from threading import Lock
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -94,6 +95,8 @@ class ProgressionAward(SQLModel, table=True):
     decided_at: datetime | None = None
     decision_operation_id: str | None = None
     decision_sha256: str | None = None
+    cancel_operation_id: str | None = None
+    cancel_sha256: str | None = None
 
 
 class Creature(StrictModel):
@@ -165,14 +168,26 @@ def next_threshold(levels, level):
     return next((row['xp'] for row in levels if row['level'] == level + 1), None)
 
 
-def view(award):
-    return award.model_dump(mode='json', exclude={'request_sha256', 'decision_sha256', 'operation_id',
-                                                   'decision_operation_id'})
+def threshold(levels, level):
+    return next((row['xp'] for row in levels if row['level'] == level), 0)
+
+
+PRIVATE = {'request_sha256', 'decision_sha256', 'operation_id', 'decision_operation_id', 'cancel_operation_id',
+           'cancel_sha256'}
+
+
+def view(award, role=None):
+    """Entrée du journal ; un joueur n'y voit ni les identifiants du MJ ni la liste brute des présents."""
+    hidden = PRIVATE | ({'actor_sub', 'decided_by', 'present'} if role == 'player' else set())
+    return award.model_dump(mode='json', exclude=hidden)
 
 
 class Experience:
     def __init__(self, engine, access, rules):
         self.engine, self.access, self.rules = engine, access, rules
+        # Un seul processus et SQLite : les écritures de progression sont sérialisées ; chaque vérification d'état
+        # (rejeu, proposition encore ouverte) se fait dans la transaction qui écrit.
+        self.lock = Lock()
         SQLModel.metadata.create_all(engine, tables=[CharacterProgress.__table__, ProgressionAward.__table__])
 
     # ---- rôles et contexte ----
@@ -182,13 +197,20 @@ class Experience:
         if claimed not in ('player', 'gm') or self.access.check(principal, campaign_ref, request_id) != claimed:
             raise LookupError('Not found')
         if claimed == 'gm':
-            return 'human_gm' if principal['token_use'] == 'user' else 'agent'
+            if principal['token_use'] == 'user':
+                return 'human_gm'
+            # Seul le MJ IA attribue au nom d'un service, comme characters:grant (repository.state_permission).
+            if principal['sub'] != 'service/gm-agents' and scope != 'characters:read':
+                raise PermissionError('Forbidden')
+            return 'agent'
         if principal['token_use'] != 'user':
             raise LookupError('Not found')
         return 'player'
 
     def _gm(self, principal, campaign_ref, request_id, human=False):
         role = self.role(principal, campaign_ref, request_id, 'characters:state')
+        if self.access.check(principal, None, request_id) != 'active':  # compte global encore actif
+            raise PermissionError('Forbidden')
         if role == 'player' or human and role != 'human_gm':
             raise PermissionError('Forbidden')
         return role
@@ -197,9 +219,14 @@ class Experience:
         return session.exec(select(Character).where(Character.campaign_ref == campaign_ref,
                                                     Character.archived_at == None).order_by(Character.id)).all()
 
-    def _progress(self, session, character):
+    def _progress(self, session, character, levels):
+        """XP du personnage ; une fiche jamais créditée part du seuil de son niveau (un niveau 3 a au moins 900 XP)."""
         row = session.get(CharacterProgress, character.id)
-        return row or CharacterProgress(character_id=character.id, campaign_ref=character.campaign_ref)
+        floor = threshold(levels, current_level(character))
+        if row is None:
+            return CharacterProgress(character_id=character.id, campaign_ref=character.campaign_ref, xp=floor)
+        row.xp = max(row.xp, floor)  # niveau gagné hors XP (jalons, MJ) : l'XP suit le niveau
+        return row
 
     def _levels(self, party, request_id):
         return self.rules.progression(party[0].edition_id, request_id)['data']['levels']
@@ -231,14 +258,14 @@ class Experience:
         with Session(self.engine) as session:
             party = self._party(session, campaign_ref)
             levels = self._levels(party, request_id) if party else []
-            characters = [self._row(character, self._progress(session, character), levels, lang) for character in party]
+            characters = [self._row(character, self._progress(session, character, levels), levels, lang) for character in party]
             statement = select(ProgressionAward).where(ProgressionAward.campaign_ref == campaign_ref)
             if role == 'player':
                 statement = statement.where(ProgressionAward.status.in_(['applied', 'cancelled']))
             awards = session.exec(statement.order_by(ProgressionAward.created_at.desc()).limit(100)).all()
         return {'campaign_ref': campaign_ref, 'viewer_role': role,
                 'progression': {key: settings[key] for key in ('mode', 'absents_included', 'hit_points')},
-                'characters': characters, 'awards': [view(award) for award in awards]}
+                'characters': characters, 'awards': [view(award, role) for award in awards]}
 
     def _row(self, character, progress, levels, lang):
         level = current_level(character)
@@ -251,9 +278,10 @@ class Experience:
         if character.campaign_ref is None:
             return {'id': character.id, 'campaign_ref': None, 'xp': 0, 'level': current_level(character),
                     'next_level_xp': None, 'pending_level': None, 'can_level_up': False, 'notice': None}
+        levels = self._levels([character], request_id)
         with Session(self.engine) as session:
-            progress = self._progress(session, character)
-        return {**self._row(character, progress, self._levels([character], request_id), lang),
+            progress = self._progress(session, character, levels)
+        return {**self._row(character, progress, levels, lang),
                 'campaign_ref': character.campaign_ref}
 
     # ---- attributions ----
@@ -263,6 +291,40 @@ class Experience:
         if existing is not None and existing.request_sha256 != sha:
             raise VersionConflict('Operation reused', 'operation_conflict')
         return existing
+
+    def _known(self, party, present):
+        if present is not None and not set(present) <= {character.id for character in party}:
+            raise ValueError('Unknown character')
+
+    def _apply_xp(self, session, chosen, share, levels, sign=1):
+        recipients = []
+        for character, present in chosen:
+            progress = self._progress(session, character, levels)
+            level = current_level(character)
+            progress.xp = max(threshold(levels, level), progress.xp + sign * share)
+            reached = reached_level(levels, progress.xp)
+            # Un niveau en attente venu d'un jalon n'est pas effacé par une attribution d'XP.
+            kept = progress.pending_level if sign > 0 and progress.pending_level and progress.pending_level > level else 0
+            target = max(reached, kept)
+            progress.pending_level = target if target > level else None
+            session.add(progress)
+            recipients.append({'character_id': character.id, 'name': character.name, 'present': present,
+                               'xp': share, 'level': level, 'pending_level': progress.pending_level})
+        return recipients
+
+    def _apply_milestone(self, session, chosen, levels, sign=1):
+        top = max(row['level'] for row in levels)
+        recipients = []
+        for character, present in chosen:
+            progress = self._progress(session, character, levels)
+            level = current_level(character)
+            base = progress.pending_level if progress.pending_level and progress.pending_level > level else level
+            target = min(top, base + sign)
+            progress.pending_level = target if target > level else None
+            session.add(progress)
+            recipients.append({'character_id': character.id, 'name': character.name, 'present': present,
+                               'xp': 0, 'level': level, 'pending_level': progress.pending_level})
+        return recipients
 
     def award_xp(self, principal, campaign_ref, body: AwardXp, request_id):
         source = self._gm(principal, campaign_ref, request_id)
@@ -288,44 +350,19 @@ class Experience:
                          'bonus_xp': body.amount or 0, 'recipients': len(chosen)}
             result = self.rules.encounter(party[0].edition_id, encounter, request_id)['data']
             levels = self._levels(party, request_id)
+        # Appels sortants faits ; l'écriture (rejeu revérifié, XP lues puis écrites) est sérialisée.
+        with self.lock, Session(self.engine) as session:
+            existing = self._replay(session, campaign_ref, body.operation_id, sha)
+            if existing is not None:
+                return view(existing)
             award.detail = {'lines': result.get('lines', []), 'bonus_xp': result.get('bonus_xp', 0)}
             award.total, award.share = result['total'], result['share']
-            award.recipients = self._apply_xp(session, chosen, result['share'], levels)
+            fresh = [(session.get(Character, character.id), present) for character, present in chosen]
+            award.recipients = self._apply_xp(session, fresh, result['share'], levels)
             session.add(award)
             session.commit()
             session.refresh(award)
             return view(award)
-
-    def _known(self, party, present):
-        if present is not None and not set(present) <= {character.id for character in party}:
-            raise ValueError('Unknown character')
-
-    def _apply_xp(self, session, chosen, share, levels, sign=1):
-        recipients = []
-        for character, present in chosen:
-            progress = self._progress(session, character)
-            progress.xp = max(0, progress.xp + sign * share)
-            level = current_level(character)
-            reached = reached_level(levels, progress.xp)
-            progress.pending_level = reached if reached > level else None
-            session.add(progress)
-            recipients.append({'character_id': character.id, 'name': character.name, 'present': present,
-                               'xp': share, 'level': level, 'pending_level': progress.pending_level})
-        return recipients
-
-    def _apply_milestone(self, session, chosen, levels, sign=1):
-        top = max(row['level'] for row in levels)
-        recipients = []
-        for character, present in chosen:
-            progress = self._progress(session, character)
-            level = current_level(character)
-            base = progress.pending_level if progress.pending_level and progress.pending_level > level else level
-            target = min(top, base + sign)
-            progress.pending_level = target if target > level else None
-            session.add(progress)
-            recipients.append({'character_id': character.id, 'name': character.name, 'present': present,
-                               'xp': 0, 'level': level, 'pending_level': progress.pending_level})
-        return recipients
 
     def award_milestone(self, principal, campaign_ref, body: AwardMilestone, request_id):
         source = self._gm(principal, campaign_ref, request_id)
@@ -349,44 +386,54 @@ class Experience:
             self._known(party, body.present_character_ids)
             if not party:
                 raise ValueError('Nobody to award')
-            if not proposed:
-                chosen = self._recipients(party, settings, award, request_id)
-                award.recipients = self._apply_milestone(session, chosen, self._levels(party, request_id))
+            chosen = None if proposed else self._recipients(party, settings, award, request_id)
+            levels = self._levels(party, request_id)
+        with self.lock, Session(self.engine) as session:
+            existing = self._replay(session, campaign_ref, body.operation_id, sha)
+            if existing is not None:
+                return view(existing)
+            if chosen is not None:
+                fresh = [(session.get(Character, character.id), present) for character, present in chosen]
+                award.recipients = self._apply_milestone(session, fresh, levels)
             session.add(award)
             session.commit()
             session.refresh(award)
             return view(award)
 
-    def _closed(self, session, campaign_ref, award_id, operation_id, sha):
+    @staticmethod
+    def _award(session, campaign_ref, award_id):
         award = session.get(ProgressionAward, award_id)
         if award is None or award.campaign_ref != campaign_ref:
             raise LookupError('Not found')
-        if award.decision_operation_id is not None:
-            if award.decision_operation_id == operation_id and award.decision_sha256 == sha:
-                return award, True
-            raise VersionConflict('Award already decided', 'operation_conflict')
-        return award, False
+        return award
 
     def decide(self, principal, campaign_ref, award_id, body: Decide, request_id):
         self._gm(principal, campaign_ref, request_id, human=True)
         sha = digest(body.model_dump(mode='json'))
         with Session(self.engine) as session:
-            award, done = self._closed(session, campaign_ref, award_id, body.operation_id, sha)
-            if done:
-                return view(award)
-            if award.status != 'proposed':
-                raise VersionConflict('Not a proposal', 'version_conflict')
-        settings = self._settings(campaign_ref, request_id)
-        with Session(self.engine) as session:
-            award, _ = self._closed(session, campaign_ref, award_id, body.operation_id, sha)
-            if body.decision == 'validate':
+            award = self._award(session, campaign_ref, award_id)
+            party = self._party(session, campaign_ref)
+            chosen = None
+            if body.decision == 'validate' and award.status == 'proposed':
+                settings = self._settings(campaign_ref, request_id)
                 if settings['mode'] != 'milestones':
                     raise VersionConflict('The campaign progresses by XP', 'progression_mode')
-                party = self._party(session, campaign_ref)
                 chosen = self._recipients(party, settings, award, request_id)
-                award.recipients = self._apply_milestone(session, chosen, self._levels(party, request_id))
+            levels = self._levels(party, request_id) if party else []
+        with self.lock, Session(self.engine) as session:
+            award = self._award(session, campaign_ref, award_id)
+            if award.decision_operation_id is not None:
+                if award.decision_operation_id == body.operation_id and award.decision_sha256 == sha:
+                    return view(award)
+                raise VersionConflict('Award already decided', 'operation_conflict')
+            if award.status != 'proposed':
+                raise VersionConflict('Not a proposal', 'version_conflict')
+            if body.decision == 'validate':
+                fresh = [(session.get(Character, character.id), present) for character, present in chosen]
+                award.recipients = self._apply_milestone(session, fresh, levels)
             award.status = 'applied' if body.decision == 'validate' else 'rejected'
-            self._decided(award, principal, body.operation_id, sha)
+            award.decided_by, award.decided_at = principal['sub'], datetime.now(timezone.utc)
+            award.decision_operation_id, award.decision_sha256 = body.operation_id, sha
             session.add(award)
             session.commit()
             session.refresh(award)
@@ -397,28 +444,28 @@ class Experience:
         self._gm(principal, campaign_ref, request_id, human=True)
         sha = digest({'cancel': body.operation_id})
         with Session(self.engine) as session:
-            award, done = self._closed(session, campaign_ref, award_id, body.operation_id, sha)
-            if done:
-                return view(award)
+            party = self._party(session, campaign_ref)
+            levels = self._levels(party, request_id) if party else []
+        with self.lock, Session(self.engine) as session:
+            award = self._award(session, campaign_ref, award_id)
+            if award.cancel_operation_id is not None:
+                if award.cancel_operation_id == body.operation_id:
+                    return view(award)
+                raise VersionConflict('Award already cancelled', 'operation_conflict')
             if award.status != 'applied':
                 raise VersionConflict('Only an applied award can be cancelled', 'version_conflict')
             ids = {row['character_id']: row['present'] for row in award.recipients}
-            party = [c for c in self._party(session, campaign_ref) if c.id in ids]
-            if party:
-                chosen = [(character, ids[character.id]) for character in party]
-                levels = self._levels(party, request_id)
+            chosen = [(character, ids[character.id]) for character in self._party(session, campaign_ref)
+                      if character.id in ids]
+            if chosen:
                 if award.kind == 'xp':
                     self._apply_xp(session, chosen, award.share, levels, sign=-1)
                 else:
                     self._apply_milestone(session, chosen, levels, sign=-1)
             award.status = 'cancelled'
-            self._decided(award, principal, body.operation_id, sha)
+            award.decided_by, award.decided_at = principal['sub'], datetime.now(timezone.utc)
+            award.cancel_operation_id, award.cancel_sha256 = body.operation_id, sha
             session.add(award)
             session.commit()
             session.refresh(award)
             return view(award)
-
-    @staticmethod
-    def _decided(award, principal, operation_id, sha):
-        award.decided_by, award.decided_at = principal['sub'], datetime.now(timezone.utc)
-        award.decision_operation_id, award.decision_sha256 = operation_id, sha

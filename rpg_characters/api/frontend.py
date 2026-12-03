@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlencode
 from uuid import UUID, uuid4, uuid5
 
 import httpx
-from fastapi import HTTPException, Request, Query
+from fastapi import HTTPException, Request, Query, Path as PathParam
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -414,6 +414,41 @@ def register_frontend(app, settings):
                       **permissions(character, actor), labels=labels, tab='inventory' if kind == 'inventory' else 'story',
                       proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       bag=sheet_view.inventory(character, labels, q) if kind == 'inventory' else None)
+
+    @app.get('/campaigns/{campaign}/progression', include_in_schema=False)
+    async def party_progression(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
+        """Progression du groupe (XP-7) ; le MJ humain y attribue, valide les propositions du MJ IA et annule."""
+        actor = actor_or_login(request)
+        if actor is None: return login_redirect(request)
+        status, view = await rest(request, 'GET', '/api/v1/campaigns/' + campaign + '/progression')
+        if status != 200: return failure(request, status, actor)
+        return render(request, 'progression.html', actor=actor, view=view, campaign=campaign)
+
+    @app.post('/campaigns/{campaign}/progression', include_in_schema=False)
+    async def party_progression_action(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision'}:
+            return failure(request, 422, actor)
+        base = '/api/v1/campaigns/' + campaign
+        try:
+            action, operation = one(form, 'action'), one(form, 'operation_id')
+            if action == 'xp':
+                path, body = base + '/xp-awards', {'operation_id': operation, 'source': 'manual',
+                                                    'amount': int(one(form, 'amount')), 'reason': one(form, 'reason')}
+            elif action == 'milestone':
+                path, body = base + '/milestones', {'operation_id': operation, 'title': one(form, 'title'),
+                                                     'reason': one(form, 'reason')}
+            elif action in ('decision', 'cancel'):
+                award = str(UUID(one(form, 'award')))
+                path = base + '/awards/' + award + '/' + action
+                body = {'operation_id': operation} | ({'decision': one(form, 'decision')} if action == 'decision' else {})
+            else:
+                raise ValueError()
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', path, body=body, form=form)
+        if status not in (200, 201): return failure(request, status, actor)
+        return RedirectResponse('/campaigns/' + campaign + '/progression?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}/resources', include_in_schema=False)
     async def resources(request: Request, ident: UUID):
