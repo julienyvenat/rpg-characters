@@ -156,8 +156,13 @@ def register_frontend(app, settings):
                    'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None,
                    'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
                    'dice_mode': dice_mode(request), **values}
+        headers = HEADERS
+        if (values.get('wizard_form') or {}).get('return_to', [''])[0]:
+            # PRS-10 : l'envoi de l'assistant se termine par une redirection vers la place du hub, que CSP doit permettre.
+            headers = HEADERS | {'Content-Security-Policy': HEADERS['Content-Security-Policy'].replace(
+                "form-action 'self'", "form-action 'self' " + app.state.sso.settings.hub_origin)}
         return templates.TemplateResponse(request=request, name=template, context=context,
-                                          status_code=status, headers=HEADERS)
+                                          status_code=status, headers=headers)
 
     async def names(request, character=None):
         version = (character or {}).get('adapter_version', settings.mechanics_version)
@@ -265,7 +270,7 @@ def register_frontend(app, settings):
         # Ouverte depuis le hub, la campagne n'est préremplie que si elle est déjà disponible ; sinon fiche privée, que le hub rattache.
         campaign=campaign_ref if campaign_ref in {item['ref'] for item in campaigns} else ''
         return render(request,'describe.html',actor=actor,campaigns=campaigns,campaign_error=campaign_error,
-                      entered={'campaign_ref':[campaign],'return_to':[back]})
+                      entered={'campaign_ref':[campaign],'return_to':[back]},private_until_seat=bool(campaign_ref and not campaign))
 
     @app.post('/characters/describe', include_in_schema=False)
     async def propose_description(request: Request):
@@ -371,7 +376,7 @@ def register_frontend(app, settings):
         if status != 201: return failure(request, status, actor)
         if back:
             # PRS-10 : retour à la place du joueur, le nouveau personnage présélectionné ; la fiche reste modifiable ici.
-            return RedirectResponse(settings.hub_origin + back + '?character=' + quote('characters:' + character['id'], safe=''), 303, headers=HEADERS)
+            return RedirectResponse(app.state.sso.settings.hub_origin + back + '?character=' + quote('characters:' + character['id'], safe=''), 303, headers=HEADERS)
         return RedirectResponse('/characters/' + character['id'].split('/')[-1] + '?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}', include_in_schema=False)

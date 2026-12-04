@@ -35,6 +35,8 @@ def test_sentence_from_seat_returns_to_hub_with_new_character(api):
     proposed = post(client, form['action'], form['values'])
     assert proposed.status_code == 200, proposed.text
     creation = wizard(proposed)
+    # Chromium applique form-action à la redirection qui suit l'envoi : le hub doit y figurer.
+    assert "form-action 'self' " + HUB + ';' in proposed.headers['content-security-policy']
     assert creation['values']['return_to'] == [SEAT] and creation['values']['campaign_ref'] == [CAMPAIGN]
     # Le joueur peut modifier la proposition avant de créer (PRS-10).
     creation['values']['name'] = ['Alix modifiée']
@@ -51,6 +53,7 @@ def test_unavailable_campaign_falls_back_to_private_character(api):
     login(client, token); proposals(client)
     page, form = describe(client, 'campaign_ref=' + quote(CAMPAIGN) + '&return_to=' + quote(SEAT))
     assert form['values']['campaign_ref'] == [''] and 'Campagne indisponible' not in page.text
+    assert 'le hub la rattachera' in page.text
 
 
 def test_guided_creation_from_seat_keeps_the_return(api):
@@ -60,6 +63,7 @@ def test_guided_creation_from_seat_keeps_the_return(api):
     page = client.get('/characters/new?lang=fr&campaign_ref=' + quote(CAMPAIGN) + '&return_to=' + quote(SEAT))
     form = next(f for f in Forms(page.text).forms if f['action'].startswith('/characters/new'))
     assert form['values']['return_to'] == [SEAT] and form['values']['campaign_ref'] == [CAMPAIGN]
+    assert "form-action 'self' " + HUB + ';' in page.headers['content-security-policy']
     # Le lien vers la création en une phrase garde la campagne et le retour.
     assert 'return_to=' + quote(SEAT, safe='') in page.text.replace('&amp;', '&')
 
@@ -78,3 +82,4 @@ def test_return_only_to_a_hub_seat(api):
     # Sans retour demandé, la fiche s'ouvre comme avant.
     created = post(client, creation['action'], creation['values'] | {'action': ['create']})
     assert created.status_code == 303 and created.headers['location'].startswith('/characters/')
+    assert "form-action 'self';" in client.get('/characters/new?lang=fr').headers['content-security-policy']
