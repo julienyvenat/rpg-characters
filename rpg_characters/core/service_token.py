@@ -10,6 +10,7 @@ tant que le fichier de secret n'a pas changé (mtime_ns, inode, taille) ou que `
 présent dans une exception, ni dans un repr.
 
 Client synchrone (tout characters l'est : ``httpx.Client``, ``rpg_kit.hub.HubClient``) : ``threading.Lock``."""
+import base64
 import json
 import os
 from threading import Lock
@@ -26,6 +27,15 @@ AUTH_BACKOFF = 300.0
 MAX_BACKOFF = 900.0
 MAX_RESPONSE_BYTES = 16384
 SECRET_FILE_MAX_BYTES = 256
+
+
+def unverified_campaigns(token):
+    try:
+        payload = token.split(".")[1]
+        campaigns = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("campaigns")
+    except (IndexError, ValueError, AttributeError):
+        return {}
+    return campaigns if isinstance(campaigns, dict) else {}
 
 
 class ServiceTokenError(Exception):
@@ -97,6 +107,16 @@ class ServiceTokens:
             entry.valid_until = self.clock() + ttl
             entry.blocked_until, entry.blocked_sig = 0.0, None
             return entry.token
+
+    def forget_without(self, campaign):
+        """Jetons émis avant la création de la campagne (partie lancée à la volée par le hub) : redemandés au prochain
+        appel. Comme la table et gm-agents ; les revendications sont lues sans vérification, le jeton vient du hub."""
+        with self._entries_lock:
+            entries = list(self._entries.values())
+        for entry in entries:
+            with entry.lock:
+                if entry.token is not None and campaign not in unverified_campaigns(entry.token):
+                    entry.token, entry.valid_until = None, 0.0
 
     def provider(self, audience, scopes):
         """Callable sans argument (forme attendue par ``rpg_kit.hub.HubClient``)."""
