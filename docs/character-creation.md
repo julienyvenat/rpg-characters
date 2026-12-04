@@ -94,6 +94,8 @@ univers, campagne, reçu idempotent par `operation_id`).
 ```
 
 Une classe, une espèce ou un historique absent du catalogue donne 422. Les
+choix sont recalculés à chaque appel : rejouer un `operation_id` après un
+changement de catalogue épinglé donne 409 au lieu de la fiche déjà créée. Les
 profils des personnages prêts de la démo viennent du paquet de démo du codex
 (`GET /api/v1/demo`, champ `characters`) ; les quatre sont couverts par
 `tests/test_pregens.py`. Le hub calcule encore lui-même ses choix

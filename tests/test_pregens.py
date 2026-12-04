@@ -59,6 +59,15 @@ def test_unknown_build_is_refused(api, build):
     assert response.status_code == 422, response.text
 
 
+def test_a_catalogue_inconsistency_is_not_disguised_as_an_unknown_build(progression_snapshot):
+    import rpg_characters.core.pregens as pregens
+    broken = {'data': {'mechanics': {'rules': {**progression_snapshot['data']['mechanics']['rules'], 'creation': {
+        **progression_snapshot['data']['mechanics']['rules']['creation'], 'feats': {}}}}}}
+    assert pregens.known(broken, 'class/fighter', 'species/dwarf', 'background/soldier')
+    with pytest.raises(KeyError):
+        choices(broken, 'class/fighter', 'species/dwarf', 'background/soldier')
+
+
 def test_requires_write_scope(api):
     client, token, _, _, _ = api
     read_only = {'Authorization': 'Bearer ' + token(scope=['characters:read'])}

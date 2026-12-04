@@ -5,8 +5,15 @@ comme la matrice de création des tests. Repris du hub (`rpg_hub/core/pregens.py
 """
 
 
+def known(snapshot, class_ref, species_ref, background_ref):
+    """Le profil existe-t-il dans le catalogue ? À vérifier avant `choices`, dont les autres erreurs sont des bugs."""
+    creation = snapshot['data']['mechanics']['rules']['creation']
+    return (class_ref in creation['classes'] and species_ref in creation['species']
+            and background_ref in creation['backgrounds'])
+
+
 def choices(snapshot, class_ref, species_ref, background_ref):
-    """KeyError si la classe, l'espèce ou l'historique n'existent pas dans le catalogue."""
+    """Choix de création complets d'un profil connu (`known`)."""
     rules = snapshot['data']['mechanics']['rules']
     creation = rules['creation']
     entry = creation['classes'][class_ref]
