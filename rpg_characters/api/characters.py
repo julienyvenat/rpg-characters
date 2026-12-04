@@ -19,7 +19,8 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
+from rpg_characters.core.pregens import choices as pregen_choices, known as pregen_known
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, CreatePregen, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem
 from rpg_characters.core.sso import csrf
 from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
 
@@ -152,6 +153,17 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             authorize(request, principal)
             repository.authorize_creation(principal, value, request.state.request_id)
             return repository.create_http(principal, value, catalog)
+
+    @app.post('/api/v1/characters/pregen', status_code=201)
+    def create_pregen(request: Request, value: CreatePregen, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        """Personnage prêt (démo de recette) : fiche niveau 1 complète depuis un profil classe / espèce / historique."""
+        authorize(request, principal)
+        catalog, build = snapshot(request, lang), value.build.model_dump()
+        if not pregen_known(catalog, **build):
+            raise HTTPException(422)
+        built = pregen_choices(catalog, **build)
+        return create(request, CreateCharacter.model_validate({**value.model_dump(exclude={'build'}), 'choices': built}),
+                      lang, principal)
 
     @app.get('/api/v1/characters')
     def characters(request: Request, lang: Literal['en', 'fr'] = 'en',
