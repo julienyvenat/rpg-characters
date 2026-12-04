@@ -43,6 +43,22 @@ class CreateCharacter(NewMutation):
         return self
 
 
+class PregenBuild(StrictModel):
+    class_ref: str = Field(pattern=r'^class/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    species_ref: str = Field(pattern=r'^species/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    background_ref: str = Field(pattern=r'^background/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+
+
+class CreatePregen(NewMutation):
+    """Personnage prêt : comme CreateCharacter, mais les choix sont calculés par le service depuis un profil."""
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default='', max_length=16000)
+    universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
+    build: PregenBuild
+
+
 class SetCharacterCampaign(Mutation):
     campaign_ref: str = Field(pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
 
