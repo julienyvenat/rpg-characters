@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 from rpg_kit.secrets import read_token_file
 
-from rpg_characters.core.observability import LOGGER
+from rpg_characters.core.observability import CONTEXT, LOGGER, begin
 
 TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_systems', 'get_character_schema', 'create_character',
          'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'set_character_portrait', 'update_choices', 'level_up',
@@ -29,6 +29,13 @@ def envelope(code, request_id, lang='en'):
                       'details': []}, 'request_id': request_id}
 
 
+def action(request):
+    """Own action context per tool call: the HTTP request id, or a fresh UUID in stdio (one id per invocation)."""
+    request_id = getattr(request.state, 'request_id', None) if request is not None else None
+    request_id = request_id or str(uuid4())
+    return request_id, begin(request_id)
+
+
 def result(payload, failed=False):
     return CallToolResult(content=[TextContent(text=json.dumps(payload, ensure_ascii=False))],
                           structuredContent=payload, isError=failed)
@@ -40,14 +47,13 @@ async def normalize_errors(ctx, call_next):
     if ctx.method == 'tools/call' and isinstance(parsed, CallToolResult) and parsed.is_error and parsed.structured_content is None:
         # SDK validation occurs before invoking a tool; never echo its input/error text.
         name = (ctx.params or {}).get('name')
-        request = ctx.request
-        request_id = getattr(request.state, 'request_id', None) if request is not None else None
-        request_id = request_id or str(uuid4())
+        request_id, context_token = action(ctx.request)
         arguments = (ctx.params or {}).get('arguments') or {}
         lang = 'fr' if isinstance(arguments, dict) and arguments.get('lang') == 'fr' else 'en'
         code = 'validation_error' if name in TOOLS else 'not_found'
         LOGGER.info('MCP invocation completed', extra={'event': 'mcp_tool', 'request_id': request_id,
                     'tool': name if name in TOOLS else 'unknown', 'status': code, 'duration_ms': 0})
+        CONTEXT.reset(context_token)
         return result(envelope(code, request_id, lang), True)
     return value
 
@@ -74,9 +80,7 @@ class RestBridge:
         return token
 
     async def invoke(self, ctx, name, method, path, *, body=None, params=None, lang='en', unsupported=False):
-        request = self.request(ctx)
-        request_id = getattr(request.state, 'request_id', None) if request is not None else None
-        request_id = request_id or str(uuid4())
+        request_id, context_token = action(self.request(ctx))
         started = perf_counter()
         code = 'ok'
         try:
@@ -105,6 +109,7 @@ class RestBridge:
         finally:
             LOGGER.info('MCP invocation completed', extra={'event': 'mcp_tool', 'request_id': request_id,
                         'tool': name, 'status': code, 'duration_ms': round((perf_counter() - started) * 1000, 3)})
+            CONTEXT.reset(context_token)
 
 
 def create_mcp(app, *, transport='http'):
@@ -115,11 +120,10 @@ def create_mcp(app, *, transport='http'):
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
-        request = bridge.request(ctx)
-        request_id = getattr(request.state, 'request_id', None) if request is not None else None
-        request_id = request_id or str(uuid4())
+        request_id, context_token = action(bridge.request(ctx))
         LOGGER.info('MCP invocation completed', extra={'event': 'mcp_tool', 'request_id': request_id,
                     'tool': 'service_info', 'status': 'ok', 'duration_ms': 0})
+        CONTEXT.reset(context_token)
         return result({'service': 'rpg-characters', 'version': '0.1.0'})
 
     @server.tool(description='Lister les adaptateurs et capacités revues, attribution incluse. Scope characters:read.')

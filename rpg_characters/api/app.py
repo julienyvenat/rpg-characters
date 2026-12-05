@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 
 from rpg_characters.config import Settings
 from rpg_characters.core.auth import IdentityVerifier, read_principal
-from rpg_characters.core.observability import LOGGER, configure_logging
+from rpg_characters.core.observability import CONTEXT, LOGGER, begin, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
 
 
@@ -61,6 +61,13 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
         except ValueError:
             request_id = str(uuid4())
         request.state.request_id = request_id
+        context_token = begin(request_id)
+        try:
+            return await handle(request, call_next, request_id)
+        finally:
+            CONTEXT.reset(context_token)
+
+    async def handle(request, call_next, request_id):
         start = perf_counter()
         if request.method in ('POST', 'PATCH', 'PUT', 'DELETE'):
             raw = bytearray()

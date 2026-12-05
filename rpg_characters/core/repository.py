@@ -18,6 +18,7 @@ from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
 from .mechanics import EDITION
+from .observability import current_request_id
 from .state_history import StateHistory, StateEvent, ItemInstance, QuestGiftApproval, ItemAudit
 from .game_state import TransferLeg
 from .table_flow import TableFlow
@@ -265,7 +266,7 @@ class CharacterRepository(StateHistory, TableFlow):
             raise LookupError('Not found')
         if scope == 'characters:grant' and principal['token_use'] == 'service' and principal['sub'] != 'service/gm-agents':
             raise PermissionError('Forbidden')
-        request_id = str(uuid4())
+        request_id = current_request_id() or str(uuid4())
         if self.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
         human_owner = principal['token_use'] == 'user' and character.owner_sub == principal['sub']

@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from sqlmodel import Session
 
 from .mechanics import validate_snapshot
+from .observability import current_request_id
 from .rules import CachedRules, RulesError, encode
 
 RESOLUTION_LIMIT = 2 * 1024 * 1024
@@ -33,7 +34,7 @@ def _valid_resolution(payload, edition):
 def get_resolution(client, edition, *, request_id=None):
     """Resolution catalogue of the edition (abilities and their labels), cached like other rules reads."""
     try:
-        rid = str(UUID(request_id))
+        rid = str(UUID(request_id or current_request_id()))
     except (ValueError, TypeError, AttributeError):
         rid = str(uuid4())
     key = hashlib.sha256(encode([client.settings.rules_origin, edition, 'en', 'resolution'])).hexdigest()
