@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from starlette.exceptions import HTTPException
 
@@ -170,7 +170,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             return error(request, 422)
         if after < 0 or not 1 <= limit <= 5000:
             return error(request, 422)
-        return JOURNAL.read(after, limit)
+        # Corps déjà sérialisé : pas de jsonable_encoder sur 5 000 lignes.
+        return Response(content=JOURNAL.read(after, limit), media_type='application/json')
 
     @app.get('/api/v1/reference/editions/{edition}/entity-types', description='Diagnostic du client rules ; aucune mécanique de personnage calculée.')
     def types(request: Request, edition: str, lang: Literal['en', 'fr'] = 'en',

@@ -102,8 +102,9 @@ def test_journal_returns_request_line_with_request_id(make_client):
     client.get("/api/v1/characters", headers={"X-Request-ID": rid, "Authorization": "Bearer " + SENTINEL})
     client.get("/healthz")
     response = client.get("/healthz/journaux", headers=HEADERS)
-    assert response.status_code == 200
-    body = response.json()
+    assert response.status_code == 200 and response.headers["content-type"] == "application/json"
+    body = json.loads(response.text)
+    assert body["lines"] and all(isinstance(line["seq"], int) for line in body["lines"])
     assert UUID(body["instance"]) and isinstance(body["lost"], int)
     lines = body["lines"]
     http = [line for line in lines if line.get("event") == "http_request" and line.get("request_id") == rid]
@@ -140,9 +141,10 @@ def test_journal_counts_lines_lost_from_the_ring():
     journal = Journal(size=3)
     for index in range(5):
         journal.add(json.dumps({"n": index}))
-    body = journal.read(0, 10)
+    body = json.loads(journal.read(0, 10))
     assert body["lost"] == 2 and [line["n"] for line in body["lines"]] == [2, 3, 4] and body["next"] == 5
-    assert journal.read(5, 10) == {"instance": journal.instance, "next": 5, "lost": 0, "lines": []}
+    assert [line["seq"] for line in body["lines"]] == [3, 4, 5]
+    assert json.loads(journal.read(5, 10)) == {"instance": journal.instance, "next": 5, "lost": 0, "lines": []}
 
 
 def test_journal_routes_stay_out_of_openapi(make_client):

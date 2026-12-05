@@ -119,14 +119,15 @@ class Journal:
             self._seq += 1
             self._lines.append((self._seq, line))
 
-    def read(self, after: int, limit: int) -> dict:
+    def read(self, after: int, limit: int) -> str:
+        """Corps JSON de la relève, assemblé par raccord de chaînes : aucune ligne n'est décodée ni réencodée."""
         with self._lock:
             oldest = self._lines[0][0] if self._lines else self._seq + 1
             picked = [(seq, line) for seq, line in self._lines if seq > after][:limit]
-        # La chaîne stockée est la ligne écrite ; on ne la décode qu'à la lecture.
-        lines = [{**json.loads(line), "seq": seq} for seq, line in picked]
-        return {"instance": self.instance, "next": picked[-1][0] if picked else after,
-                "lost": max(0, oldest - after - 1), "lines": lines}
+        # Chaque ligne stockée est un objet JSON non vide : `seq` s'insère juste après l'accolade ouvrante.
+        lines = ",".join('{"seq":%d,%s' % (seq, line[1:]) for seq, line in picked)
+        return '{"instance":%s,"next":%d,"lost":%d,"lines":[%s]}' % (
+            json.dumps(self.instance), picked[-1][0] if picked else after, max(0, oldest - after - 1), lines)
 
 
 JOURNAL = Journal()
