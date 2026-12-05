@@ -96,12 +96,19 @@ def test_metrics_with_token_hold_no_key_amount_name_or_text(make_client):
     assert not [word for word in ("cost", "eur", "price", "key", "name", TOKEN) if word in text]
 
 
+def cursor(client):
+    """Dernier `seq` de l'anneau : `limit=5000` (sa taille), car il garde aussi les lignes des tests précédents et la
+    limite par défaut s'arrêterait aux 1 000 plus anciennes."""
+    return client.get("/healthz/journaux?limit=5000", headers=HEADERS).json()["next"]
+
+
 def test_journal_returns_request_line_with_request_id(make_client):
     client = make_client()
+    after = cursor(client)
     rid = str(uuid4())
     client.get("/api/v1/characters", headers={"X-Request-ID": rid, "Authorization": "Bearer " + SENTINEL})
     client.get("/healthz")
-    response = client.get("/healthz/journaux", headers=HEADERS)
+    response = client.get(f"/healthz/journaux?after={after}", headers=HEADERS)
     assert response.status_code == 200 and response.headers["content-type"] == "application/json"
     body = json.loads(response.text)
     assert body["lines"] and all(isinstance(line["seq"], int) for line in body["lines"])
@@ -117,8 +124,7 @@ def test_journal_returns_request_line_with_request_id(make_client):
 
 def test_journal_after_and_limit(make_client):
     client = make_client()
-    first = client.get("/healthz/journaux", headers=HEADERS).json()
-    after = first["next"]
+    after = cursor(client)
     # Seul le client de test (httpx) journalise ses appels : aucune ligne de requête /healthz n'entre dans l'anneau.
     again = client.get(f"/healthz/journaux?after={after}", headers=HEADERS).json()
     assert [line for line in again["lines"] if line["event"] != "library_event"] == []
