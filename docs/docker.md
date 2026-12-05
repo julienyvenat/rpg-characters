@@ -7,6 +7,16 @@ exact (`--no-index --no-deps --force-reinstall`) ; `/wheels` et `/vendor` sont s
 utilise l'utilisateur `characters` (UID/GID 10001 par défaut) et un umask 077.
 `/healthz` est contrôlé par le HEALTHCHECK ; le port interne est 8002.
 
+Page santé (lot 1, contrat dans rpg-platform `docs/conventions-inter-services.md`) :
+`/healthz` rend `status`, `service`, `version` (argument de construction
+`RPG_VERSION`, `null` si absent), `started_at` et `dependencies.database`
+(`SELECT 1` sur SQLite, résultat gardé 10 s ; base en panne = `down` et statut
+global `degraded`, toujours HTTP 200). Avec l'en-tête `X-Sante-Token` égal à
+`RPG_SANTE_TOKEN` (variable vide = jamais), la réponse ajoute `metrics` (`{}`
+pour ce service) et `GET /healthz/journaux?after=<seq>&limit=<n>` rend les
+5 000 dernières lignes de log déjà filtrées (sans les accès à `/healthz`) ;
+sans le bon jeton, cette route répond 404.
+
 Le Compose est uniquement local : publication sur `127.0.0.1`, réseau de projet
 Docker privé, aucun label Traefik et aucun réseau externe. Il ne déploie rien
 sur le NAS. Le système de fichiers racine est en lecture seule ; seuls `/tmp`

@@ -25,6 +25,8 @@ RUN echo "1cba45d139ae7a4abb571dd66b20755260de1303f5260f0f0e3c799684e835b1  /ven
     && install -d -m 0700 -o "$CHARACTERS_UID" -g "$CHARACTERS_GID" /var/lib/characters
 USER characters
 EXPOSE 8002
+ARG RPG_VERSION=
+ENV RPG_VERSION=$RPG_VERSION
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=4)" || exit 1
 CMD ["sh", "-c", "umask 077; exec python -m rpg_characters.cli serve --host 0.0.0.0 --port 8002"]
