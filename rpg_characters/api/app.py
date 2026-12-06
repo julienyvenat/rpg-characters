@@ -1,19 +1,26 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import hmac
 import json
 import os
-from time import perf_counter
+import threading
+from time import monotonic, perf_counter
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import text
 from starlette.exceptions import HTTPException
 
 from rpg_characters.config import Settings
 from rpg_characters.core.auth import IdentityVerifier, read_principal
-from rpg_characters.core.observability import CONTEXT, LOGGER, begin, configure_logging
+from rpg_characters.core.observability import CONTEXT, JOURNAL, LOGGER, begin, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
+
+# Démarrage du processus (dernier redémarrage), au format des horodatages de logs.
+STARTED_AT = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None, media_transport=None, hub_transport=None):
@@ -120,9 +127,51 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     async def dependency(request, exc):
         return error(request, 404 if exc.code == 'not_found' else 422 if exc.code == 'unsupported_mechanics' else 503)
 
+    # Page santé (lot 1) : réglages lus à la création, contrôle de la base gardé 10 s.
+    version = os.environ.get('RPG_VERSION') or None
+    sante_token = os.environ.get('RPG_SANTE_TOKEN', '')
+    checked = {'at': None, 'database': None}
+    check_lock = threading.Lock()
+
+    def trusted(request):
+        given = request.headers.get('X-Sante-Token', '')
+        return bool(sante_token) and hmac.compare_digest(given.encode(), sante_token.encode())
+
+    def database():
+        with check_lock:
+            if checked['at'] is None or monotonic() - checked['at'] >= 10:
+                start = perf_counter()
+                try:
+                    with app.state.characters.engine.connect() as connection:
+                        connection.execute(text('SELECT 1'))
+                    status = 'ok'
+                except Exception:  # aucun texte d'exception dans la réponse
+                    status = 'down'
+                checked.update(at=monotonic(), database={'status': status, 'latency_ms': int((perf_counter() - start)*1000)})
+            return dict(checked['database'])
+
     @app.get('/healthz', include_in_schema=False)
-    def healthz():
-        return {'status': 'ok', 'service': 'rpg-characters'}
+    def healthz(request: Request):
+        dependencies = {'database': database()}
+        body = {'status': 'ok' if all(dep['status'] == 'ok' for dep in dependencies.values()) else 'degraded',
+                'service': 'rpg-characters', 'version': version, 'started_at': STARTED_AT, 'dependencies': dependencies}
+        if trusted(request):
+            body['metrics'] = {}
+        return body
+
+    @app.get('/healthz/journaux', include_in_schema=False)
+    def journaux(request: Request):
+        if not trusted(request):
+            return error(request, 404)
+        try:
+            after = int(request.query_params.get('after', '0'))
+            limit = int(request.query_params.get('limit', '1000'))
+        except ValueError:
+            return error(request, 422)
+        if after < 0 or not 1 <= limit <= 5000:
+            return error(request, 422)
+        # Corps déjà sérialisé : pas de jsonable_encoder sur 5 000 lignes.
+        return Response(content=JOURNAL.read(after, limit), media_type='application/json')
 
     @app.get('/api/v1/reference/editions/{edition}/entity-types', description='Diagnostic du client rules ; aucune mécanique de personnage calculée.')
     def types(request: Request, edition: str, lang: Literal['en', 'fr'] = 'en',

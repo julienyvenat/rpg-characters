@@ -58,7 +58,9 @@ def test_health_auth_and_correlation(identity):
     app = create_app(settings, rules_transport=fake)
     path = f'/api/v1/reference/editions/{EDITION}/entities/spell/fireball'
     with TestClient(app) as client:
-        assert client.get('/healthz').json() == {'status': 'ok', 'service': 'rpg-characters'}
+        health = client.get('/healthz').json()
+        assert {key: health[key] for key in ('status', 'service')} == {'status': 'ok', 'service': 'rpg-characters'}
+        assert health['dependencies']['database']['status'] == 'ok'
         assert not fake.calls
         assert client.get(path).status_code == 401
         assert client.get(path, headers={'Authorization': 'Bearer '+token(scope=[])}).status_code == 403

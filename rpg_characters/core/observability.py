@@ -6,12 +6,15 @@ secret-pattern filter before being written; outgoing httpx calls carry the actio
 """
 from __future__ import annotations
 
+from collections import deque
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import logging
 from logging.config import dictConfig
 import re
+import threading
+from uuid import uuid4
 
 LOGGER = logging.getLogger("rpg.characters")
 # One mutable dict per action: values bound in a worker thread or a child task stay visible to the request log.
@@ -102,10 +105,48 @@ def propagate_request_id() -> None:
         cls.send = wrapper
 
 
+class Journal:
+    """Anneau des dernières lignes écrites (déjà filtrées), relevé par le collecteur via `/healthz/journaux`."""
+
+    def __init__(self, size: int = 5000):
+        self.instance = str(uuid4())
+        self._lines: deque[tuple[int, str]] = deque(maxlen=size)
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def add(self, line: str) -> None:
+        with self._lock:
+            self._seq += 1
+            self._lines.append((self._seq, line))
+
+    def read(self, after: int, limit: int) -> str:
+        """Corps JSON de la relève, assemblé par raccord de chaînes : aucune ligne n'est décodée ni réencodée."""
+        with self._lock:
+            oldest = self._lines[0][0] if self._lines else self._seq + 1
+            picked = [(seq, line) for seq, line in self._lines if seq > after][:limit]
+        # Chaque ligne stockée est un objet JSON non vide : `seq` s'insère juste après l'accolade ouvrante.
+        lines = ",".join('{"seq":%d,%s' % (seq, line[1:]) for seq, line in picked)
+        return '{"instance":%s,"next":%d,"lost":%d,"lines":[%s]}' % (
+            json.dumps(self.instance), picked[-1][0] if picked else after, max(0, oldest - after - 1), lines)
+
+
+JOURNAL = Journal()
+
+
+class JournalHandler(logging.StreamHandler):
+    """Sortie standard inchangée ; chaque ligne finale est aussi gardée dans `JOURNAL`, sauf les accès à `/healthz`."""
+
+    def format(self, record):
+        line = super().format(record)
+        if not (record.name == "rpg.characters" and str(getattr(record, "route", "")).startswith("/healthz")):
+            JOURNAL.add(line)
+        return line
+
+
 LOG_CONFIG = {
     "version": 1, "disable_existing_loggers": False,
     "formatters": {"json": {"()": JsonFormatter}},
-    "handlers": {"stderr": {"class": "logging.StreamHandler", "stream": "ext://sys.stderr", "formatter": "json"}},
+    "handlers": {"stderr": {"class": "rpg_characters.core.observability.JournalHandler", "stream": "ext://sys.stderr", "formatter": "json"}},
     "root": {"level": "INFO", "handlers": ["stderr"]},
     "loggers": {name: {"handlers": [], "propagate": True, "level": "INFO"}
                 for name in ("rpg.characters", "uvicorn", "uvicorn.error", "uvicorn.access", "mcp", "httpx")},
