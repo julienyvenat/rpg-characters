@@ -64,3 +64,14 @@ def test_revert_refuses_what_it_cannot_restore_exactly(game_api):
     # Un repos (reçu serveur) ne s'annule pas par ce chemin : rien n'est modifié.
     assert operate(client, path, table, 'revert_state', 8, target_version=3).status_code == 422
     assert client.get(path, headers=owner).json()['version'] == 8
+
+
+def test_a_metadata_edit_during_the_turn_does_not_block_the_revert(game_api):
+    client, token, path, owner, table, before = played(game_api)
+    edit = client.patch(path, headers=owner, json={'description': 'Un nouveau carnet.', 'expected_version': 7,
+                                                  'operation_id': str(uuid4())})
+    assert edit.status_code == 200, edit.text
+    reverted = operate(client, path, table, 'revert_state', 8, target_version=3)
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()['state'] == before['state']
+    assert client.get(path, headers=owner).json()['description'] == 'Un nouveau carnet.'

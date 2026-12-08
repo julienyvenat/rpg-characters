@@ -64,7 +64,8 @@ Opérations disponibles :
   au joueur (403). Refusé (422) si la cible n'est pas strictement dans le passé,
   précède l'initialisation de l'état, ou si une révision intermédiaire n'est pas
   un effet de table (repos, dés de vie, inventaire, capacités accordées,
-  progression) : ces reçus serveur ne s'annulent pas par ce chemin. La barrière
+  progression ; les modifications de description ou de portrait passent) : ces
+  reçus serveur ne s’annulent pas par ce chemin. La barrière
   « une fois par tour » d'une ressource déjà utilisée reste posée.
 
 `server_context` est une dépendance serveur **hors corps joueur**. Pour un repos,

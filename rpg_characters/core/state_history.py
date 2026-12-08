@@ -22,10 +22,11 @@ from .mechanics import GAME_VERSION, PROGRESSION_VERSION
 from .rules import RulesError
 from .game_rules import validate_rest
 
-# Table effects a revert may cross; everything else (rests, inventory, progression) keeps its own receipts.
+# Table effects a revert may cross, plus metadata edits that keep the same state; everything else (rests, inventory,
+# progression) keeps its own receipts.
 REVERTIBLE = {'state:' + kind for kind in ('damage', 'heal', 'temporary_hp', 'spend_slot', 'spend_resource',
                                            'add_condition', 'remove_condition', 'exhaustion', 'consume_item',
-                                           'use_ability', 'revert_state')}
+                                           'use_ability', 'revert_state')} | {'metadata', 'portrait'}
 
 
 class StateEvent(SQLModel, table=True):
@@ -206,7 +207,8 @@ class StateHistory(ProgressionHistory):
         """A revert only crosses table effects (« Annuler le dernier tour », GF-14), never a rest, progression or
         inventory receipt, and lands on an initialised state strictly in the past."""
         kinds = session.exec(select(Revision.kind).where(Revision.character_id == character_id,
-                                                        Revision.version >= target, Revision.version < version)).all()
+                                                        Revision.version >= target, Revision.version < version)
+                             .order_by(Revision.version)).all()
         if not 1 <= target < version - 1 or kinds[0] == 'creation' or any(kind not in REVERTIBLE for kind in kinds[1:]):
             raise ValueError('State revert out of reach')
 
