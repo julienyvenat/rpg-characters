@@ -22,6 +22,11 @@ from .mechanics import GAME_VERSION, PROGRESSION_VERSION
 from .rules import RulesError
 from .game_rules import validate_rest
 
+# Table effects a revert may cross; everything else (rests, inventory, progression) keeps its own receipts.
+REVERTIBLE = {'state:' + kind for kind in ('damage', 'heal', 'temporary_hp', 'spend_slot', 'spend_resource',
+                                           'add_condition', 'remove_condition', 'exhaustion', 'consume_item',
+                                           'use_ability', 'revert_state')}
+
 
 class StateEvent(SQLModel, table=True):
     __table_args__ = (UniqueConstraint('character_id', 'version'),
@@ -195,6 +200,15 @@ class StateHistory(ProgressionHistory):
         previous = max((row.ended_at for row in records if row.kind == 'long_rest'), default=None)
         if trusted['previous_long_rest_end'] != previous or trusted['already_completed'] is not False:
             raise ValueError('Invalid rest chronology')
+
+    @staticmethod
+    def _check_revert(session, character_id, target, version):
+        """A revert only crosses table effects (« Annuler le dernier tour », GF-14), never a rest, progression or
+        inventory receipt, and lands on an initialised state strictly in the past."""
+        kinds = session.exec(select(Revision.kind).where(Revision.character_id == character_id,
+                                                        Revision.version >= target, Revision.version < version)).all()
+        if not 1 <= target < version - 1 or kinds[0] == 'creation' or any(kind not in REVERTIBLE for kind in kinds[1:]):
+            raise ValueError('State revert out of reach')
 
     def _check_hit_die(self, session, character, request, version):
         rest = session.exec(select(CompletedRest).where(CompletedRest.character_id == character.id,
@@ -431,7 +445,11 @@ class StateHistory(ProgressionHistory):
                                 raise ValueError('Invalid resource turn receipt')
                     elif request.kind == 'spend_hit_die':
                         self._check_hit_die(session, character, request, row.version)
-                    state = self._apply_state(current_adapter, previous['state'], request, evidence)
+                    if request.kind == 'revert_state':
+                        self._check_revert(session, character.id, request.target_version, row.version)
+                        state = deepcopy(validated[request.target_version]['state'])
+                    else:
+                        state = self._apply_state(current_adapter, previous['state'], request, evidence)
             elif row.kind == 'level_up':
                 if (len(data['steps']) != len(previous['data']['steps']) + 1
                         or data['steps'][:-1] != previous['data']['steps']):
@@ -600,6 +618,11 @@ class StateHistory(ProgressionHistory):
                 if character.state != {}:
                     raise ValueError('State already initialized')
                 state = adapter.initial()
+            elif request.kind == 'revert_state':
+                if actor_source == 'player':
+                    raise PermissionError('Forbidden')
+                self._check_revert(session, character_id, request.target_version, character.version + 1)
+                state = self._replay(session, character, adapter, through=request.target_version)
             else:
                 if character.state == {}:
                     raise ValueError('State initialization required')
