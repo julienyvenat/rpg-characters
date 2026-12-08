@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, quote, urlencode
 from uuid import UUID, uuid4, uuid5
 
 import httpx
-from fastapi import HTTPException, Request, Query
+from fastapi import HTTPException, Request, Query, Path as PathParam
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -153,7 +153,7 @@ def register_frontend(app, settings):
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
                    'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()),
                    'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
-                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None,
+                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None, 'progress': None,
                    'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
                    'dice_mode': dice_mode(request), **values}
         headers = HEADERS
@@ -188,6 +188,17 @@ def register_frontend(app, settings):
         status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/proposals',
                                   params={'status': 'pending', 'limit': 20})
         return page['items'] if status == 200 else None
+
+    async def progress(request, ident, character):
+        """XP et montée en attente (XP-8) ; une campagne absente ou un service indisponible laisse « non suivie »."""
+        if not character.get('campaign_ref'):
+            return None
+        status, body = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/progression')
+        if status != 200:
+            return None
+        goal = body.get('next_level_xp')
+        body['xp_percent'] = min(100, 10 * (10 * body['xp'] // goal)) if goal else 100
+        return body
 
     def back(request, ident, tab):
         paths = {'stats': '', 'inventory': '/inventory', 'spells': '/spells', 'story': '/story'}
@@ -397,7 +408,7 @@ def register_frontend(app, settings):
         return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats',
                       campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), stats=sheet_view.stats(character, bonuses))
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), stats=sheet_view.stats(character, bonuses))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)
     async def profile(request: Request, ident: UUID):
@@ -430,8 +441,43 @@ def register_frontend(app, settings):
         labels = await names(request, character)
         return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident),
                       **permissions(character, actor), labels=labels, tab='inventory' if kind == 'inventory' else 'story',
-                      proposals=await pending(request, ident, character),
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       bag=sheet_view.inventory(character, labels, q) if kind == 'inventory' else None)
+
+    @app.get('/campaigns/{campaign}/progression', include_in_schema=False)
+    async def party_progression(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
+        """Progression du groupe (XP-7) ; le MJ humain y attribue, valide les propositions du MJ IA et annule."""
+        actor = actor_or_login(request)
+        if actor is None: return login_redirect(request)
+        status, view = await rest(request, 'GET', '/api/v1/campaigns/' + campaign + '/progression')
+        if status != 200: return failure(request, status, actor)
+        return render(request, 'progression.html', actor=actor, view=view, campaign=campaign)
+
+    @app.post('/campaigns/{campaign}/progression', include_in_schema=False)
+    async def party_progression_action(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision'}:
+            return failure(request, 422, actor)
+        base = '/api/v1/campaigns/' + campaign
+        try:
+            action, operation = one(form, 'action'), one(form, 'operation_id')
+            if action == 'xp':
+                path, body = base + '/xp-awards', {'operation_id': operation, 'source': 'manual',
+                                                    'amount': int(one(form, 'amount')), 'reason': one(form, 'reason')}
+            elif action == 'milestone':
+                path, body = base + '/milestones', {'operation_id': operation, 'title': one(form, 'title'),
+                                                     'reason': one(form, 'reason')}
+            elif action in ('decision', 'cancel'):
+                award = str(UUID(one(form, 'award')))
+                path = base + '/awards/' + award + '/' + action
+                body = {'operation_id': operation} | ({'decision': one(form, 'decision')} if action == 'decision' else {})
+            else:
+                raise ValueError()
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', path, body=body, form=form)
+        if status not in (200, 201): return failure(request, status, actor)
+        return RedirectResponse('/campaigns/' + campaign + '/progression?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}/resources', include_in_schema=False)
     async def resources(request: Request, ident: UUID):
@@ -574,7 +620,7 @@ def register_frontend(app, settings):
         except (RulesError, ValueError):
             labels, entities = {}, {}
         return render(request, 'spells.html', actor=actor, character=character, ident=str(ident), tab='spells',
-                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character),
+                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       magic=sheet_view.spells(character, entities))
 
     @app.get('/characters/{ident}/story', include_in_schema=False)
@@ -587,7 +633,7 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return render(request, 'story.html', actor=actor, character=character, ident=str(ident), tab='story',
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), notes=notes['items'])
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), notes=notes['items'])
 
     async def roll_page(request, ident, actor, check, result=None, status=200):
         status_code, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))

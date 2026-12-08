@@ -55,7 +55,10 @@ un repos, conformément à la classification des acteurs par REST.
 
 - En-tête collant sur tous les onglets : initiale à la place du portrait, nom,
   espèce, classe, niveau, barre d'XP, PV (barre), CA, initiative, vitesse. Les
-  valeurs non calculées par le core (CA, XP) restent « — » plutôt qu'estimées.
+  valeurs non calculées par le core (CA) restent « — » plutôt qu'estimées. En
+  campagne, la barre d'XP montre l'XP et le seuil du niveau suivant publiés par
+  le moteur ; « Tu peux monter de niveau » apparaît quand une montée est en
+  attente (voir `docs/character-experience.md`).
 - Onglets Stats, Inventaire, Sorts, Histoire ; Ressources, Journal et Progression
   restent accessibles sous les onglets. Zones tactiles ≥ 44 px, conçu pour 390 px.
 - Stats : modificateurs en gros, valeur en petit, bonus de maîtrise, compétences
@@ -123,7 +126,7 @@ Ces limites ne modifient pas les contrôles de création ou de progression.
 
 Lot 2 : « utiliser » un objet n'a pas de validateur d'effets ; « donner » à un
 autre personnage existe en REST/MCP (transferts audités, `docs/characters-rest.md`)
-mais pas encore dans ces écrans ; l'XP n'est pas suivie par le core et la CA
+mais pas encore dans ces écrans ; hors campagne l'XP n'est pas suivie et la CA
 n'est pas calculée par l'adaptateur de progression. L'en-tête montre l'initiale
 du personnage ; le portrait associé (route Characters authentifiée, CSP
 `img-src 'self'`) s'affiche en bas de l'onglet Stats.

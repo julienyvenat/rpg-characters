@@ -21,7 +21,10 @@ TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_syste
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
          'grant_item', 'transfer_item', 'approve_quest_gift',
-         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check'}
+         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check',
+         'get_campaign_progression', 'award_xp', 'award_milestone', 'decide_milestone', 'cancel_award'}
+
+CampaignSlug = Annotated[str, Field(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)]
 
 
 def envelope(code, request_id, lang='en'):
@@ -116,7 +119,7 @@ def create_mcp(app, *, transport='http'):
     if transport not in ('http', 'stdio'):
         raise ValueError('Invalid transport')
     bridge = RestBridge(app, transport)
-    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. Le propriétaire peut progresser avec level_up ; le MJ déclare les repos avec rest. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
+    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. Le propriétaire peut progresser avec level_up ; le MJ attribue XP (award_xp) ou jalons (award_milestone), partagés par le groupe, et get_campaign_progression montre XP, montée en attente et journal ; le MJ déclare les repos avec rest. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
@@ -260,6 +263,43 @@ def create_mcp(app, *, transport='http'):
                              lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'propose_change', 'POST', '/api/v1/characters/' + str(ident) + '/proposals',
                                    body={'operation_id': str(operation_id), 'change': change, 'message': message}, lang=lang)
+
+    @server.tool(description="Progression du groupe d'une campagne (membre, characters:read) : mode XP ou jalons, XP et montée de niveau en attente de chaque personnage, journal des attributions. campaign = identifiant sans le préfixe campaign/.")
+    async def get_campaign_progression(campaign: CampaignSlug, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_campaign_progression', 'GET', '/api/v1/campaigns/' + campaign + '/progression', lang=lang)
+
+    @server.tool(description="MJ (humain ou IA, characters:state) : attribuer l'XP d'un combat (source=encounter, creatures=[{monster: 'monster/<slug>' ou cr, count}], calculée par le moteur de règles) ou de l'XP à la main (source=manual, amount = total). L'XP est partagée entre les personnages de la campagne ; les absents la reçoivent sauf si la campagne l'exclut (session_ref ou present_character_ids désignent les présents). Mode XP uniquement.")
+    async def award_xp(campaign: CampaignSlug, operation_id: UUID, source: Literal['encounter', 'manual'], reason: str,
+                       ctx: Context, creatures: list[dict] | None = None,
+                       amount: Annotated[int, Field(strict=True, ge=1)] | None = None, session_ref: str | None = None,
+                       present_character_ids: list[str] | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'source': source, 'reason': reason}
+        for key, value in (('creatures', creatures), ('amount', amount), ('session_ref', session_ref),
+                           ('present_character_ids', present_character_ids)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'award_xp', 'POST', '/api/v1/campaigns/' + campaign + '/xp-awards', body=body, lang=lang)
+
+    @server.tool(description="MJ (characters:state), mode jalons : déclarer un jalon atteint (fin de chapitre, objectif ; milestone_ref = codex:scenario/<slug>#<jalon>). Le MJ humain le valide directement ; le MJ IA le propose et le MJ humain décide (decide_milestone), sauf campagne sans MJ humain. Un jalon validé met une montée de niveau en attente pour tous.")
+    async def award_milestone(campaign: CampaignSlug, operation_id: UUID, title: str, ctx: Context, reason: str = '',
+                              milestone_ref: str | None = None, session_ref: str | None = None,
+                              present_character_ids: list[str] | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'title': title, 'reason': reason}
+        for key, value in (('milestone_ref', milestone_ref), ('session_ref', session_ref),
+                           ('present_character_ids', present_character_ids)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'award_milestone', 'POST', '/api/v1/campaigns/' + campaign + '/milestones', body=body, lang=lang)
+
+    @server.tool(description='MJ humain : valider (validate) ou rejeter (reject) un jalon proposé par le MJ IA.')
+    async def decide_milestone(campaign: CampaignSlug, award: UUID, decision: Literal['validate', 'reject'], operation_id: UUID,
+                               ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'decide_milestone', 'POST', '/api/v1/campaigns/' + campaign + '/awards/' + str(award) + '/decision',
+                                   body={'operation_id': str(operation_id), 'decision': decision}, lang=lang)
+
+    @server.tool(description='MJ humain : annuler une attribution d’XP ou un jalon appliqué ; elle reste au journal, marquée annulée.')
+    async def cancel_award(campaign: CampaignSlug, award: UUID, operation_id: UUID, ctx: Context,
+                           lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'cancel_award', 'POST', '/api/v1/campaigns/' + campaign + '/awards/' + str(award) + '/cancel',
+                                   body={'operation_id': str(operation_id)}, lang=lang)
 
     @server.tool(description='Lire les propositions du MJ sur une fiche (propriétaire/MJ, characters:read), filtrables par statut pending/applied/already_done/rejected.')
     async def list_proposals(ident: UUID, ctx: Context,

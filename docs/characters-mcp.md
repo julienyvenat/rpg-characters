@@ -51,6 +51,8 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `propose_change`, `list_proposals`, `decide_proposal` : le MJ propose, le joueur
   accepte, répond « déjà fait » ou refuse ([flux de table](character-table-flow.md)).
 - `add_character_note`, `list_character_notes` : informations du MJ (onglet Histoire).
+- `get_campaign_progression`, `award_xp`, `award_milestone`, `decide_milestone`,
+  `cancel_award` : XP et jalons du groupe (voir `docs/character-experience.md`).
 - `roll_check` : jet de d20 automatique ou saisi, modificateur ajouté par le serveur.
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
 - `grant_item`, `transfer_item`, `approve_quest_gift` : octroi/confiscation,
