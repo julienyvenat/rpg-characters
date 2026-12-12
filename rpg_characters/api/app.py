@@ -23,7 +23,7 @@ from rpg_characters.core.rules import RulesClient, RulesError
 STARTED_AT = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
-def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None, media_transport=None, hub_transport=None, experience_rules=None):
+def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None, media_transport=None, hub_transport=None, experience_rules=None, inventory_rules=None):
     settings = settings or Settings.from_env()
     configure_logging()
     identity = IdentityVerifier(settings, transport=identity_transport)
@@ -55,6 +55,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'character_not_archived': ('Cette fiche n’est pas archivée.', 'This character is not archived.'),
             'campaign_invalid': ('La campagne n’est plus accessible ou compatible.', 'The campaign is no longer accessible or compatible.'),
             'progression_mode': ('Le mode de progression de la campagne ne permet pas cette attribution.', 'The campaign progression mode does not allow this award.'),
+            'item_taken': ('Cet objet a déjà été pris ou déplacé.', 'This item was already taken or moved.'),
+            'insufficient_funds': ('La caisse commune ne contient pas assez de cette monnaie.', 'The party purse does not hold enough of this currency.'),
             'operation_conflict': ('Cette opération a déjà été utilisée avec d’autres paramètres.', 'This operation was already used with different parameters.'),
         }
         localized = messages.get(code)
@@ -218,7 +220,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
 
     from rpg_characters.api.characters import register_characters
     register_characters(app, settings, rules, access=access_gateway, media_transport=media_transport,
-                        hub_transport=hub_transport, experience_rules=experience_rules)
+                        hub_transport=hub_transport, experience_rules=experience_rules,
+                        inventory_rules=inventory_rules)
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.routing import Route
     from rpg_characters.mcp.server import create_mcp

@@ -66,6 +66,7 @@ def test_rules_context_maps_the_sheet_onto_engine_identifiers(api):
                                      for i, name in enumerate(abilities)}
     assert creature['save_proficiencies'] == ['int', 'wis']
     assert creature['classes'] == [{'class': 'class/wizard', 'level': 1}] and creature['level'] == 1
+    assert creature['species'] == progression['species_ref']  # charge transportée (CDC Butin, BU-10)
     assert creature['proficiency_bonus'] == 2
     assert creature['spell_slots'] == {'1': 2} and 'pact_slots' not in creature
     assert set(creature['prepared_spells']) >= set(progression['classes']['class/wizard']['spells']['prepared'])
