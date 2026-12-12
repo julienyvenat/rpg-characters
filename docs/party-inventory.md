@@ -55,9 +55,10 @@ Le commerce (lots 1, 2, 4, 5) n'est pas couvert ici.
 - Usage à l'aveugle (BU-14) : `properties.on_use = {"consumable": true, "effects": [...]}` ; seulement
   `outcome.damage` et `outcome.healing` (appliqués comme par `rules-effects`), vérifiés quand le MJ crée le butin.
   La version de la fiche (`expected_version`) est vérifiée d'abord (409 sans rien réserver) ; puis l'objet est
-  réservé sous le verrou (dose consommée, usage noté) et les effets s'appliquent à la fiche. Interrompus, ils
-  restent dus : l'usage est noté et un renvoi avec le même `operation_id` les termine sans les doubler (la dose
-  n'est jamais rendue). Deux usages concurrents d'une même dose ne s'appliquent jamais deux fois. Le
+  réservé sous le verrou (dose consommée, usage noté) et les effets, désormais dus, s'appliquent un par un sur la
+  version courante de la fiche (même si la table l'a modifiée entre-temps), chacun idempotent par un identifiant
+  dérivé. Interrompus, ils restent dus : un renvoi avec le même `operation_id` les termine sans les doubler (la
+  dose n'est jamais rendue). Deux usages concurrents d'une même dose ne s'appliquent jamais deux fois. Le
   joueur voit l'état de sa fiche, pas les propriétés ; son journal n'a pas le détail des effets.
 
 ## Rôles

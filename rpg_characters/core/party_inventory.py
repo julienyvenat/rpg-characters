@@ -729,18 +729,18 @@ class PartyInventory:
         """Utiliser un objet, même inconnu (BU-14) : ses effets cachés s'appliquent à la fiche sans être montrés.
         La version de la fiche est vérifiée d'abord ; puis l'objet est réservé (dose consommée, usage noté) sous le
         verrou avant que la fiche change : deux usages concurrents d'une même dose ne s'appliquent jamais deux fois.
-        Les effets (dégâts ou soins seulement) sont idempotents par operation_id : si leur application est
-        interrompue, l'usage reste noté et un renvoi avec le même operation_id la termine sans rien doubler."""
+        Les effets (dégâts ou soins seulement) sont alors dus : appliqués un par un sur la version courante de la
+        fiche, idempotents par identifiant dérivé ; si leur application est interrompue, l'usage reste noté et un
+        renvoi avec le même operation_id la termine sans rien doubler."""
         role = self._write_role(principal, campaign_ref, request_id)
         sha = digest({'item': item_id, **body.model_dump(mode='json')})
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
             if existing is None:
-                sheet_row = session.get(Character, body.character_id)
-                if sheet_row is not None and sheet_row.version != body.expected_version:
-                    raise VersionConflict('Character changed', 'version_conflict')
                 item = self._held(session, campaign_ref, item_id, role)
                 character = self._own(session, principal, role, campaign_ref, body.character_id)
+                if character.version != body.expected_version:
+                    raise VersionConflict('Character changed', 'version_conflict')
                 if item.holder != character.id:
                     raise VersionConflict('The character does not hold this item', 'item_taken')
                 effects, consumable = self._on_use(item)
@@ -758,8 +758,8 @@ class PartyInventory:
                 session.commit()
                 session.refresh(existing)
             effects = existing.detail.get('effects') or []
-        applied = sheet.apply(existing.character_id, effects, body.operation_id, body.expected_version) \
-            if effects else None
+        # Réservé : les effets sont dus, même si la fiche a changé depuis (dégâts de la table…).
+        applied = sheet.apply_owed(existing.character_id, effects, body.operation_id) if effects else None
         return {'used': True, 'movement': self.movement_view(existing, role),
                 'character': {'version': applied['version'], 'state': applied.get('state')} if applied else None,
                 'effects_applied': bool(effects)}

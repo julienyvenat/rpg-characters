@@ -403,12 +403,12 @@ def test_interrupted_use_is_finished_by_a_retry_never_given_back(party, monkeypa
     post(client, player(token), '/inventory/moves', item_id=potion['id'], to=alice)
     sheet = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
     from rpg_characters.api.party_inventory import Sheet
-    apply = Sheet.apply
+    apply = Sheet.apply_owed
 
     def cut(self, *args):
-        monkeypatch.setattr(Sheet, 'apply', apply)
+        monkeypatch.setattr(Sheet, 'apply_owed', apply)
         raise RuntimeError('network cut')
-    monkeypatch.setattr(Sheet, 'apply', cut)
+    monkeypatch.setattr(Sheet, 'apply_owed', cut)
     operation = str(uuid4())
     assert use(client, player(token), potion, alice, sheet['version'], operation).status_code == 500
     assert not any(row['items'] for row in view(client, gm(token))['characters'])  # dose réservée, pas rendue
@@ -417,6 +417,35 @@ def test_interrupted_use_is_finished_by_a_retry_never_given_back(party, monkeypa
     again = use(client, player(token), potion, alice, sheet['version'], operation).json()
     assert again['character']['state']['hp_current'] == sheet['state']['hp_current'] - 3
     assert [entry['kind'] for entry in view(client, gm(token))['journal']].count('use') == 1
+
+
+def test_sheet_changed_between_reservation_and_effects_still_gets_them(party, monkeypatch):
+    """La table écrit sur la fiche pendant l'usage : les effets réservés s'appliquent quand même, une seule fois."""
+    client, token, rules, (alice, carol) = party
+    potion = loot(client, token, items=[{'name': 'Potion', 'properties': {'on_use': {'consumable': True, 'effects': [
+        {'brick': 'outcome.damage', 'total': 2}, {'brick': 'outcome.damage', 'total': 3}]}}}])['items'][0]
+    post(client, player(token), '/inventory/moves', item_id=potion['id'], to=alice)
+    path = '/api/v1/characters/' + alice.split('/')[1]
+    sheet = client.get(path, headers=player(token)).json()
+    from rpg_characters.api.party_inventory import Sheet
+    apply = Sheet.apply_owed
+
+    def table_hits_first(self, *args):
+        current = client.get(path, headers=gm(token)).json()
+        hit = client.post(path + '/rules-effects', headers=gm(token), json={
+            'operation_id': str(uuid4()), 'expected_version': current['version'],
+            'effects': [{'brick': 'outcome.damage', 'total': 1}]})
+        assert hit.status_code == 200, hit.text
+        return apply(self, *args)
+    monkeypatch.setattr(Sheet, 'apply_owed', table_hits_first)
+    operation = str(uuid4())
+    done = use(client, player(token), potion, alice, sheet['version'], operation)
+    assert done.status_code == 200, done.text
+    assert done.json()['character']['state']['hp_current'] == sheet['state']['hp_current'] - 6
+    monkeypatch.setattr(Sheet, 'apply_owed', apply)
+    again = use(client, player(token), potion, alice, sheet['version'], operation)
+    assert again.status_code == 200 and client.get(path, headers=player(token)).json()['state']['hp_current'] == \
+        sheet['state']['hp_current'] - 6
 
 
 def test_concurrent_uses_of_one_dose_apply_once(party):

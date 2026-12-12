@@ -1,13 +1,14 @@
 """REST du butin et de l'inventaire de groupe (CDC Butin, lots 0 et 3) : sac commun, caisse, butins, journal,
 charge transportée, identification et usage des objets."""
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import Depends, HTTPException, Path, Request
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from rpg_characters.core.auth import read_principal
 from rpg_characters.core.character import Character
+from rpg_characters.core.history import Revision, VersionConflict
 from rpg_characters.core.party_inventory import (Carrier, Identify, InventoryRules, Move, NewLoot, Operation,
                                                  PartyInventory, PurseChange, Use)
 from rpg_characters.core.rules_context import get_resolution, inventory_weight, rules_context
@@ -36,6 +37,30 @@ class Sheet:
         return self.apply_effects(self.request, self.principal, UUID(character_id.removeprefix('character/')),
                                   {'operation_id': operation_id, 'expected_version': expected_version,
                                    'effects': effects, 'confirmed': True}, self.lang)
+
+    def apply_owed(self, character_id, effects, operation_id):
+        """Effets d'un objet déjà réservé : ils sont dus quoi qu'il arrive à la fiche entre-temps. Chacun est une
+        opération à part (identifiant dérivé) : déjà écrit, il est rejoué avec la version d'origine ; sinon il part
+        de la version courante, relue si la table a écrit entre-temps. Rien n'est jamais appliqué deux fois."""
+        ident = UUID(character_id.removeprefix('character/'))
+        result = None
+        for index, effect in enumerate(effects):
+            step = str(uuid5(UUID(operation_id), str(index)))
+            written = str(uuid5(UUID(step), '0'))  # identifiant de l'opération de fiche (voir apply_effects)
+            for attempt in range(5):
+                with Session(self.repository.engine) as session:
+                    revision = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                                   Revision.operation_id == written)).first()
+                    version = revision.version - 1 if revision else session.get(Character, character_id).version
+                try:
+                    result = self.apply_effects(self.request, self.principal, ident,
+                                                {'operation_id': step, 'expected_version': version,
+                                                 'effects': [effect], 'confirmed': True}, self.lang)
+                    break
+                except VersionConflict:
+                    if revision is not None or attempt == 4:
+                        raise
+        return result
 
 
 def register_party_inventory(app, settings, repository, rules, apply_effects, check_effects, inventory_rules=None,
