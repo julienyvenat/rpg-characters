@@ -90,6 +90,27 @@ def test_rules_context_maps_the_sheet_onto_engine_identifiers(api):
     assert degraded['unavailable'] == {'abilities': 'ability_labels_mismatch'} and 'abilities' not in degraded['creature']
 
 
+def test_rules_context_gives_the_darkvision_of_the_species(api):
+    """MV-15: the table reads the darkvision range on the sheet; it comes from the engine's catalogue (1.5.0)."""
+    client, token, store, snapshot, transport = api
+    char, ident, _ = wizard(client, token, snapshot, store)
+    species = client.get('/api/v1/characters/' + ident, headers=headers(token)).json()['data']['progression']['species_ref']
+    assert 'darkvision_ft' not in client.get(f'/api/v1/characters/{ident}/rules-context', headers=headers(token)).json()['creature']
+    transport.resolution['data']['light'] = {'species_darkvision_ft': {species: 60}}
+    from sqlmodel import Session, select
+    from rpg_characters.core.rules import CachedRules
+    with Session(client.app.state.rules.engine) as session:
+        for row in session.exec(select(CachedRules)).all():
+            session.delete(row)
+        session.commit()
+    context = client.get(f'/api/v1/characters/{ident}/rules-context', headers=headers(token)).json()
+    assert context['creature']['darkvision_ft'] == 60
+    # Passive Perception: 10 + the Perception check bonus the sheet already computes (MV-23).
+    bonus = client.get(f'/api/v1/characters/{ident}/check-bonus', params={'check': 'skill/perception'},
+                       headers=headers(token)).json()['bonus']
+    assert context['creature']['passive_perception'] == 10 + bonus
+
+
 def test_rules_effects_spend_slots_and_consume_items_only_when_confirmed(api):
     client, token, store, snapshot, _ = api
     char, ident, state = wizard(client, token, snapshot, store)

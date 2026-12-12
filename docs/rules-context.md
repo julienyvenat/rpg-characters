@@ -31,7 +31,12 @@ MCP : `get_rules_context`.
 - Emplacements restants par niveau (niveaux ayant un maximum), emplacements de pacte avec leur niveau.
 - Objets : `id` = `ref` (ou `ref#instance`), valeur en po depuis le catalogue épinglé, nom tiré de la référence
   ou de l'objet du codex.
-- États, concentration, mains libres et position sont tenus par la table (RM-2).
+- Vision dans le noir (CDC Murs, portes, vision et éclairage, MV-15) : `darkvision_ft`, portée en pieds de l'espèce
+  de la fiche, lue dans `light.species_darkvision_ft` du même catalogue de résolution (paquet 1.5.0 et suivants) ;
+  absente si l'espèce n'en a pas ou si le catalogue ne la donne pas.
+- Perception passive (MV-23, portes secrètes) : `passive_perception` = 10 + bonus de `check-bonus` `skill/perception`
+  (glossaire SRD « Passive Perception ») ; absente si ce bonus est indisponible.
+- États, concentration, mains libres, position et éclairage de la case sont tenus par la table (RM-2).
 
 ## Écriture : `POST /api/v1/characters/{id}/rules-effects`
 

@@ -126,6 +126,18 @@ def rules_context(character, snapshot, resolution):
     creature['skill_expertise'] = sorted(progression.get('expertise', []))
     if type(derived.get('total_level')) is int:
         creature['level'] = derived['total_level']
+    # Darkvision of the species, as the engine's catalogue gives it (CDC Murs, portes, vision et éclairage, MV-15).
+    darkvision = ((resolution['data'].get('light') or {}).get('species_darkvision_ft') or {}).get(progression.get('species_ref'))
+    if type(darkvision) is int:
+        creature['darkvision_ft'] = darkvision
+    # Passive Perception (SRD glossary: 10 + the Perception check bonus), for secret doors (MV-23).
+    from .checks import check_bonus
+    try:
+        perception = check_bonus(character, snapshot, 'skill/perception', envelope=envelope)['bonus']
+    except (ValueError, KeyError):
+        perception = None
+    if type(perception) is int:
+        creature['passive_perception'] = 10 + perception
     creature['classes'] = [{'class': ref, 'level': progression['class_levels'].count(ref)}
                            for ref in sorted(set(progression['class_levels']))]
     maxima, remaining = derived.get('spell_slots') or [0] * 9, state.get('spell_slots') or [0] * 9
