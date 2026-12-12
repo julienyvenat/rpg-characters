@@ -672,6 +672,13 @@ class PartyInventory:
             if outcome is None or not outcome['identified']:
                 return self._pending(result, role)
         if slot:
+            with Session(self.engine) as session:
+                current = session.get(PartyItem, item_id)
+                if current is None:
+                    raise LookupError('Not found')
+                if current.identified and self._replay(session, campaign_ref, body.operation_id, sha) is None:
+                    # Identifié entre-temps par un autre : l'emplacement n'est pas dépensé pour rien.
+                    return {'identified': True, 'item': self.item_view(current, role, {})}
             # Emplacement dépensé sur la fiche, idempotent par operation_id : un renvoi ne le dépense pas deux fois.
             sheet.apply(character.id, slot, body.operation_id, body.expected_version)
         with self.lock, Session(self.engine) as session:
@@ -720,20 +727,23 @@ class PartyInventory:
 
     def use(self, principal, campaign_ref, item_id, body: Use, request_id, sheet):
         """Utiliser un objet, même inconnu (BU-14) : ses effets cachés s'appliquent à la fiche sans être montrés.
-        L'objet est réservé (consommé, mouvement noté) sous le verrou avant que la fiche change : deux usages
-        concurrents d'une même dose ne s'appliquent jamais deux fois. Les effets de la fiche sont idempotents
-        par operation_id : un renvoi les rejoue sans les doubler."""
+        La version de la fiche est vérifiée d'abord ; puis l'objet est réservé (dose consommée, usage noté) sous le
+        verrou avant que la fiche change : deux usages concurrents d'une même dose ne s'appliquent jamais deux fois.
+        Les effets (dégâts ou soins seulement) sont idempotents par operation_id : si leur application est
+        interrompue, l'usage reste noté et un renvoi avec le même operation_id la termine sans rien doubler."""
         role = self._write_role(principal, campaign_ref, request_id)
         sha = digest({'item': item_id, **body.model_dump(mode='json')})
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
             if existing is None:
+                sheet_row = session.get(Character, body.character_id)
+                if sheet_row is not None and sheet_row.version != body.expected_version:
+                    raise VersionConflict('Character changed', 'version_conflict')
                 item = self._held(session, campaign_ref, item_id, role)
                 character = self._own(session, principal, role, campaign_ref, body.character_id)
                 if item.holder != character.id:
                     raise VersionConflict('The character does not hold this item', 'item_taken')
                 effects, consumable = self._on_use(item)
-                before = item.model_dump(mode='json')
                 if consumable:
                     item.quantity -= 1
                     item.version += 1
@@ -744,37 +754,12 @@ class PartyInventory:
                 existing = self._log(session, campaign_ref, body, sha, principal, role, 'use', item_id=item_id,
                                      item_name=item.name, quantity=1, from_holder=character.id,
                                      character_id=character.id,
-                                     detail={'effects': effects, 'consumed': consumable,
-                                             'restore': before if consumable else None})
+                                     detail={'effects': effects, 'consumed': consumable})
                 session.commit()
                 session.refresh(existing)
             effects = existing.detail.get('effects') or []
-        try:
-            applied = sheet.apply(existing.character_id, effects, body.operation_id, body.expected_version) \
-                if effects else None
-        except Exception:
-            self._undo_use(campaign_ref, existing.id)
-            raise
+        applied = sheet.apply(existing.character_id, effects, body.operation_id, body.expected_version) \
+            if effects else None
         return {'used': True, 'movement': self.movement_view(existing, role),
                 'character': {'version': applied['version'], 'state': applied.get('state')} if applied else None,
                 'effects_applied': bool(effects)}
-
-    def _undo_use(self, campaign_ref, movement_id):
-        """La fiche a refusé les effets (version, état) : l'objet revient tel quel et le mouvement est retiré."""
-        with self.lock, Session(self.engine) as session:
-            movement = session.get(InventoryMovement, movement_id)
-            if movement is None:
-                return
-            restore = movement.detail.get('restore')
-            if restore:
-                item = session.get(PartyItem, restore['id'])
-                if item is None:
-                    at = restore.get('identified_at')
-                    session.add(PartyItem(**{**restore, 'quantity': 1,
-                                             'identified_at': datetime.fromisoformat(at) if at else None}))
-                else:
-                    item.quantity += 1
-                    item.version += 1
-                    session.add(item)
-            session.delete(movement)
-            session.commit()

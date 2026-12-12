@@ -3,7 +3,7 @@ charge transportée, identification et usage des objets."""
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, Path, Request
+from fastapi import Depends, HTTPException, Path, Request
 from sqlmodel import Session
 
 from rpg_characters.core.auth import read_principal
@@ -67,7 +67,11 @@ def register_party_inventory(app, settings, repository, rules, apply_effects, ch
             effects = (item.properties.get('on_use') or {}).get('effects') if isinstance(
                 item.properties.get('on_use'), dict) else None
             if effects is not None:
-                check_effects(effects)  # Seules les briques que la fiche sait appliquer (422 sinon).
+                # Dégâts ou soins seulement : ils ne peuvent pas échouer durablement après la réservation de l'objet.
+                if not isinstance(effects, list) or any(not isinstance(effect, dict) or effect.get('brick') not in (
+                        'outcome.damage', 'outcome.healing') for effect in effects):
+                    raise HTTPException(422)
+                check_effects(effects)
         return inventory.create_loot(principal, ref(campaign), body, request.state.request_id, lang)
 
     @app.post('/api/v1/campaigns/{campaign}/loot/{loot}/found',

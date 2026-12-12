@@ -52,11 +52,12 @@ Le commerce (lots 1, 2, 4, 5) n'est pas couvert ici.
   niveau 1 est dépensé sur la fiche (`expected_version`, idempotent par `operation_id`) ; les faits de l'étude
   qu'il déclare sont ignorés (seul le MJ les atteste). Le droit au rituel n'est pas vérifié ici. Le MJ peut confirmer lui-même (`gm_confirmed`, le marchand ou une
   règle proposée). L'objet garde qui l'a identifié et comment ; ses propriétés deviennent visibles de tous.
-- Usage à l'aveugle (BU-14) : `properties.on_use = {"consumable": true, "effects": [...]}` ; les briques sont
-  celles de `rules-effects` (`outcome.damage`, `outcome.healing`, `resource.spend`, `item.consume`), vérifiées
-  quand le MJ crée le butin. L'objet est d'abord réservé sous le verrou (dose consommée, usage noté), puis les
-  effets s'appliquent à la fiche (`expected_version`) ; si la fiche refuse, l'objet revient et l'usage est retiré.
-  Deux usages concurrents d'une même dose ne s'appliquent jamais deux fois ; un renvoi rejoue le même reçu. Le
+- Usage à l'aveugle (BU-14) : `properties.on_use = {"consumable": true, "effects": [...]}` ; seulement
+  `outcome.damage` et `outcome.healing` (appliqués comme par `rules-effects`), vérifiés quand le MJ crée le butin.
+  La version de la fiche (`expected_version`) est vérifiée d'abord (409 sans rien réserver) ; puis l'objet est
+  réservé sous le verrou (dose consommée, usage noté) et les effets s'appliquent à la fiche. Interrompus, ils
+  restent dus : l'usage est noté et un renvoi avec le même `operation_id` les termine sans les doubler (la dose
+  n'est jamais rendue). Deux usages concurrents d'une même dose ne s'appliquent jamais deux fois. Le
   joueur voit l'état de sa fiche, pas les propriétés ; son journal n'a pas le détail des effets.
 
 ## Rôles

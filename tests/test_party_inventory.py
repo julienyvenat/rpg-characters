@@ -392,6 +392,33 @@ def test_unknown_item_can_be_used_blind_and_its_effects_apply(party):
     assert view(client, gm(token))['journal'][0]['detail']['effects'] == [{'brick': 'outcome.damage', 'total': 3}]
 
 
+def test_interrupted_use_is_finished_by_a_retry_never_given_back(party, monkeypatch):
+    """Coupure pendant l'application des effets : la dose reste consommée et l'usage noté ; un renvoi avec le même
+    operation_id termine l'application, sans doubler les effets ni rendre la dose."""
+    client, token, rules, (alice, carol) = party
+    post(client, gm(token), '/loot', 422, title='Piège', items=[{'name': 'Fiole', 'properties': {
+        'on_use': {'effects': [{'brick': 'item.consume', 'item': 'equipment/rope', 'quantity': 1, 'spell': 'x'}]}}}])
+    potion = loot(client, token, items=[{'name': 'Potion', 'properties': {'on_use': {'consumable': True, 'effects': [
+        {'brick': 'outcome.damage', 'total': 1}, {'brick': 'outcome.damage', 'total': 2}]}}}])['items'][0]
+    post(client, player(token), '/inventory/moves', item_id=potion['id'], to=alice)
+    sheet = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
+    from rpg_characters.api.party_inventory import Sheet
+    apply = Sheet.apply
+
+    def cut(self, *args):
+        monkeypatch.setattr(Sheet, 'apply', apply)
+        raise RuntimeError('network cut')
+    monkeypatch.setattr(Sheet, 'apply', cut)
+    operation = str(uuid4())
+    assert use(client, player(token), potion, alice, sheet['version'], operation).status_code == 500
+    assert not any(row['items'] for row in view(client, gm(token))['characters'])  # dose réservée, pas rendue
+    done = use(client, player(token), potion, alice, sheet['version'], operation)
+    assert done.status_code == 200 and done.json()['character']['state']['hp_current'] == sheet['state']['hp_current'] - 3
+    again = use(client, player(token), potion, alice, sheet['version'], operation).json()
+    assert again['character']['state']['hp_current'] == sheet['state']['hp_current'] - 3
+    assert [entry['kind'] for entry in view(client, gm(token))['journal']].count('use') == 1
+
+
 def test_concurrent_uses_of_one_dose_apply_once(party):
     client, token, rules, (alice, carol) = party
     potion = loot(client, token, items=[{'name': 'Potion', 'properties': {
