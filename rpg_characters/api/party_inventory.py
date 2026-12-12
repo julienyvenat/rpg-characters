@@ -51,7 +51,10 @@ class Sheet:
                 with Session(self.repository.engine) as session:
                     revision = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                                    Revision.operation_id == written)).first()
-                    version = revision.version - 1 if revision else session.get(Character, character_id).version
+                    character = session.get(Character, character_id)
+                    if revision is None and (character is None or character.archived_at is not None):
+                        raise LookupError('Not found')
+                    version = revision.version - 1 if revision else character.version
                 try:
                     result = self.apply_effects(self.request, self.principal, ident,
                                                 {'operation_id': step, 'expected_version': version,
