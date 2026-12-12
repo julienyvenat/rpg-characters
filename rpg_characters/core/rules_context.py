@@ -126,6 +126,10 @@ def rules_context(character, snapshot, resolution):
     creature['skill_expertise'] = sorted(progression.get('expertise', []))
     if type(derived.get('total_level')) is int:
         creature['level'] = derived['total_level']
+    # Darkvision of the species, as the engine's catalogue gives it (CDC Murs, portes, vision et éclairage, MV-15).
+    darkvision = ((resolution['data'].get('light') or {}).get('species_darkvision_ft') or {}).get(progression.get('species_ref'))
+    if type(darkvision) is int:
+        creature['darkvision_ft'] = darkvision
     creature['classes'] = [{'class': ref, 'level': progression['class_levels'].count(ref)}
                            for ref in sorted(set(progression['class_levels']))]
     maxima, remaining = derived.get('spell_slots') or [0] * 9, state.get('spell_slots') or [0] * 9
