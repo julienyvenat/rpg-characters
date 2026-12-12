@@ -96,9 +96,11 @@ def register_party_inventory(app, settings, repository, rules, apply_effects, ch
         return inventory.purse(principal, ref(campaign), body, request.state.request_id)
 
     @app.put('/api/v1/campaigns/{campaign}/inventory/carrier',
-             description='Porteur du sac commun (BU-3) : un personnage ou une monture (capacité de charge en livres).')
-    def carrier(request: Request, body: Carrier, campaign: str = CAMPAIGN, principal=Depends(mutation)):
-        return inventory.carrier(principal, ref(campaign), body, request.state.request_id)
+             description='Porteur du sac commun (BU-3) : son personnage, une monture du SRD (ref rules:equipment/…, capacité lue '
+                         'dans le moteur de règles) ou, pour le MJ, une monture de capacité donnée.')
+    def carrier(request: Request, body: Carrier, campaign: str = CAMPAIGN, lang: Literal['en', 'fr'] = 'en',
+                principal=Depends(mutation)):
+        return inventory.carrier(principal, ref(campaign), body, request.state.request_id, lang)
 
     @app.post('/api/v1/campaigns/{campaign}/party-items/{item}/identification',
               description='Identifier un objet inconnu (BU-13) : sort Identification, étude pendant un repos court, '

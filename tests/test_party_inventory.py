@@ -29,6 +29,12 @@ ROPE = {'lang': 'en', 'license': 'CC-BY-4.0', 'attribution': 'SRD 5.2.1',
                           'weight_lb': 5.0}}}
 
 
+MULE = {'lang': 'en', 'license': 'CC-BY-4.0', 'attribution': 'SRD 5.2.1',
+        'data': {'id': 'equipment/mule', 'edition_id': 'dnd5e-srd-5.2.1', 'name': 'Mule',
+                 'data': {'category': 'mount', 'carrying_capacity_lb': 420.0, 'cost': {'amount': 8, 'cp': 800, 'unit': 'gp'}}}}
+ENTITIES = {'rope': ROPE, 'mule': MULE}
+
+
 class Transport:
     def __init__(self, snapshot):
         self.snapshot = snapshot
@@ -37,8 +43,8 @@ class Transport:
         if kind == 'resolution':
             return deepcopy(RESOLUTION)
         if kind == 'entity':
-            assert (typ, slug) == ('equipment', 'rope')
-            return deepcopy(ROPE) | {'lang': lang}
+            assert typ == 'equipment' and slug in ENTITIES
+            return deepcopy(ENTITIES[slug]) | {'lang': lang}
         return deepcopy(self.snapshot) | {'lang': lang}
 
 
@@ -72,11 +78,14 @@ class FakeInventoryRules:
             effects = [outcome]
             if final != 'within':
                 effects.append({'brick': 'effect.speed', 'creature': creature['id'],
-                                'set': 5 if final == 'over_capacity' else 0})
+                                **({'max': 5} if final == 'over_capacity' else {'set': 0})})
             return {'outcome': 'effects', 'effects': effects, 'catalog': {'version': '1.6.0', 'sha256': 'c' * 64}}
         assert action['kind'] == 'identify_item'
         outcome = {'brick': 'outcome.identification', 'method': action['method'], 'user': action.get('user'),
                    'identified': True, 'curse_revealed': False}
+        if action['method'] == 'study' and not all(action['facts'].get(fact) for fact in ('short_rest_completed',
+                                                                                         'physical_contact')):
+            return {'outcome': 'gm_referral', 'referral': {'reason': 'insufficient_context'}}
         if action['method'] == 'merchant':
             return {'outcome': 'gm_referral', 'referral': {'reason': 'rule_not_validated', 'status': 'proposed'}}
         if action['method'] == 'arcana_check':
@@ -174,7 +183,7 @@ def test_unknown_item_properties_never_reach_a_player_screen(party):
     assert by_title['Trésor du dragon']['status'] == 'prepared'
     # Un joueur ne réclame pas un objet d'un butin préparé ni ne l'identifie.
     crown = by_title['Trésor du dragon']['items'][0]['id']
-    post(client, player(token), '/inventory/moves', 409, item_id=crown, to=alice)
+    post(client, player(token), '/inventory/moves', 404, item_id=crown, to=alice)
     response = client.post(BASE + '/party-items/' + crown.split('/')[1] + '/identification', headers=player(token),
                            json={'operation_id': str(uuid4()), 'method': 'spell', 'character_id': alice})
     assert response.status_code == 404
@@ -288,22 +297,44 @@ def identify(client, who, item, status=200, **body):
     return response.json()
 
 
-def test_identification_reveals_properties_and_keeps_who_identified(party):
-    """Lot 3, BU-13 : sort, test d'Arcanes, marchand ; les propriétés s'affichent et l'objet garde qui l'a identifié."""
+def test_identification_reveals_properties_and_keeps_who_identified(party, monkeypatch):
+    """Lot 3, BU-13 : sort, test d'Arcanes, étude, marchand ; les propriétés s'affichent et l'objet garde qui l'a
+    identifié. Un joueur n'identifie que ce que tient son personnage ou le sac commun, sans s'attribuer de faits."""
     client, token, rules, (alice, carol) = party
-    items = loot(client, token, items=[
+    found = loot(client, token, items=[
         {'name': 'Épée ternie', 'identified': False, 'properties': SECRET},
         {'name': 'Amulette', 'identified': False, 'properties': {'rarity': 'rare', 'identify_dc': 15, 'aura': 'protection'}},
-        {'name': 'Orbe', 'identified': False, 'properties': {'rarity': 'uncommon'}}])['items']
-    sword, amulet, orb = sorted(items, key=lambda item: ['Épée ternie', 'Amulette', 'Orbe'].index(item['name']))
-    # Sort Identification lancé par Alice.
-    done = identify(client, player(token), sword, method='spell', character_id=alice)
+        {'name': 'Orbe', 'identified': False, 'properties': {'rarity': 'uncommon'}},
+        {'name': 'Bague', 'identified': False, 'properties': {'rarity': 'common'}}])
+    sword, amulet, orb, ring = sorted(found['items'], key=lambda item: ['Épée ternie', 'Amulette', 'Orbe', 'Bague'].index(item['name']))
+    # Dans un butin pas encore partagé : un joueur ne l'identifie pas.
+    identify(client, player(token), sword, 403, method='spell', character_id=alice, ritual=True)
+    post(client, player(token), '/loot/' + found['id'].split('/')[1] + '/share')
+    post(client, gm(token), '/inventory/moves', item_id=ring['id'], to=carol)
+    identify(client, player(token), ring, 403, method='arcana_check', character_id=alice)  # tenu par Carol
+    # Sort Identification : il doit être préparé ; sans rituel, un emplacement de niveau 1 est dépensé.
+    identify(client, player(token), sword, 403, method='spell', character_id=alice)
+    from rpg_characters.api.party_inventory import Sheet
+    context = Sheet.context
+    monkeypatch.setattr(Sheet, 'context', lambda self, cid: (lambda value: value | {'creature': {
+        **value['creature'], 'prepared_spells': [*value['creature'].get('prepared_spells', []), 'spell/identify']}})(
+        context(self, cid)))
+    identify(client, player(token), sword, 422, method='spell', character_id=alice)
+    sheet = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
+    slots = sheet['state']['spell_slots'][0]
+    done = identify(client, player(token), sword, method='spell', character_id=alice, expected_version=sheet['version'])
     assert done['identified'] is True and done['item']['properties'] == SECRET
     assert (done['item']['identified_by'], done['item']['identified_method']) == (alice, 'spell')
     assert rules.calls[-1]['action'] == {'kind': 'identify_item', 'method': 'spell', 'rarity': 'rare', 'facts': {},
                                          'user': alice}
-    shown = {item['name']: item for item in view(client, player(token, 'user/carol'))['loots'][0]['items']}
+    after = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
+    assert after['state']['spell_slots'][0] == slots - 1
+    shown = {item['name']: item for item in view(client, player(token, 'user/carol'))['stash']['items']}
     assert shown['Épée ternie']['properties'] == SECRET and 'properties' not in shown['Orbe']
+    # Étude : les faits déclarés par un joueur sont ignorés, le MJ les atteste.
+    studied = identify(client, player(token), orb, method='study', character_id=alice,
+                       facts={'short_rest_completed': True, 'physical_contact': True})
+    assert studied['identified'] is False and studied['referral'] == {'reason': 'insufficient_context'}
     # Test d'Arcanes : le DD du MJ reste caché, le joueur voit seulement le jet à faire.
     pending = identify(client, player(token), amulet, method='arcana_check', character_id=alice)
     assert pending['identified'] is False and pending['outcome'] == 'roll_required'
@@ -326,6 +357,11 @@ def test_identification_reveals_properties_and_keeps_who_identified(party):
     assert len(entries) == 3 and {entry['item_name'] for entry in entries} == {'Épée ternie', 'Amulette', 'Orbe'}
 
 
+def use(client, who, item, character_id, version, operation_id=None):
+    return client.post(BASE + '/party-items/' + item['id'].split('/')[1] + '/use', headers=who, json={
+        'operation_id': operation_id or str(uuid4()), 'character_id': character_id, 'expected_version': version})
+
+
 def test_unknown_item_can_be_used_blind_and_its_effects_apply(party):
     """BU-14 : un objet inconnu s'utilise à l'aveugle ; ses effets s'appliquent sans révéler ses propriétés."""
     client, token, rules, (alice, carol) = party
@@ -336,16 +372,69 @@ def test_unknown_item_can_be_used_blind_and_its_effects_apply(party):
     post(client, player(token), '/inventory/moves', item_id=vial['id'], to=alice)
     sheet = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
     hp = sheet['state']['hp_current']
-    response = client.post(BASE + '/party-items/' + vial['id'].split('/')[1] + '/use', headers=player(token), json={
-        'operation_id': str(uuid4()), 'character_id': alice, 'expected_version': sheet['version']})
+    # Version de fiche périmée : la fiche refuse, la fiole reste et rien n'est noté.
+    assert use(client, player(token), vial, alice, sheet['version'] + 5).status_code == 409
+    assert [row['items'] for row in view(client, gm(token))['characters'] if row['id'] == alice][0][0]['quantity'] == 1
+    assert not [entry for entry in view(client, gm(token))['journal'] if entry['kind'] == 'use']
+    operation = str(uuid4())
+    response = use(client, player(token), vial, alice, sheet['version'], operation)
     assert response.status_code == 200, response.text
     used = response.json()
     assert used['effects_applied'] and used['character']['state']['hp_current'] == hp - 3
     raw = json.dumps(used, ensure_ascii=False)
     assert 'Poison' not in raw and 'outcome.damage' not in raw
+    # Renvoi après coupure : même reçu, les PV ne baissent pas deux fois ; la dose consommée ne resert pas.
+    again = use(client, player(token), vial, alice, sheet['version'], operation)
+    assert again.status_code == 200 and again.json()['character']['state']['hp_current'] == hp - 3
+    assert use(client, player(token), vial, alice, used['character']['version']).status_code == 404
     assert not any(row['items'] for row in view(client, player(token))['characters'])  # consommée
     assert 'detail' not in view(client, player(token))['journal'][0]
     assert view(client, gm(token))['journal'][0]['detail']['effects'] == [{'brick': 'outcome.damage', 'total': 3}]
+
+
+def test_concurrent_uses_of_one_dose_apply_once(party):
+    client, token, rules, (alice, carol) = party
+    potion = loot(client, token, items=[{'name': 'Potion', 'properties': {
+        'on_use': {'consumable': True, 'effects': [{'brick': 'outcome.damage', 'total': 1}]}}}])['items'][0]
+    post(client, player(token), '/inventory/moves', item_id=potion['id'], to=alice)
+    sheet = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(lambda _: use(client, player(token), potion, alice, sheet['version']).status_code,
+                                 range(4)))
+    assert statuses.count(200) == 1 and all(code in (404, 409) for code in statuses if code != 200)
+    after = client.get('/api/v1/characters/' + alice.split('/')[1], headers=player(token)).json()
+    assert after['state']['hp_current'] == sheet['state']['hp_current'] - 1
+    assert [entry['kind'] for entry in view(client, gm(token))['journal']].count('use') == 1
+
+
+def test_review_guards_names_attribution_carrier_and_prepared_journal(party):
+    """Nom d'un objet inconnu donné par le MJ, attribution d'un mouvement, porteur, journal d'un butin préparé."""
+    client, token, rules, (alice, carol) = party
+    post(client, gm(token), '/loot', 422, title='Sans nom', items=[{'ref': 'rules:equipment/rope', 'identified': False}])
+    coil = loot(client, token, items=[{'ref': 'rules:equipment/rope', 'identified': False, 'name': 'Cordage étrange'}])
+    assert 'Rope' not in json.dumps(view(client, player(token)), ensure_ascii=False)
+    item = coil['items'][0]
+    assert item['name'] == 'Cordage étrange' and item['weight_lb'] == 5.0
+    # Un joueur n'attribue pas un mouvement au personnage d'un autre.
+    post(client, player(token), '/inventory/moves', 403, item_id=item['id'], to='party', character_id=carol)
+    # Porteur : un joueur désigne son personnage ou une monture du SRD (capacité lue dans le moteur), pas une
+    # capacité inventée, ni le personnage d'un autre.
+    post(client, player(token), '/inventory/carrier', 403, method='put', kind='mount', name='Âne', carrying_capacity_lb=1e6)
+    post(client, player(token), '/inventory/carrier', 403, method='put', kind='character', character_id=carol)
+    mule = post(client, player(token), '/inventory/carrier', method='put', kind='mount', ref='rules:equipment/mule')
+    assert mule['carrier'] == {'kind': 'mount', 'ref': 'rules:equipment/mule', 'name': 'Mule', 'carrying_capacity_lb': 420.0}
+    # Le porteur pose un objet dans le sac : sa charge ne change pas, pas de contrôle.
+    post(client, player(token), '/inventory/carrier', method='put', kind='character', character_id=alice)
+    post(client, player(token), '/inventory/moves', item_id=item['id'], to=alice)
+    calls = len(rules.calls)
+    put_down = post(client, player(token), '/inventory/moves', item_id=item['id'], to='party')
+    assert 'encumbrance' not in put_down and len(rules.calls) == calls
+    # Le MJ sort un objet d'un butin préparé : rien n'en paraît au journal des joueurs.
+    hidden = loot(client, token, status='prepared', title='Trésor caché', items=[{'name': 'Gemme noire'}])
+    post(client, gm(token), '/inventory/moves', item_id=hidden['items'][0]['id'], to=carol)
+    post(client, gm(token), '/inventory/moves', item_id=hidden['items'][0]['id'], to=hidden['id'], expect=422)
+    raw = json.dumps(view(client, player(token))['journal'], ensure_ascii=False)
+    assert hidden['id'] not in raw
 
 
 def test_ai_gm_prepares_loot_and_rest_matches_mcp(party):

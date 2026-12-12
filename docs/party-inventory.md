@@ -33,22 +33,31 @@ Le commerce (lots 1, 2, 4, 5) n'est pas couvert ici.
   jamais sous zéro (409 `insufficient_funds`).
 - Charge (BU-10) : ce que la fiche porte (son inventaire, plus les objets du groupe qu'elle tient, plus le sac
   commun si elle en est le porteur), envoyé au moteur avec la Force et l'espèce. La monture porteuse envoie sa
-  capacité (`carrying_capacity_lb`). `GET /characters/{id}/load` donne palier et `speed_ft` (5 au-delà de la
-  capacité, 0 au-delà du double).
+  capacité, lue dans le moteur de règles (`ref` = `rules:equipment/mule`…) ; une capacité saisie à la main est
+  réservée au MJ. Un joueur ne désigne comme porteur que son propre personnage ou une monture du SRD.
+  `GET /characters/{id}/load` donne palier et `speed_ft` (Vitesse au plus 5 au-delà de la capacité, 0 au-delà du
+  double). Le porteur qui pose un objet dans le sac ou l'y reprend ne change pas de charge : pas de contrôle.
 - Avertissement avant dépassement (BU-11) : si l'ajout fait monter d'un palier, la réponse est
   `{"applied": false, "warning": true, "encumbrance": …}` et rien ne bouge ; renvoyer avec
   `confirm_over_capacity: true` pour confirmer. Moteur indisponible : le mouvement passe, noté
   `encumbrance.status = unavailable` (jamais de blocage du tour).
 - Objet inconnu (BU-12) : un joueur ne reçoit que nom, description, quantité et poids ; ni `properties`, ni prix,
-  ni `ref`. Un butin préparé n'apparaît ni dans ses listes ni dans son journal.
+  ni `ref`. Un objet inconnu porte toujours le nom choisi par le MJ, jamais celui du catalogue. Un butin préparé
+  (et tout mouvement qui le touche) n'apparaît ni dans ses listes ni dans son journal ; ses objets répondent 404.
+  Le MJ voit tout, y compris ce que tient une fiche archivée ou détachée.
 - Identification (lot 3, BU-13) : `spell`, `study` (faits `short_rest_completed`, `physical_contact`),
   `arcana_check` (DD du MJ, ou `properties.identify_dc` ; jets passés en `rolls`), `merchant`. Le moteur tranche ;
-  un joueur ne voit ni le DD ni le DD suggéré. Le MJ peut confirmer lui-même (`gm_confirmed`, le marchand ou une
+  un joueur ne voit ni le DD ni le DD suggéré. Un joueur n'identifie que ce que tient son personnage ou le sac
+  commun ; par le sort, *Identification* doit être préparé et, hors rituel (`ritual: true`), un emplacement de
+  niveau 1 est dépensé sur la fiche (`expected_version`, idempotent par `operation_id`) ; les faits de l'étude
+  qu'il déclare sont ignorés (seul le MJ les atteste). Le droit au rituel n'est pas vérifié ici. Le MJ peut confirmer lui-même (`gm_confirmed`, le marchand ou une
   règle proposée). L'objet garde qui l'a identifié et comment ; ses propriétés deviennent visibles de tous.
 - Usage à l'aveugle (BU-14) : `properties.on_use = {"consumable": true, "effects": [...]}` ; les briques sont
   celles de `rules-effects` (`outcome.damage`, `outcome.healing`, `resource.spend`, `item.consume`), vérifiées
-  quand le MJ crée le butin. L'usage les applique à la fiche (`expected_version`) ; le joueur voit l'état de sa
-  fiche, pas les propriétés ; le journal du joueur n'a pas le détail des effets.
+  quand le MJ crée le butin. L'objet est d'abord réservé sous le verrou (dose consommée, usage noté), puis les
+  effets s'appliquent à la fiche (`expected_version`) ; si la fiche refuse, l'objet revient et l'usage est retiré.
+  Deux usages concurrents d'une même dose ne s'appliquent jamais deux fois ; un renvoi rejoue le même reçu. Le
+  joueur voit l'état de sa fiche, pas les propriétés ; son journal n'a pas le détail des effets.
 
 ## Rôles
 
@@ -57,8 +66,9 @@ Le commerce (lots 1, 2, 4, 5) n'est pas couvert ici.
 | Lire sac, caisse, butins trouvés, journal | oui (filtré) | oui (tout) | oui (tout) |
 | Préparer ou révéler un butin | non (403) | oui | oui |
 | Partager un butin trouvé, prendre, déposer | oui (son personnage) | oui | oui |
-| Caisse commune, porteur du sac | oui | oui | oui |
-| Identifier | oui (son personnage) | oui, et `gm_confirmed` | oui, et `gm_confirmed` |
+| Caisse commune | oui | oui | oui |
+| Porteur du sac | son personnage ou une monture du SRD | oui | oui |
+| Identifier | objet de son personnage ou du sac | oui, et `gm_confirmed` | oui, et `gm_confirmed` |
 | Utiliser un objet | oui (objet que son personnage tient) | oui | oui |
 
 ## REST

@@ -344,24 +344,25 @@ def create_mcp(app, *, transport='http'):
         if character_id is not None: body['character_id'] = character_id
         return await bridge.invoke(ctx, 'change_party_purse', 'POST', '/api/v1/campaigns/' + campaign + '/purse', body=body, lang=lang)
 
-    @server.tool(description='Porteur du sac commun : kind=character (character_id), mount (name, carrying_capacity_lb) ou none. Sa charge compte le poids du sac.')
+    @server.tool(description="Porteur du sac commun : kind=character (character_id, son propre personnage pour un joueur), mount (ref = rules:equipment/<monture>, capacité lue dans le moteur de règles ; ou, MJ seulement, name et carrying_capacity_lb) ou none. Sa charge compte le poids du sac.")
     async def set_bag_carrier(campaign: CampaignSlug, operation_id: UUID, kind: Literal['character', 'mount', 'none'],
-                              ctx: Context, character_id: str | None = None, name: str | None = None,
+                              ctx: Context, character_id: str | None = None, ref: str | None = None, name: str | None = None,
                               carrying_capacity_lb: float | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {'operation_id': str(operation_id), 'kind': kind}
-        for key, value in (('character_id', character_id), ('name', name), ('carrying_capacity_lb', carrying_capacity_lb)):
+        for key, value in (('character_id', character_id), ('ref', ref), ('name', name), ('carrying_capacity_lb', carrying_capacity_lb)):
             if value is not None: body[key] = value
         return await bridge.invoke(ctx, 'set_bag_carrier', 'PUT', '/api/v1/campaigns/' + campaign + '/inventory/carrier', body=body, lang=lang)
 
-    @server.tool(description="Identifier un objet inconnu (item = uuid sans le préfixe party-item/) : method spell, study (facts short_rest_completed, physical_contact), arcana_check (rolls=[{id, dice}] après roll_required) ou merchant. Le moteur de règles tranche ; le MJ peut confirmer lui-même (gm_confirmed=true, marchand ou règle proposée). L'objet garde qui l'a identifié.")
+    @server.tool(description="Identifier un objet inconnu (item = uuid sans le préfixe party-item/), tenu par son personnage ou dans le sac commun pour un joueur : method spell (Identification préparée ; ritual=true, sinon un emplacement de niveau 1 est dépensé, expected_version de la fiche), arcana_check (rolls=[{id, dice}] après roll_required), study (faits short_rest_completed, physical_contact attestés par le MJ) ou merchant. Le moteur de règles tranche ; le MJ peut confirmer lui-même (gm_confirmed=true). L'objet garde qui l'a identifié.")
     async def identify_party_item(campaign: CampaignSlug, item: UUID, operation_id: UUID,
                                   method: Literal['spell', 'study', 'arcana_check', 'merchant'], ctx: Context,
                                   character_id: str | None = None, facts: dict[str, bool] | None = None,
                                   rolls: list[dict] | None = None, dc: int | None = None, gm_confirmed: bool = False,
+                                  ritual: bool = False, expected_version: int | None = None,
                                   lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {'operation_id': str(operation_id), 'method': method, 'facts': facts or {}, 'rolls': rolls or [],
-                'gm_confirmed': gm_confirmed}
-        for key, value in (('character_id', character_id), ('dc', dc)):
+                'gm_confirmed': gm_confirmed, 'ritual': ritual}
+        for key, value in (('character_id', character_id), ('dc', dc), ('expected_version', expected_version)):
             if value is not None: body[key] = value
         return await bridge.invoke(ctx, 'identify_party_item', 'POST', '/api/v1/campaigns/' + campaign + '/party-items/' + str(item) + '/identification', body=body, lang=lang)
 

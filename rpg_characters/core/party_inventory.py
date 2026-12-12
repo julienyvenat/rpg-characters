@@ -116,8 +116,9 @@ class NewItem(StrictModel):
 
     @model_validator(mode='after')
     def named(self):
-        if self.name is None and self.ref is None:
-            raise ValueError('An item needs a name or a rules reference')
+        if self.name is None and (self.ref is None or not self.identified):
+            # Un objet inconnu porte le nom que le MJ montre aux joueurs, jamais celui du catalogue (BU-12).
+            raise ValueError('An item needs a name or a rules reference; an unknown item needs a shown name')
         return self
 
 
@@ -156,14 +157,19 @@ class Carrier(Operation):
     kind: Literal['character', 'mount', 'none']
     character_id: str | None = Field(default=None, pattern=CHARACTER)
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    # Monture du SRD (rules:equipment/mule…) : capacité lue dans le moteur de règles. Une capacité saisie à la main
+    # (monture hors SRD) est réservée au MJ.
+    ref: str | None = Field(default=None, pattern=r'^rules:equipment/[a-z0-9]+(?:-[a-z0-9]+)*$')
     carrying_capacity_lb: float | None = Field(default=None, ge=0, le=1_000_000)
 
     @model_validator(mode='after')
     def complete(self):
         if self.kind == 'character' and self.character_id is None:
             raise ValueError('A character carrier needs character_id')
-        if self.kind == 'mount' and (self.name is None or self.carrying_capacity_lb is None):
-            raise ValueError('A mount needs a name and a carrying capacity')
+        if self.kind == 'mount' and (self.ref is None) == (self.carrying_capacity_lb is None):
+            raise ValueError('A mount needs either a rules reference or a carrying capacity')
+        if self.kind == 'mount' and self.ref is None and self.name is None:
+            raise ValueError('A custom mount needs a name')
         return self
 
 
@@ -175,6 +181,9 @@ class Identify(Operation):
     dc: int | None = Field(default=None, ge=1, le=40)
     # Le MJ tranche (marchand, règle proposée) : il identifie directement l'objet.
     gm_confirmed: bool = False
+    # Sort lancé par un joueur : en rituel, ou avec un emplacement de niveau 1 dépensé sur la fiche (expected_version).
+    ritual: bool = False
+    expected_version: int | None = Field(default=None, ge=1)
 
 
 class Use(Operation):
@@ -237,13 +246,23 @@ class PartyInventory:
         with Session(self.engine) as session:
             party = self.experience._party(session, campaign_ref)
             names = {character.id: character.name for character in party}
+            party_ids = set(names)
             stash = session.get(PartyStash, campaign_ref) or PartyStash(campaign_ref=campaign_ref)
             loots = session.exec(select(Loot).where(Loot.campaign_ref == campaign_ref).order_by(Loot.created_at)).all()
             if role == 'player':
                 loots = [loot for loot in loots if loot.status != 'prepared']
             visible = {'party', *names, *(loot.id for loot in loots)}
-            items = [item for item in session.exec(select(PartyItem).where(PartyItem.campaign_ref == campaign_ref)
-                                                   .order_by(PartyItem.name, PartyItem.id)).all() if item.holder in visible]
+            everything = session.exec(select(PartyItem).where(PartyItem.campaign_ref == campaign_ref)
+                                      .order_by(PartyItem.name, PartyItem.id)).all()
+            # Le MJ voit tout, y compris ce que tient une fiche archivée ou détachée de la campagne.
+            items = [item for item in everything if role != 'player' or item.holder in visible]
+            for item in items:
+                if item.holder.startswith('character/') and item.holder not in names:
+                    character = session.get(Character, item.holder)
+                    names[item.holder] = character.name if character else item.holder
+            prepared = {loot.id for loot in session.exec(select(Loot).where(Loot.campaign_ref == campaign_ref,
+                                                                            Loot.status == 'prepared')).all()}
+            secret = prepared | {item.id for item in everything if item.holder in prepared}
             statement = select(InventoryMovement).where(InventoryMovement.campaign_ref == campaign_ref)
             movements = session.exec(statement.order_by(InventoryMovement.created_at.desc()).limit(100)).all()
         by_holder = {}
@@ -255,12 +274,14 @@ class PartyInventory:
                       'weight_lb': round(sum((item.weight_lb or 0) * item.quantity for item in items
                                              if item.holder == 'party'), 2)},
             'purse': stash.purse,
-            'characters': [{'id': cid, 'name': name, 'items': by_holder.get(cid, [])} for cid, name in names.items()],
+            'characters': [{'id': cid, 'name': name, 'items': by_holder.get(cid, [])} for cid, name in names.items()
+                           if role != 'player' or cid in party_ids],
             'loots': [{**loot.model_dump(mode='json', exclude={'campaign_ref'}), 'items': by_holder.get(loot.id, [])}
                       for loot in loots],
             # Un butin préparé reste caché aux joueurs, jusque dans le journal.
             'journal': [self.movement_view(movement, role) for movement in movements
-                        if not (role == 'player' and movement.kind == 'loot_prepared')],
+                        if not (role == 'player' and (movement.kind == 'loot_prepared' or {
+                            movement.item_id, movement.from_holder, movement.to_holder} & secret))],
         }
 
     @staticmethod
@@ -421,7 +442,9 @@ class PartyInventory:
         if result.get('outcome') != 'effects':
             return {'status': 'unavailable', 'reason': (result.get('referral') or {}).get('reason')}
         outcome = next(effect for effect in result['effects'] if effect['brick'] == 'outcome.encumbrance')
-        speed = next((effect['set'] for effect in result['effects'] if effect['brick'] == 'effect.speed'), None)
+        # Vitesse au plus `max` au-delà de la capacité, fixée (`set`) à 0 au-delà du double.
+        speed = next((effect.get('max', effect.get('set')) for effect in result['effects']
+                      if effect['brick'] == 'effect.speed'), None)
         return {key: outcome[key] for key in outcome if key not in ('brick', 'creature', 'rules')} | {
             'speed_ft': speed, 'catalog': result.get('catalog')}
 
@@ -439,6 +462,20 @@ class PartyInventory:
         return {'character_id': character_id, **self._encumbrance(creature, load, edition, request_id)}
 
     # ---- mouvements (BU-1, BU-2) ----
+    @staticmethod
+    def _may_take(session, principal, role, item):
+        """Un joueur prend dans le sac commun, dans un butin trouvé ou chez son propre personnage."""
+        if role != 'player':
+            return True
+        source = item.holder
+        if source == 'party':
+            return True
+        if source.startswith('loot/'):
+            loot = session.get(Loot, source)
+            return loot is not None and loot.status == 'found'
+        owner = session.get(Character, source) if source.startswith('character/') else None
+        return owner is not None and owner.owner_sub == principal['sub']
+
     def move(self, principal, campaign_ref, body: Move, request_id, sheet):
         """Prendre, déposer ou donner un objet. Un joueur prend dans le sac commun ou un butin trouvé, et ne
         déplace que vers le sac commun ou son personnage ; le MJ déplace tout."""
@@ -448,13 +485,18 @@ class PartyInventory:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
             if existing is not None:
                 return {'applied': True, 'movement': self.movement_view(existing, role)}
-            item = session.get(PartyItem, body.item_id)
-            if item is None or item.campaign_ref != campaign_ref:
-                raise LookupError('Not found')
+            item = self._held(session, campaign_ref, body.item_id, role)
             if body.to != 'party':
                 self._own(session, principal, role, campaign_ref, body.to)
+            if body.character_id:
+                self._own(session, principal, role, campaign_ref, body.character_id)
+            if not self._may_take(session, principal, role, item):
+                raise VersionConflict('Item already taken', 'item_taken')
             quantity = body.quantity or item.quantity
             weight = (item.weight_lb or 0) * quantity
+            carrier = (self._stash(session, campaign_ref).carrier or {}).get('character_id')
+            if (body.to == 'party' and item.holder == carrier) or (item.holder == 'party' and body.to == carrier):
+                weight = 0  # Le porteur du sac pose ou reprend un objet : sa charge ne change pas.
             check = None
             try:
                 loaded = self._load(sheet, session, campaign_ref, body.to) if weight else None
@@ -471,16 +513,13 @@ class PartyInventory:
             if existing is not None:
                 return {'applied': True, 'movement': self.movement_view(existing, role)}
             item = session.get(PartyItem, body.item_id)
+            # Relu sous le verrou : déjà pris, déjà utilisé ou déplacé par un autre, la réclamation perdante est
+            # refusée et rien n'est dupliqué.
+            if item is None or not self._may_take(session, principal, role, item):
+                raise VersionConflict('Item already taken', 'item_taken')
             if body.expected_version is not None and item.version != body.expected_version:
                 raise VersionConflict('Item changed', 'version_conflict')
             source = item.holder
-            if role == 'player':
-                loot = session.get(Loot, source) if source.startswith('loot/') else None
-                owner = session.get(Character, source) if source.startswith('character/') else None
-                mine = owner is not None and owner.owner_sub == principal['sub']
-                if not (source == 'party' or mine or loot is not None and loot.status == 'found'):
-                    # Déjà pris par un autre : la réclamation perdante est refusée, rien n'est dupliqué.
-                    raise VersionConflict('Item already taken', 'item_taken')
             if source == body.to:
                 raise VersionConflict('Item already there', 'version_conflict')
             if quantity > item.quantity:
@@ -528,19 +567,34 @@ class PartyInventory:
                 session.refresh(existing)
             return {'purse': self._stash(session, campaign_ref).purse, 'movement': self.movement_view(existing, role)}
 
-    def carrier(self, principal, campaign_ref, body: Carrier, request_id):
-        """Porteur du sac commun (BU-3) : sa charge compte le poids du sac."""
+    def carrier(self, principal, campaign_ref, body: Carrier, request_id, lang='en'):
+        """Porteur du sac commun (BU-3) : sa charge compte le poids du sac. Un joueur désigne son propre personnage
+        ou une monture du SRD ; une capacité saisie à la main est réservée au MJ."""
         role = self._write_role(principal, campaign_ref, request_id)
+        if body.kind == 'mount' and body.ref is None and role == 'player':
+            raise PermissionError('Forbidden')
         sha = digest(body.model_dump(mode='json'))
+        mount = None
+        if body.kind == 'mount' and body.ref is not None:
+            typ, slug = body.ref.removeprefix('rules:').split('/')
+            entity = self.catalog.get(self._edition(campaign_ref), lang, typ=typ, slug=slug,
+                                      request_id=request_id)['data']
+            capacity = (entity.get('data') or {}).get('carrying_capacity_lb')
+            if not isinstance(capacity, (int, float)):
+                raise ValueError('Not a mount')
+            name = entity.get('name')
+            name = (name.get(lang) or name.get('en')) if isinstance(name, dict) else name
+            mount = {'kind': 'mount', 'ref': body.ref, 'name': body.name or name or slug,
+                     'carrying_capacity_lb': capacity}
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
             if existing is None:
                 if body.kind == 'character':
-                    character = self._own(session, principal, role if role != 'player' else 'gm', campaign_ref,
-                                          body.character_id)
+                    character = self._own(session, principal, role, campaign_ref, body.character_id)
                     carrier = {'kind': 'character', 'character_id': character.id, 'name': character.name}
                 elif body.kind == 'mount':
-                    carrier = {'kind': 'mount', 'name': body.name, 'carrying_capacity_lb': body.carrying_capacity_lb}
+                    carrier = mount or {'kind': 'mount', 'name': body.name,
+                                        'carrying_capacity_lb': body.carrying_capacity_lb}
                 else:
                     carrier = None
                 stash = self._stash(session, campaign_ref)
@@ -558,11 +612,15 @@ class PartyInventory:
         item = session.get(PartyItem, item_id)
         if item is None or item.campaign_ref != campaign_ref:
             raise LookupError('Not found')
-        if role == 'player' and item.holder.startswith('loot/') and session.get(Loot, item.holder).status == 'prepared':
-            raise LookupError('Not found')
+        if role == 'player' and item.holder.startswith('loot/'):
+            loot = session.get(Loot, item.holder)
+            if loot is None or loot.status == 'prepared':
+                raise LookupError('Not found')
         return item
 
     def identify(self, principal, campaign_ref, item_id, body: Identify, request_id, sheet):
+        """Un joueur identifie un objet que tient son personnage ou qui est dans le sac commun : par le sort
+        (préparé, emplacement dépensé ou rituel) ou un test d'Arcanes ; l'étude et le marchand passent par le MJ."""
         role = self._write_role(principal, campaign_ref, request_id)
         if body.gm_confirmed and role == 'player':
             raise PermissionError('Forbidden')
@@ -574,9 +632,11 @@ class PartyInventory:
                 return {'identified': item.identified, 'item': self.item_view(item, role, {})}
             character = (self._own(session, principal, role, campaign_ref, body.character_id)
                          if body.character_id or role == 'player' else None)
+            if role == 'player' and item.holder not in ('party', character.id):
+                raise PermissionError('Forbidden')
             if item.identified:
                 return {'identified': True, 'item': self.item_view(item, role, {})}
-        result = None
+        slot = None
         if not body.gm_confirmed:
             creatures = []
             if character is not None:
@@ -584,11 +644,20 @@ class PartyInventory:
                 creatures.append(creature)
             else:
                 edition = self._edition(campaign_ref)
+            # Les faits de l'étude (repos court, contact) ne sont attestés que par le MJ.
+            facts = {} if role == 'player' else body.facts
             action = {'kind': 'identify_item', 'method': body.method,
                       'rarity': item.properties.get('rarity') if isinstance(item.properties.get('rarity'), str) else None,
-                      'facts': body.facts}
+                      'facts': facts}
             if character is not None:
                 action['user'] = character.id
+            if role == 'player' and body.method == 'spell':
+                if 'spell/identify' not in creatures[0].get('prepared_spells', []):
+                    raise PermissionError('Identify is not prepared')
+                if not body.ritual:
+                    if body.expected_version is None:
+                        raise ValueError('Casting with a spell slot needs the sheet expected_version')
+                    slot = [{'brick': 'resource.spend', 'resource': 'spell_slot', 'slot_level': 1}]
             dc = body.dc if role != 'player' else None
             dc = dc or item.properties.get('identify_dc')
             if type(dc) is int:
@@ -602,9 +671,14 @@ class PartyInventory:
                             if effect['brick'] == 'outcome.identification'), None)
             if outcome is None or not outcome['identified']:
                 return self._pending(result, role)
+        if slot:
+            # Emplacement dépensé sur la fiche, idempotent par operation_id : un renvoi ne le dépense pas deux fois.
+            sheet.apply(character.id, slot, body.operation_id, body.expected_version)
         with self.lock, Session(self.engine) as session:
+            item = session.get(PartyItem, item_id)
+            if item is None:
+                raise LookupError('Not found')
             if self._replay(session, campaign_ref, body.operation_id, sha) is None:
-                item = session.get(PartyItem, item_id)
                 if not item.identified:
                     item.identified = True
                     item.identified_by = character.id if character is not None else principal['sub']
@@ -614,9 +688,9 @@ class PartyInventory:
                     session.add(item)
                 self._log(session, campaign_ref, body, sha, principal, role, 'identify', item_id=item.id,
                           item_name=item.name, character_id=character.id if character is not None else None,
-                          detail={'method': body.method, 'gm_confirmed': body.gm_confirmed})
+                          detail={'method': body.method, 'gm_confirmed': body.gm_confirmed, 'ritual': body.ritual})
                 session.commit()
-            item = session.get(PartyItem, item_id)
+                session.refresh(item)
             return {'identified': True, 'item': self.item_view(item, role, {})}
 
     @staticmethod
@@ -638,26 +712,28 @@ class PartyInventory:
             raise ValueError('No character to read the rules edition from')
         return party[0].edition_id
 
+    @staticmethod
+    def _on_use(item):
+        on_use = item.properties.get('on_use') if isinstance(item.properties.get('on_use'), dict) else {}
+        effects = on_use.get('effects') if isinstance(on_use.get('effects'), list) else []
+        return effects, bool(on_use.get('consumable'))
+
     def use(self, principal, campaign_ref, item_id, body: Use, request_id, sheet):
-        """Utiliser un objet, même inconnu (BU-14) : ses effets cachés s'appliquent à la fiche sans être montrés."""
+        """Utiliser un objet, même inconnu (BU-14) : ses effets cachés s'appliquent à la fiche sans être montrés.
+        L'objet est réservé (consommé, mouvement noté) sous le verrou avant que la fiche change : deux usages
+        concurrents d'une même dose ne s'appliquent jamais deux fois. Les effets de la fiche sont idempotents
+        par operation_id : un renvoi les rejoue sans les doubler."""
         role = self._write_role(principal, campaign_ref, request_id)
         sha = digest({'item': item_id, **body.model_dump(mode='json')})
-        with Session(self.engine) as session:
-            existing = self._replay(session, campaign_ref, body.operation_id, sha)
-            if existing is not None:
-                return {'used': True, 'movement': self.movement_view(existing, role)}
-            item = self._held(session, campaign_ref, item_id, role)
-            character = self._own(session, principal, role, campaign_ref, body.character_id)
-            if item.holder != character.id:
-                raise VersionConflict('The character does not hold this item', 'version_conflict')
-            effects = item.properties.get('on_use', {}).get('effects', []) if isinstance(
-                item.properties.get('on_use'), dict) else []
-            consumable = bool((item.properties.get('on_use') or {}).get('consumable')) if effects else False
-        applied = sheet.apply(character.id, effects, body.operation_id, body.expected_version) if effects else None
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
             if existing is None:
-                item = session.get(PartyItem, item_id)
+                item = self._held(session, campaign_ref, item_id, role)
+                character = self._own(session, principal, role, campaign_ref, body.character_id)
+                if item.holder != character.id:
+                    raise VersionConflict('The character does not hold this item', 'item_taken')
+                effects, consumable = self._on_use(item)
+                before = item.model_dump(mode='json')
                 if consumable:
                     item.quantity -= 1
                     item.version += 1
@@ -668,9 +744,37 @@ class PartyInventory:
                 existing = self._log(session, campaign_ref, body, sha, principal, role, 'use', item_id=item_id,
                                      item_name=item.name, quantity=1, from_holder=character.id,
                                      character_id=character.id,
-                                     detail={'effects': effects, 'consumed': consumable})
+                                     detail={'effects': effects, 'consumed': consumable,
+                                             'restore': before if consumable else None})
                 session.commit()
                 session.refresh(existing)
-            return {'used': True, 'movement': self.movement_view(existing, role),
-                    'character': {'version': applied['version'], 'state': applied.get('state')} if applied else None,
-                    'effects_applied': bool(effects)}
+            effects = existing.detail.get('effects') or []
+        try:
+            applied = sheet.apply(existing.character_id, effects, body.operation_id, body.expected_version) \
+                if effects else None
+        except Exception:
+            self._undo_use(campaign_ref, existing.id)
+            raise
+        return {'used': True, 'movement': self.movement_view(existing, role),
+                'character': {'version': applied['version'], 'state': applied.get('state')} if applied else None,
+                'effects_applied': bool(effects)}
+
+    def _undo_use(self, campaign_ref, movement_id):
+        """La fiche a refusé les effets (version, état) : l'objet revient tel quel et le mouvement est retiré."""
+        with self.lock, Session(self.engine) as session:
+            movement = session.get(InventoryMovement, movement_id)
+            if movement is None:
+                return
+            restore = movement.detail.get('restore')
+            if restore:
+                item = session.get(PartyItem, restore['id'])
+                if item is None:
+                    at = restore.get('identified_at')
+                    session.add(PartyItem(**{**restore, 'quantity': 1,
+                                             'identified_at': datetime.fromisoformat(at) if at else None}))
+                else:
+                    item.quantity += 1
+                    item.version += 1
+                    session.add(item)
+            session.delete(movement)
+            session.commit()
