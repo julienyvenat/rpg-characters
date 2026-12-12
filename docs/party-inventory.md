@@ -69,7 +69,7 @@ Le commerce (lots 2, 4, 5) n'est pas couvert ici ; l'écran de partage (lot 1) e
 | Préparer un butin | non (403) | oui | oui | non (403) |
 | Révéler un butin préparé | non (403) | oui | oui | oui |
 | Partager un butin trouvé, prendre, déposer | oui (son personnage) | oui | oui | oui |
-| Caisse commune | oui | oui | oui | oui |
+| Caisse commune | oui | oui | oui | verser une part à un personnage (montant négatif, `character_id`) |
 | Porteur du sac | son personnage ou une monture du SRD | oui | oui | non (403) |
 | Identifier | objet de son personnage ou du sac | oui, et `gm_confirmed` | oui, et `gm_confirmed` | non (403) |
 | Utiliser un objet | oui (objet que son personnage tient) | oui | oui | non (403) |

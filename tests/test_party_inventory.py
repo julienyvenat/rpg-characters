@@ -269,6 +269,8 @@ def test_table_shares_a_loot_for_the_gm_but_prepares_nothing(party):
     assert paid['purse']['gp'] == 5
     seen = view(client, player(token))
     assert [item['name'] for item in seen['stash']['items']] == ['Corde']
+    post(client, table, '/purse', 403, currency='gp', amount=5, character_id=carol)  # elle ne fait que verser
+    post(client, table, '/purse', 403, currency='gp', amount=-1)
     post(client, table, '/loot', 403, title='Triche')
     response = client.post(BASE + '/party-items/' + rope['id'].split('/')[1] + '/identification', headers=table,
                            json={'operation_id': str(uuid4()), 'method': 'merchant', 'gm_confirmed': True})

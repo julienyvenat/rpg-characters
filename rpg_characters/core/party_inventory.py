@@ -555,6 +555,8 @@ class PartyInventory:
     def purse(self, principal, campaign_ref, body: PurseChange, request_id):
         """Caisse commune (BU-2) : un montant par monnaie, jamais négatif."""
         role = self._write_role(principal, campaign_ref, request_id, table=True)
+        if principal['sub'] == 'service/table' and (body.amount > 0 or not body.character_id):
+            raise PermissionError('Forbidden')  # la table ne fait que verser une part de butin à un personnage
         sha = digest(body.model_dump(mode='json'))
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
