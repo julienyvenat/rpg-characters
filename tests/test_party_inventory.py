@@ -107,7 +107,7 @@ def party(identity, progression_snapshot):
     rules = FakeInventoryRules()
     app = create_app(settings, rules_transport=Transport(progression_snapshot), access_gateway=access,
                      experience_rules=FakeExperienceRules(), inventory_rules=rules)
-    for sub, role in (('user/alice', 'player'), ('user/bob', 'gm'), ('service/gm-agents', 'gm'),
+    for sub, role in (('user/alice', 'player'), ('user/bob', 'gm'), ('service/gm-agents', 'gm'), ('service/table', 'gm'),
                       ('user/carol', 'player')):
         access.roles[sub, CAMPAIGN] = role
     store = app.state.characters
@@ -251,6 +251,31 @@ def test_concurrent_claims_never_lose_or_duplicate_an_item(party):
     first = client.post(BASE + '/inventory/moves', headers=player(token), json=body).json()
     assert client.post(BASE + '/inventory/moves', headers=player(token), json=body).json() == first
     assert [item['quantity'] for item in view(client, gm(token))['loots'][1]['items']] == [1]
+
+
+def test_table_shares_a_loot_for_the_gm_but_prepares_nothing(party):
+    """Lot 1 (rpg-table) : la table révèle un butin, attribue ce que les joueurs ont réclamé, partage le reste et
+    verse les parts égales depuis la caisse, au nom du MJ. Elle ne prépare ni n'identifie rien."""
+    client, token, rules, (alice, carol) = party
+    table = gm(token, 'service/table', 'service')
+    prepared = loot(client, token, status='prepared', coins={'gp': 10}, items=[{'name': 'Anneau'}, {'name': 'Corde'}])
+    ident = prepared['id'].split('/')[1]
+    post(client, table, '/loot/' + ident + '/found')
+    ring, rope = prepared['items']
+    move = post(client, table, '/inventory/moves', item_id=ring['id'], to=alice)
+    assert move['movement']['actor_role'] == 'agent' and move['movement']['character_id'] == alice
+    post(client, table, '/loot/' + ident + '/share')
+    paid = post(client, table, '/purse', currency='gp', amount=-5, reason='Part du butin', character_id=carol)
+    assert paid['purse']['gp'] == 5
+    seen = view(client, player(token))
+    assert [item['name'] for item in seen['stash']['items']] == ['Corde']
+    post(client, table, '/loot', 403, title='Triche')
+    response = client.post(BASE + '/party-items/' + rope['id'].split('/')[1] + '/identification', headers=table,
+                           json={'operation_id': str(uuid4()), 'method': 'merchant', 'gm_confirmed': True})
+    assert response.status_code == 403
+    # Hors de ses campagnes, la table ne voit rien.
+    other = headers(token, sub='service/table', token_use='service', roles=['service'], campaigns={})
+    post(client, other, '/inventory/moves', 404, item_id=rope['id'], to=alice)
 
 
 def test_encumbrance_warns_before_exceeding_and_applies_its_effects(party):

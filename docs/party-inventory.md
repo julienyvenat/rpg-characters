@@ -1,7 +1,7 @@
 # Butin et inventaire de groupe (lots 0 et 3)
 
 CDC « Butin, inventaire de groupe et commerce » v1.0 (validé le 02/12/2026), exigences BU-1 à BU-3, BU-10 à BU-14.
-Le commerce (lots 1, 2, 4, 5) n'est pas couvert ici.
+Le commerce (lots 2, 4, 5) n'est pas couvert ici ; l'écran de partage (lot 1) est dans rpg-table.
 
 ## Sources de vérité
 
@@ -63,15 +63,21 @@ Le commerce (lots 1, 2, 4, 5) n'est pas couvert ici.
 
 ## Rôles
 
-| Action | Joueur | MJ humain | MJ IA (service) |
-|---|---|---|---|
-| Lire sac, caisse, butins trouvés, journal | oui (filtré) | oui (tout) | oui (tout) |
-| Préparer ou révéler un butin | non (403) | oui | oui |
-| Partager un butin trouvé, prendre, déposer | oui (son personnage) | oui | oui |
-| Caisse commune | oui | oui | oui |
-| Porteur du sac | son personnage ou une monture du SRD | oui | oui |
-| Identifier | objet de son personnage ou du sac | oui, et `gm_confirmed` | oui, et `gm_confirmed` |
-| Utiliser un objet | oui (objet que son personnage tient) | oui | oui |
+| Action | Joueur | MJ humain | MJ IA (service) | Table (service) |
+|---|---|---|---|---|
+| Lire sac, caisse, butins trouvés, journal | oui (filtré) | oui (tout) | oui (tout) | oui (tout) |
+| Préparer un butin | non (403) | oui | oui | non (403) |
+| Révéler un butin préparé | non (403) | oui | oui | oui |
+| Partager un butin trouvé, prendre, déposer | oui (son personnage) | oui | oui | oui |
+| Caisse commune | oui | oui | oui | oui |
+| Porteur du sac | son personnage ou une monture du SRD | oui | oui | non (403) |
+| Identifier | objet de son personnage ou du sac | oui, et `gm_confirmed` | oui, et `gm_confirmed` | non (403) |
+| Utiliser un objet | oui (objet que son personnage tient) | oui | oui | non (403) |
+
+La table (`service/table`, jeton de service MJ de la campagne, portée `characters:state`) mène l'écran de partage du
+butin (rpg-table, lot 1) : elle révèle le butin, attribue ce que les joueurs ont réclamé (dé en cas de conflit, BU-6),
+partage le reste et verse les parts égales depuis la caisse (BU-5). Le journal note `actor_role = agent` et le
+personnage concerné.
 
 ## REST
 
