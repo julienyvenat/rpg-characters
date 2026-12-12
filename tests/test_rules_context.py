@@ -105,6 +105,10 @@ def test_rules_context_gives_the_darkvision_of_the_species(api):
         session.commit()
     context = client.get(f'/api/v1/characters/{ident}/rules-context', headers=headers(token)).json()
     assert context['creature']['darkvision_ft'] == 60
+    # Passive Perception: 10 + the Perception check bonus the sheet already computes (MV-23).
+    bonus = client.get(f'/api/v1/characters/{ident}/check-bonus', params={'check': 'skill/perception'},
+                       headers=headers(token)).json()['bonus']
+    assert context['creature']['passive_perception'] == 10 + bonus
 
 
 def test_rules_effects_spend_slots_and_consume_items_only_when_confirmed(api):
