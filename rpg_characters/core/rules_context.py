@@ -126,6 +126,9 @@ def rules_context(character, snapshot, resolution):
     creature['skill_expertise'] = sorted(progression.get('expertise', []))
     if type(derived.get('total_level')) is int:
         creature['level'] = derived['total_level']
+    # Species, for the carrying capacity (CDC Butin, BU-10: a Goliath counts one size larger).
+    if isinstance(progression.get('species_ref'), str):
+        creature['species'] = progression['species_ref']
     # Darkvision of the species, as the engine's catalogue gives it (CDC Murs, portes, vision et éclairage, MV-15).
     darkvision = ((resolution['data'].get('light') or {}).get('species_darkvision_ft') or {}).get(progression.get('species_ref'))
     if type(darkvision) is int:
@@ -158,6 +161,21 @@ def rules_context(character, snapshot, resolution):
         unavailable['state'] = 'game_state_not_initialized'
     # Conditions, concentration, free hands and position are held by the table (RM-2).
     return deepcopy(value)
+
+
+def inventory_weight(character, snapshot):
+    """Weight in pounds of the sheet's own inventory, from the pinned catalogue (CDC Butin, BU-10); unknown weights
+    count for nothing."""
+    entities = snapshot['data']['mechanics']['entities']
+    total = 0
+    for slot in (character.state or {}).get('inventory', []):
+        ref = slot['ref']
+        if ref.startswith('codex:item/'):
+            ref = ((slot.get('codex_item') or {}).get('rules_ref') or '').removeprefix('rules:')
+        weight = (entities.get(ref, {}).get('data') or {}).get('weight_lb')
+        if isinstance(weight, (int, float)):
+            total += weight * slot['quantity']
+    return round(total, 2)
 
 
 def inventory_slot(state, item_id):
