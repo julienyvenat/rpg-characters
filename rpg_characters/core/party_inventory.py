@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import Field, model_validator
+from rpg_kit.identity import require_scope
 from sqlalchemy import Column, JSON, UniqueConstraint
 from sqlmodel import SQLModel, Field as SQLField, Session, select
 
@@ -209,8 +210,16 @@ class PartyInventory:
     def _read_role(self, principal, campaign_ref, request_id):
         return self.experience.role(principal, campaign_ref, request_id, 'characters:read')
 
-    def _write_role(self, principal, campaign_ref, request_id, gm=False):
-        role = self.experience.role(principal, campaign_ref, request_id, 'characters:state')
+    def _write_role(self, principal, campaign_ref, request_id, gm=False, table=False):
+        if table and principal['token_use'] == 'service' and principal['sub'] == 'service/table':
+            # La table partage un butin au nom du MJ (lot 1) : révéler, attribuer, partager, verser les parts.
+            require_scope(principal, 'characters:state')
+            if (principal['campaigns'].get(campaign_ref) != 'gm'
+                    or self.experience.access.check(principal, campaign_ref, request_id) != 'gm'):
+                raise LookupError('Not found')
+            role = 'agent'
+        else:
+            role = self.experience.role(principal, campaign_ref, request_id, 'characters:state')
         if self.experience.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
         if gm and role == 'player':
@@ -363,7 +372,7 @@ class PartyInventory:
 
     def loot_status(self, principal, campaign_ref, loot_id, status, body: Operation, request_id):
         """`found` : le MJ révèle un butin préparé. `shared` : tout ce qui reste va au sac commun et à la caisse."""
-        role = self._write_role(principal, campaign_ref, request_id, gm=status == 'found')
+        role = self._write_role(principal, campaign_ref, request_id, gm=status == 'found', table=True)
         sha = digest({'loot': loot_id, 'status': status, **body.model_dump(mode='json')})
         with self.lock, Session(self.engine) as session:
             loot = session.get(Loot, loot_id)
@@ -479,7 +488,7 @@ class PartyInventory:
     def move(self, principal, campaign_ref, body: Move, request_id, sheet):
         """Prendre, déposer ou donner un objet. Un joueur prend dans le sac commun ou un butin trouvé, et ne
         déplace que vers le sac commun ou son personnage ; le MJ déplace tout."""
-        role = self._write_role(principal, campaign_ref, request_id)
+        role = self._write_role(principal, campaign_ref, request_id, table=True)
         sha = digest(body.model_dump(mode='json', exclude={'confirm_over_capacity'}))
         with Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
@@ -545,7 +554,9 @@ class PartyInventory:
 
     def purse(self, principal, campaign_ref, body: PurseChange, request_id):
         """Caisse commune (BU-2) : un montant par monnaie, jamais négatif."""
-        role = self._write_role(principal, campaign_ref, request_id)
+        role = self._write_role(principal, campaign_ref, request_id, table=True)
+        if principal['sub'] == 'service/table' and (body.amount > 0 or not body.character_id):
+            raise PermissionError('Forbidden')  # la table ne fait que verser une part de butin à un personnage
         sha = digest(body.model_dump(mode='json'))
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
