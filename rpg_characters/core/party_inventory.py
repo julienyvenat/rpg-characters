@@ -1,5 +1,5 @@
-"""Butin et inventaire de groupe, lots 0 et 3 (CDC Butin BU-1 à BU-3, BU-10 à BU-14) : sac commun, caisse commune,
-butins, objets inconnus, identification et journal des mouvements.
+"""Butin et inventaire de groupe, lots 0, 3 et 4 (CDC Butin BU-1 à BU-3, BU-10 à BU-16) : sac commun, caisse commune,
+bourses des personnages, butins, objets inconnus, identification, achats et ventes chez un marchand, journal.
 
 Poids et prix d'un objet du SRD, capacité de charge, paliers d'encombrement et identification viennent du moteur de
 règles (actions `encumbrance` et `identify_item`, paquet 1.6.0) ; rien n'est recopié ici. Les propriétés d'un objet
@@ -64,6 +64,13 @@ class PartyStash(SQLModel, table=True):
     purse: dict = SQLField(default_factory=dict, sa_column=Column(JSON, nullable=False))
 
 
+class CharacterPurse(SQLModel, table=True):
+    # Bourse d'un personnage pendant la partie (lot 4) : partant de sa richesse de départ, elle reçoit sa part de la
+    # caisse commune et paie ses achats.
+    character_id: str = SQLField(primary_key=True)
+    purse: dict = SQLField(default_factory=dict, sa_column=Column(JSON, nullable=False))
+
+
 class Loot(SQLModel, table=True):
     id: str = SQLField(primary_key=True)
     campaign_ref: str = SQLField(index=True)
@@ -80,7 +87,7 @@ class InventoryMovement(SQLModel, table=True):
     campaign_ref: str = SQLField(index=True)
     operation_id: str
     request_sha256: str
-    kind: str  # loot_prepared | loot_found | loot_shared | move | purse | carrier | identify | use
+    kind: str  # loot_prepared | loot_found | loot_shared | move | purse | carrier | identify | use | buy | sell
     item_id: str | None = None
     item_name: str | None = None
     quantity: int | None = None
@@ -146,11 +153,42 @@ class PurseChange(Operation):
     amount: int = Field(ge=-10_000_000, le=10_000_000)
     reason: str = Field(default='', max_length=300)
     character_id: str | None = Field(default=None, pattern=CHARACTER)
+    # Lot 4 : l'argent passe entre la caisse et la bourse du personnage (part versée, dépôt). Sans lui, character_id
+    # dit seulement pour qui la caisse paie (l'auberge…), comme avant.
+    transfer: bool = False
 
     @model_validator(mode='after')
     def nonzero(self):
         if self.amount == 0:
             raise ValueError('Amount must not be zero')
+        if self.transfer and self.character_id is None:
+            raise ValueError('A transfer needs the character')
+        return self
+
+
+class Trade(Operation):
+    """Achat ou vente chez un marchand (BU-16), au prix déjà fixé par la table (moteur de règles, marchandage, MJ)."""
+    side: Literal['buy', 'sell']
+    # Qui paie ou encaisse : la caisse commune (party) ou la bourse d'un personnage.
+    payer: str = Field(pattern=HOLDER)
+    price_cp: int = Field(ge=0, le=1_000_000_000)
+    merchant: str = Field(min_length=1, max_length=200)
+    merchant_ref: str | None = Field(default=None, pattern=SOURCE, max_length=200)
+    # Achat : l'objet acheté et qui le reçoit (par défaut celui qui paie). Vente : l'objet du groupe vendu.
+    item: NewItem | None = None
+    to: str | None = Field(default=None, pattern=HOLDER)
+    item_id: str | None = Field(default=None, pattern=r'^party-item/[0-9a-f-]{36}$')
+    quantity: int | None = Field(default=None, ge=1, le=10_000)
+    # Vente : qui tient l'objet d'après l'appelant ; s'il a bougé entre-temps, 409 item_taken et rien n'est vendu.
+    from_holder: str | None = Field(default=None, pattern=HOLDER)
+    character_id: str | None = Field(default=None, pattern=CHARACTER)
+
+    @model_validator(mode='after')
+    def complete(self):
+        if self.side == 'buy' and (self.item is None or self.item_id is not None or self.from_holder is not None):
+            raise ValueError('A purchase needs the bought item')
+        if self.side == 'sell' and (self.item_id is None or self.item is not None or self.to is not None):
+            raise ValueError('A sale needs the sold party item')
         return self
 
 
@@ -204,7 +242,7 @@ class PartyInventory:
         self.engine, self.experience, self.rules, self.catalog = engine, experience, rules, catalog
         self.lock = Lock()
         SQLModel.metadata.create_all(engine, tables=[PartyItem.__table__, PartyStash.__table__, Loot.__table__,
-                                                     InventoryMovement.__table__])
+                                                     InventoryMovement.__table__, CharacterPurse.__table__])
 
     # ---- rôles ----
     def _read_role(self, principal, campaign_ref, request_id):
@@ -272,6 +310,7 @@ class PartyInventory:
             prepared = {loot.id for loot in session.exec(select(Loot).where(Loot.campaign_ref == campaign_ref,
                                                                             Loot.status == 'prepared')).all()}
             secret = prepared | {item.id for item in everything if item.holder in prepared}
+            purses = {cid: self._purse(session, cid) for cid in party_ids}
             statement = select(InventoryMovement).where(InventoryMovement.campaign_ref == campaign_ref)
             movements = session.exec(statement.order_by(InventoryMovement.created_at.desc()).limit(100)).all()
         by_holder = {}
@@ -283,8 +322,8 @@ class PartyInventory:
                       'weight_lb': round(sum((item.weight_lb or 0) * item.quantity for item in items
                                              if item.holder == 'party'), 2)},
             'purse': stash.purse,
-            'characters': [{'id': cid, 'name': name, 'items': by_holder.get(cid, [])} for cid, name in names.items()
-                           if role != 'player' or cid in party_ids],
+            'characters': [{'id': cid, 'name': name, 'items': by_holder.get(cid, []), 'purse': purses.get(cid, {})}
+                           for cid, name in names.items() if role != 'player' or cid in party_ids],
             'loots': [{**loot.model_dump(mode='json', exclude={'campaign_ref'}), 'items': by_holder.get(loot.id, [])}
                       for loot in loots],
             # Un butin préparé reste caché aux joueurs, jusque dans le journal.
@@ -561,22 +600,147 @@ class PartyInventory:
         with self.lock, Session(self.engine) as session:
             existing = self._replay(session, campaign_ref, body.operation_id, sha)
             if existing is None:
+                stash = self._stash(session, campaign_ref)
+                stash.purse = self._credit(stash.purse, {body.currency: body.amount})
+                session.add(stash)
                 if body.character_id:
                     self._own(session, principal, role, campaign_ref, body.character_id)
-                stash = self._stash(session, campaign_ref)
-                purse = dict(stash.purse)
-                total = purse.get(body.currency, 0) + body.amount
-                if total < 0:
-                    raise VersionConflict('Not enough money', 'insufficient_funds')
-                purse[body.currency] = total
-                stash.purse = purse
-                session.add(stash)
+                if body.transfer:
+                    # Le personnage reçoit ce qu'il prend dans la caisse et paie ce qu'il y dépose (lot 4).
+                    self._set_purse(session, body.character_id,
+                                    self._credit(self._purse(session, body.character_id), {body.currency: -body.amount}))
                 existing = self._log(session, campaign_ref, body, sha, principal, role, 'purse',
                                      currency=body.currency, amount=body.amount, character_id=body.character_id,
-                                     detail={'reason': body.reason})
+                                     detail={'reason': body.reason, **({'transfer': True} if body.transfer else {})})
                 session.commit()
                 session.refresh(existing)
             return {'purse': self._stash(session, campaign_ref).purse, 'movement': self.movement_view(existing, role)}
+
+    # ---- bourses et commerce (lot 4, BU-16) ----
+    @staticmethod
+    def _credit(purse, change):
+        """Ajoute ou retire des pièces ; jamais sous zéro (409 insufficient_funds)."""
+        purse = dict(purse)
+        for currency, amount in change.items():
+            total = purse.get(currency, 0) + amount
+            if total < 0:
+                raise VersionConflict('Not enough money', 'insufficient_funds')
+            purse[currency] = total
+        return purse
+
+    @staticmethod
+    def _purse(session, character_id):
+        row = session.get(CharacterPurse, character_id)
+        if row is not None:
+            return dict(row.purse)
+        # Pas encore de mouvement : la richesse de départ de la création, découpée comme sur la fiche.
+        character = session.get(Character, character_id)
+        cp = ((character.data.get('creation') or {}).get('equipment') or {}).get('currency_cp') if character else None
+        coins = {'gp': cp // 100, 'sp': cp % 100 // 10, 'cp': cp % 10} if isinstance(cp, int) else {}
+        return {currency: amount for currency, amount in coins.items() if amount}
+
+    @staticmethod
+    def _set_purse(session, character_id, purse):
+        row = session.get(CharacterPurse, character_id) or CharacterPurse(character_id=character_id)
+        row.purse = purse
+        session.add(row)
+
+    def _wallet(self, session, campaign_ref, payer):
+        return dict(self._stash(session, campaign_ref).purse) if payer == 'party' else self._purse(session, payer)
+
+    def _pay(self, session, campaign_ref, payer, change):
+        if payer == 'party':
+            stash = self._stash(session, campaign_ref)
+            stash.purse = self._credit(stash.purse, change)
+            session.add(stash)
+        else:
+            self._set_purse(session, payer, self._credit(self._purse(session, payer), change))
+
+    def trade(self, principal, campaign_ref, body: Trade, request_id, lang='en'):
+        """Achat ou vente chez un marchand (BU-16), au prix fixé par la table ou le MJ. Les pièces à donner ou à
+        recevoir viennent du moteur de règles (`trade_payment`). Bourse, objet et journal changent ensemble sous le
+        verrou, idempotents par operation_id : ni objet ni pièce n'est perdu ou dupliqué. Si la bourse a changé
+        entre le calcul et l'écriture, 409 version_conflict et rien ne bouge (la table renvoie)."""
+        role = self._write_role(principal, campaign_ref, request_id, gm=True, table=True)
+        sha = digest(body.model_dump(mode='json'))
+        to = body.to or body.payer
+        with Session(self.engine) as session:
+            existing = self._replay(session, campaign_ref, body.operation_id, sha)
+            if existing is not None:
+                return self._receipt(session, campaign_ref, existing, role)
+            for holder in {body.payer, to, body.character_id} - {None, 'party'}:
+                self._own(session, principal, role, campaign_ref, holder)
+            if body.side == 'sell':
+                item = self._held(session, campaign_ref, body.item_id, role)
+                if (item.holder.startswith('loot/') or (body.quantity or item.quantity) > item.quantity
+                        or body.from_holder not in (None, item.holder)):
+                    raise VersionConflict('Item not held by the party', 'item_taken')
+            wallet = self._wallet(session, campaign_ref, body.payer)
+        edition = self._edition(campaign_ref)
+        bought = self._rules_item(edition, body.item, request_id, lang) if body.side == 'buy' and body.item.ref else {}
+        action = {'kind': 'trade_payment', 'side': body.side, 'price_cp': body.price_cp,
+                  **({'purse': wallet} if body.side == 'buy' else {})}
+        result = self.rules.resolve(edition, {'context': {'phase': 'out_of_combat',
+                                                          'creatures': [{'id': 'merchant', 'kind': 'npc'}]},
+                                              'action': action}, request_id)
+        payment = next((effect for effect in result.get('effects', [])
+                        if effect.get('brick') == 'outcome.trade_payment'), None)
+        if payment is None:
+            raise RulesError()
+        if not payment['affordable']:
+            raise VersionConflict('Not enough money', 'insufficient_funds')
+        with self.lock, Session(self.engine) as session:
+            existing = self._replay(session, campaign_ref, body.operation_id, sha)
+            if existing is not None:
+                return self._receipt(session, campaign_ref, existing, role)
+            if body.side == 'buy':
+                if self._wallet(session, campaign_ref, body.payer) != wallet:
+                    raise VersionConflict('Purse changed', 'version_conflict')
+                change = {currency: -amount for currency, amount in payment['pay'].items()}
+                for currency, amount in payment['change'].items():
+                    change[currency] = change.get(currency, 0) + amount
+                item = body.item
+                moved = PartyItem(id='party-item/' + str(uuid4()), campaign_ref=campaign_ref, holder=to,
+                                  name=bought.get('name') or item.name, description=item.description,
+                                  quantity=item.quantity, weight_lb=bought['weight_lb'] if item.ref else item.weight_lb,
+                                  price=bought['price'] if item.ref else item.price, ref=item.ref,
+                                  identified=item.identified, properties=item.properties)
+                session.add(moved)
+                source, quantity = None, item.quantity
+            else:
+                item = session.get(PartyItem, body.item_id)
+                quantity = body.quantity or (item.quantity if item else 0)
+                # Relu sous le verrou : déjà vendu, pris ou utilisé par un autre, la vente perdante est refusée.
+                if (item is None or item.holder.startswith('loot/') or quantity > item.quantity
+                        or body.from_holder not in (None, item.holder)):
+                    raise VersionConflict('Item not held by the party', 'item_taken')
+                change = dict(payment['change'])
+                source = item.holder
+                moved = item
+                if quantity < item.quantity:
+                    item.quantity -= quantity
+                    item.version += 1
+                    session.add(item)
+                else:
+                    session.delete(item)
+            self._pay(session, campaign_ref, body.payer, change)
+            movement = self._log(session, campaign_ref, body, sha, principal, role, body.side, item_id=moved.id,
+                                 item_name=moved.name, quantity=quantity, from_holder=source,
+                                 to_holder=to if body.side == 'buy' else None,
+                                 character_id=body.character_id or (body.payer if body.payer != 'party' else None),
+                                 amount=body.price_cp, currency='cp',
+                                 detail={'merchant': body.merchant, 'merchant_ref': body.merchant_ref,
+                                         'payer': body.payer, 'pay': payment['pay'], 'change': payment['change']})
+            session.commit()
+            session.refresh(movement)
+            return self._receipt(session, campaign_ref, movement, role)
+
+    def _receipt(self, session, campaign_ref, movement, role):
+        payer = movement.detail.get('payer')
+        item = session.get(PartyItem, movement.item_id) if movement.kind == 'buy' else None
+        return {'applied': True, 'movement': self.movement_view(movement, role),
+                'purse': self._wallet(session, campaign_ref, payer),
+                **({'item': self.item_view(item, role, {})} if item is not None else {})}
 
     def carrier(self, principal, campaign_ref, body: Carrier, request_id, lang='en'):
         """Porteur du sac commun (BU-3) : sa charge compte le poids du sac. Un joueur désigne son propre personnage

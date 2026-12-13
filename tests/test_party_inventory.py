@@ -80,6 +80,8 @@ class FakeInventoryRules:
                 effects.append({'brick': 'effect.speed', 'creature': creature['id'],
                                 **({'max': 5} if final == 'over_capacity' else {'set': 0})})
             return {'outcome': 'effects', 'effects': effects, 'catalog': {'version': '1.6.0', 'sha256': 'c' * 64}}
+        if action['kind'] == 'trade_payment':
+            return {'outcome': 'effects', 'effects': [payment(action)]}
         assert action['kind'] == 'identify_item'
         outcome = {'brick': 'outcome.identification', 'method': action['method'], 'user': action.get('user'),
                    'identified': True, 'curse_revealed': False}
@@ -98,6 +100,28 @@ class FakeInventoryRules:
                                                                'target': {'kind': 'dc', 'value': action['dc']}}]}
             outcome['identified'] = rolls[roll_id]['dice'][0] + 2 >= action['dc']
         return {'outcome': 'effects', 'effects': [outcome]}
+
+
+COINS = {'gp': 100, 'sp': 10, 'cp': 1}  # simulés comme le paquet 1.7.0 ; le vrai barème est testé dans rpg-rules
+
+
+def payment(action):
+    """Action trade_payment du moteur : petites pièces d'abord, monnaie rendue ; vente : le marchand paie."""
+    price, purse = action['price_cp'], {} if action['side'] == 'sell' else action['purse']
+    outcome = {'brick': 'outcome.trade_payment', 'price_cp': price, 'affordable': False, 'pay': {}, 'change': {}}
+    if action['side'] == 'buy' and sum(COINS[cur] * n for cur, n in purse.items()) < price:
+        return outcome
+    remaining, pay = price if action['side'] == 'buy' else -price, {}
+    for cur in sorted((cur for cur in purse if purse[cur] > 0), key=COINS.get):
+        if remaining <= 0:
+            break
+        pay[cur] = min(purse[cur], -(-remaining // COINS[cur]))
+        remaining -= pay[cur] * COINS[cur]
+    change, rest = {}, -remaining
+    for cur in ('gp', 'sp', 'cp'):
+        if rest >= COINS[cur]:
+            change[cur], rest = rest // COINS[cur], rest % COINS[cur]
+    return outcome | {'affordable': True, 'pay': pay, 'change': change}
 
 
 @pytest.fixture
@@ -529,3 +553,100 @@ def test_ai_gm_prepares_loot_and_rest_matches_mcp(party):
     assert rest['loots'][0]['status'] == 'found'
     mcp = payload(tool(client, 'get_party_inventory', {'campaign': 'first', 'lang': 'fr'}, player(token)))
     assert mcp == rest
+
+
+def purse_of(client, who, character):
+    return next(row['purse'] for row in view(client, who)['characters'] if row['id'] == character)
+
+
+def test_buy_and_sell_at_a_merchant_with_purse_and_journal(party):
+    """Lot 4 (BU-16, §13) : achat payé depuis la bourse d'un personnage ou la caisse, vente créditée ; le journal
+    retrace chaque achat et vente ; pas de perte ni de duplication d'objet ou d'argent."""
+    client, token, rules, (alice, carol) = party
+    table = gm(token, 'service/table', 'service')
+    start = purse_of(client, player(token), alice)  # richesse de départ de la création
+    loot(client, token, status='prepared', coins={'gp': 20})
+    shared = loot(client, token, coins={'gp': 20})
+    post(client, table, '/loot/' + shared['id'].split('/')[1] + '/share')
+    # La part versée par la table arrive dans la bourse du personnage.
+    before = view(client, gm(token))['purse']['gp']
+    post(client, table, '/purse', currency='gp', amount=-10, reason='Part du butin', character_id=alice, transfer=True)
+    assert purse_of(client, player(token), alice)['gp'] == start.get('gp', 0) + 10
+    # Sans transfert, character_id dit seulement pour qui la caisse paie (l'auberge) : la bourse ne bouge pas.
+    post(client, gm(token), '/purse', currency='gp', amount=-1, reason='Auberge', character_id=alice)
+    assert purse_of(client, player(token), alice)['gp'] == start.get('gp', 0) + 10
+    assert view(client, gm(token))['purse']['gp'] == before - 11
+    # Dépôt depuis la bourse : jamais plus que ce qu'elle contient.
+    post(client, player(token), '/purse', 409, currency='gp', amount=10**6, character_id=alice, transfer=True)
+    wallet = {**start, 'gp': start.get('gp', 0) + 10, 'sp': start.get('sp', 0)}
+    body = {'operation_id': str(uuid4()), 'side': 'buy', 'payer': alice, 'price_cp': 95, 'merchant': 'Brann le forgeron',
+            'merchant_ref': 'codex:merchant/brann', 'item': {'ref': 'rules:equipment/rope'}}
+    response = client.post(BASE + '/inventory/trades', headers=table, json=body)
+    assert response.status_code == 200, response.text
+    bought = response.json()
+    assert bought['item']['name'] == 'Rope' and bought['item']['holder'] == alice
+    assert bought['movement']['kind'] == 'buy' and bought['movement']['amount'] == 95
+    paid = [call['action'] for call in rules.calls if call['action']['kind'] == 'trade_payment'][-1]
+    assert paid['purse'] == {cur: n for cur, n in wallet.items() if n}
+    after = purse_of(client, player(token), alice)
+    assert sum(COINS[cur] * n for cur, n in after.items()) == sum(COINS[cur] * n for cur, n in wallet.items()) - 95
+    # Coupure réseau : le même achat renvoyé rend le même reçu, sans payer ni créer l'objet deux fois.
+    assert client.post(BASE + '/inventory/trades', headers=table, json=body).json() == bought
+    assert purse_of(client, gm(token), alice) == after
+    # Vente d'un objet du groupe depuis la caisse commune : l'objet disparaît, la caisse est créditée.
+    rope = bought['item']['id']
+    # L'objet n'est plus où l'appelant le croit (pris par un autre entre-temps) : rien n'est vendu.
+    post(client, gm(token), '/inventory/trades', 409, side='sell', payer='party', price_cp=55, merchant='Brann',
+         item_id=rope, from_holder='party')
+    sold = post(client, gm(token), '/inventory/trades', side='sell', payer='party', price_cp=55, merchant='Brann',
+                item_id=rope, character_id=alice, from_holder=alice)
+    assert sold['movement']['kind'] == 'sell' and sold['purse'] == {'gp': 9, 'sp': 5, 'cp': 5}
+    assert rope not in json.dumps(view(client, gm(token))['characters'])
+    post(client, gm(token), '/inventory/trades', 404, side='sell', payer='party', price_cp=55, merchant='Brann',
+         item_id=rope)  # déjà vendu : l'objet n'existe plus
+    # Bourse insuffisante : rien ne bouge.
+    post(client, table, '/inventory/trades', 409, side='buy', payer=carol, price_cp=10**8, merchant='Brann',
+         item={'name': 'Couronne', 'price': {'gp': 10**6}})
+    journal = view(client, player(token))['journal']
+    trades = [entry for entry in journal if entry['kind'] in ('buy', 'sell')]
+    assert [(entry['kind'], entry['item_name'], entry['amount']) for entry in trades] == [
+        ('sell', 'Rope', 55), ('buy', 'Rope', 95)]
+    assert 'detail' not in trades[0] and trades[1]['character_id'] == alice
+    # Un joueur ne fait pas d'échange lui-même : il passe par l'étal de la table ; la table ne prépare rien.
+    post(client, player(token), '/inventory/trades', 403, side='buy', payer=alice, price_cp=1, merchant='Brann',
+         item={'name': 'Pomme'})
+    mcp = payload(tool(client, 'trade_with_merchant', {
+        'campaign': 'first', 'operation_id': str(uuid4()), 'side': 'buy', 'payer': 'party', 'price_cp': 100,
+        'merchant': 'Brann', 'item': {'ref': 'rules:equipment/rope'}, 'to': 'party'}, gm(token, 'service/gm-agents', 'service')))
+    assert mcp['movement']['kind'] == 'buy' and mcp['purse']['gp'] == 8
+
+
+def test_concurrent_trades_never_spend_twice(party):
+    """§13 : deux achats simultanés que la bourse ne peut payer qu'une fois, deux ventes du même objet : un seul
+    réussit ; l'argent et les objets restent justes."""
+    client, token, rules, (alice, carol) = party
+    table = gm(token, 'service/table', 'service')
+    found = loot(client, token, coins={'gp': 3}, items=[{'name': 'Gemme', 'price': {'gp': 50}}])
+    post(client, table, '/loot/' + found['id'].split('/')[1] + '/share')
+
+    def buy(_):
+        return client.post(BASE + '/inventory/trades', headers=table, json={
+            'operation_id': str(uuid4()), 'side': 'buy', 'payer': 'party', 'price_cp': 200, 'merchant': 'Brann',
+            'item': {'name': 'Lanterne'}}).status_code
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(buy, range(4)))
+    assert statuses.count(200) == 1 and statuses.count(409) == 3
+    master = view(client, gm(token))
+    assert sum(COINS[cur] * n for cur, n in master['purse'].items()) == 100
+    gem = next(item for item in master['stash']['items'] if item['name'] == 'Gemme')
+
+    def sell(_):
+        return client.post(BASE + '/inventory/trades', headers=table, json={
+            'operation_id': str(uuid4()), 'side': 'sell', 'payer': 'party', 'price_cp': 5000, 'merchant': 'Brann',
+            'item_id': gem['id']}).status_code
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(sell, range(4)))
+    assert statuses.count(200) == 1
+    master = view(client, gm(token))
+    assert sum(COINS[cur] * n for cur, n in master['purse'].items()) == 5100
+    assert [item['name'] for item in master['stash']['items']] == ['Lanterne']
