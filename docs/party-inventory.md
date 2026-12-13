@@ -33,16 +33,17 @@ prix, marchandage, stock) sont dans rpg-table ; le marchand préparé est dans r
 - Prendre une partie d'une pile la scinde. Les écritures sont sérialisées et relisent l'objet dans la transaction
   qui écrit : de deux réclamations simultanées, une seule réussit ; rien n'est perdu ni dupliqué.
 - Partager un butin trouvé envoie ce qui reste au sac commun et les pièces à la caisse. La caisse ne descend
-  jamais sous zéro (409 `insufficient_funds`). Un mouvement de caisse avec `character_id` passe par la bourse du
-  personnage : ce qu'il prend (montant négatif, part de butin versée par la table comprise) y arrive, ce qu'il
-  dépose en sort (jamais sous zéro).
+  jamais sous zéro (409 `insufficient_funds`). `character_id` dit pour qui la caisse paie ; avec `transfer: true`,
+  l'argent passe par la bourse du personnage (lot 4) : ce qu'il prend (montant négatif, part de butin versée par la
+  table) y arrive, ce qu'il dépose en sort (jamais sous zéro).
 - Achat et vente chez un marchand (lot 4, BU-16) : `POST …/inventory/trades`, appelé par la table (étal), le MJ ou le
   MJ IA, au prix déjà fixé (`price_cp` : prix du moteur de règles, marchandé ou décidé par le marchand). `payer` est
   la caisse (`party`) ou la bourse d'un personnage. Les pièces données et la monnaie rendue viennent du moteur de
   règles (action `trade_payment`, paquet 1.7.0) ; bourse, objet et journal (`buy`, `sell` : objet, quantité, prix en
   pc, marchand, qui) changent ensemble sous le verrou, idempotents par `operation_id`. Un achat crée l'objet chez
   `to` (par défaut celui qui paie ; un objet du SRD prend nom, poids et prix du moteur). Une vente retire un objet du
-  sac commun ou d'un personnage (tout ou `quantity`) ; un objet déjà vendu répond 404. Bourse insuffisante : 409
+  sac commun ou d'un personnage (tout ou `quantity`) ; `from_holder` (qui le tient d'après l'appelant) : s'il a bougé
+  entre-temps, 409 `item_taken` ; un objet déjà vendu répond 404. Bourse insuffisante : 409
   `insufficient_funds` ; bourse changée entre le calcul et l'écriture : 409 `version_conflict`, rien ne bouge. Seuls
   les objets du groupe se vendent ici, pas l'équipement de départ de la fiche.
 - Charge (BU-10) : ce que la fiche porte (son inventaire, plus les objets du groupe qu'elle tient, plus le sac
@@ -83,7 +84,7 @@ prix, marchandage, stock) sont dans rpg-table ; le marchand préparé est dans r
 | Préparer un butin | non (403) | oui | oui | non (403) |
 | Révéler un butin préparé | non (403) | oui | oui | oui |
 | Partager un butin trouvé, prendre, déposer | oui (son personnage) | oui | oui | oui |
-| Caisse commune | oui | oui | oui | verser une part à un personnage (montant négatif, `character_id`) |
+| Caisse commune | oui | oui | oui | verser une part à un personnage (montant négatif, `character_id`, `transfer`) |
 | Porteur du sac | son personnage ou une monture du SRD | oui | oui | non (403) |
 | Identifier | objet de son personnage ou du sac | oui, et `gm_confirmed` | oui, et `gm_confirmed` | non (403) |
 | Utiliser un objet | oui (objet que son personnage tient) | oui | oui | non (403) |

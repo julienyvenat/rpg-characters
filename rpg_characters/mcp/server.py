@@ -342,19 +342,22 @@ def create_mcp(app, *, transport='http'):
                                   item: dict | None = None, to: str | None = None, item_id: str | None = None,
                                   quantity: Annotated[int, Field(strict=True, ge=1)] | None = None,
                                   character_id: str | None = None, merchant_ref: str | None = None,
+                                  from_holder: str | None = None,
                                   lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {'operation_id': str(operation_id), 'side': side, 'payer': payer, 'price_cp': price_cp, 'merchant': merchant}
         for key, value in (('item', item), ('to', to), ('item_id', item_id), ('quantity', quantity),
-                           ('character_id', character_id), ('merchant_ref', merchant_ref)):
+                           ('character_id', character_id), ('merchant_ref', merchant_ref), ('from_holder', from_holder)):
             if value is not None: body[key] = value
         return await bridge.invoke(ctx, 'trade_with_merchant', 'POST', '/api/v1/campaigns/' + campaign + '/inventory/trades', body=body, lang=lang)
 
-    @server.tool(description='Caisse commune : ajouter (amount > 0) ou retirer (amount < 0) un montant d’une monnaie (gp, sp…) ; jamais en dessous de zéro.')
+    @server.tool(description='Caisse commune : ajouter (amount > 0) ou retirer (amount < 0) un montant d’une monnaie (gp, sp…) ; jamais en dessous de zéro. character_id : pour qui la caisse paie ; transfer=true : l’argent passe entre la caisse et la bourse de ce personnage (part versée, dépôt).')
     async def change_party_purse(campaign: CampaignSlug, operation_id: UUID, currency: str,
                                  amount: Annotated[int, Field(strict=True)], ctx: Context, reason: str = '',
-                                 character_id: str | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+                                 character_id: str | None = None, transfer: bool = False,
+                                 lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {'operation_id': str(operation_id), 'currency': currency, 'amount': amount, 'reason': reason}
         if character_id is not None: body['character_id'] = character_id
+        if transfer: body['transfer'] = True
         return await bridge.invoke(ctx, 'change_party_purse', 'POST', '/api/v1/campaigns/' + campaign + '/purse', body=body, lang=lang)
 
     @server.tool(description="Porteur du sac commun : kind=character (character_id, son propre personnage pour un joueur), mount (ref = rules:equipment/<monture>, capacité lue dans le moteur de règles ; ou, MJ seulement, name et carrying_capacity_lb) ou none. Sa charge compte le poids du sac.")

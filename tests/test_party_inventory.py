@@ -569,8 +569,15 @@ def test_buy_and_sell_at_a_merchant_with_purse_and_journal(party):
     shared = loot(client, token, coins={'gp': 20})
     post(client, table, '/loot/' + shared['id'].split('/')[1] + '/share')
     # La part versée par la table arrive dans la bourse du personnage.
-    post(client, table, '/purse', currency='gp', amount=-10, reason='Part du butin', character_id=alice)
+    before = view(client, gm(token))['purse']['gp']
+    post(client, table, '/purse', currency='gp', amount=-10, reason='Part du butin', character_id=alice, transfer=True)
     assert purse_of(client, player(token), alice)['gp'] == start.get('gp', 0) + 10
+    # Sans transfert, character_id dit seulement pour qui la caisse paie (l'auberge) : la bourse ne bouge pas.
+    post(client, gm(token), '/purse', currency='gp', amount=-1, reason='Auberge', character_id=alice)
+    assert purse_of(client, player(token), alice)['gp'] == start.get('gp', 0) + 10
+    assert view(client, gm(token))['purse']['gp'] == before - 11
+    # Dépôt depuis la bourse : jamais plus que ce qu'elle contient.
+    post(client, player(token), '/purse', 409, currency='gp', amount=10**6, character_id=alice, transfer=True)
     wallet = {**start, 'gp': start.get('gp', 0) + 10, 'sp': start.get('sp', 0)}
     body = {'operation_id': str(uuid4()), 'side': 'buy', 'payer': alice, 'price_cp': 95, 'merchant': 'Brann le forgeron',
             'merchant_ref': 'codex:merchant/brann', 'item': {'ref': 'rules:equipment/rope'}}
@@ -588,9 +595,12 @@ def test_buy_and_sell_at_a_merchant_with_purse_and_journal(party):
     assert purse_of(client, gm(token), alice) == after
     # Vente d'un objet du groupe depuis la caisse commune : l'objet disparaît, la caisse est créditée.
     rope = bought['item']['id']
+    # L'objet n'est plus où l'appelant le croit (pris par un autre entre-temps) : rien n'est vendu.
+    post(client, gm(token), '/inventory/trades', 409, side='sell', payer='party', price_cp=55, merchant='Brann',
+         item_id=rope, from_holder='party')
     sold = post(client, gm(token), '/inventory/trades', side='sell', payer='party', price_cp=55, merchant='Brann',
-                item_id=rope, character_id=alice)
-    assert sold['movement']['kind'] == 'sell' and sold['purse'] == {'gp': 10, 'sp': 5, 'cp': 5}
+                item_id=rope, character_id=alice, from_holder=alice)
+    assert sold['movement']['kind'] == 'sell' and sold['purse'] == {'gp': 9, 'sp': 5, 'cp': 5}
     assert rope not in json.dumps(view(client, gm(token))['characters'])
     post(client, gm(token), '/inventory/trades', 404, side='sell', payer='party', price_cp=55, merchant='Brann',
          item_id=rope)  # déjà vendu : l'objet n'existe plus
@@ -608,7 +618,7 @@ def test_buy_and_sell_at_a_merchant_with_purse_and_journal(party):
     mcp = payload(tool(client, 'trade_with_merchant', {
         'campaign': 'first', 'operation_id': str(uuid4()), 'side': 'buy', 'payer': 'party', 'price_cp': 100,
         'merchant': 'Brann', 'item': {'ref': 'rules:equipment/rope'}, 'to': 'party'}, gm(token, 'service/gm-agents', 'service')))
-    assert mcp['movement']['kind'] == 'buy' and mcp['purse']['gp'] == 9
+    assert mcp['movement']['kind'] == 'buy' and mcp['purse']['gp'] == 8
 
 
 def test_concurrent_trades_never_spend_twice(party):

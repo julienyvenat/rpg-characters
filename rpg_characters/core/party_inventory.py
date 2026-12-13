@@ -153,11 +153,16 @@ class PurseChange(Operation):
     amount: int = Field(ge=-10_000_000, le=10_000_000)
     reason: str = Field(default='', max_length=300)
     character_id: str | None = Field(default=None, pattern=CHARACTER)
+    # Lot 4 : l'argent passe entre la caisse et la bourse du personnage (part versée, dépôt). Sans lui, character_id
+    # dit seulement pour qui la caisse paie (l'auberge…), comme avant.
+    transfer: bool = False
 
     @model_validator(mode='after')
     def nonzero(self):
         if self.amount == 0:
             raise ValueError('Amount must not be zero')
+        if self.transfer and self.character_id is None:
+            raise ValueError('A transfer needs the character')
         return self
 
 
@@ -174,11 +179,13 @@ class Trade(Operation):
     to: str | None = Field(default=None, pattern=HOLDER)
     item_id: str | None = Field(default=None, pattern=r'^party-item/[0-9a-f-]{36}$')
     quantity: int | None = Field(default=None, ge=1, le=10_000)
+    # Vente : qui tient l'objet d'après l'appelant ; s'il a bougé entre-temps, 409 item_taken et rien n'est vendu.
+    from_holder: str | None = Field(default=None, pattern=HOLDER)
     character_id: str | None = Field(default=None, pattern=CHARACTER)
 
     @model_validator(mode='after')
     def complete(self):
-        if self.side == 'buy' and (self.item is None or self.item_id is not None):
+        if self.side == 'buy' and (self.item is None or self.item_id is not None or self.from_holder is not None):
             raise ValueError('A purchase needs the bought item')
         if self.side == 'sell' and (self.item_id is None or self.item is not None or self.to is not None):
             raise ValueError('A sale needs the sold party item')
@@ -597,13 +604,14 @@ class PartyInventory:
                 stash.purse = self._credit(stash.purse, {body.currency: body.amount})
                 session.add(stash)
                 if body.character_id:
-                    # Le personnage reçoit ce qu'il prend dans la caisse et paie ce qu'il y dépose (lot 4).
                     self._own(session, principal, role, campaign_ref, body.character_id)
+                if body.transfer:
+                    # Le personnage reçoit ce qu'il prend dans la caisse et paie ce qu'il y dépose (lot 4).
                     self._set_purse(session, body.character_id,
                                     self._credit(self._purse(session, body.character_id), {body.currency: -body.amount}))
                 existing = self._log(session, campaign_ref, body, sha, principal, role, 'purse',
                                      currency=body.currency, amount=body.amount, character_id=body.character_id,
-                                     detail={'reason': body.reason})
+                                     detail={'reason': body.reason, **({'transfer': True} if body.transfer else {})})
                 session.commit()
                 session.refresh(existing)
             return {'purse': self._stash(session, campaign_ref).purse, 'movement': self.movement_view(existing, role)}
@@ -664,7 +672,8 @@ class PartyInventory:
                 self._own(session, principal, role, campaign_ref, holder)
             if body.side == 'sell':
                 item = self._held(session, campaign_ref, body.item_id, role)
-                if item.holder.startswith('loot/') or (body.quantity or item.quantity) > item.quantity:
+                if (item.holder.startswith('loot/') or (body.quantity or item.quantity) > item.quantity
+                        or body.from_holder not in (None, item.holder)):
                     raise VersionConflict('Item not held by the party', 'item_taken')
             wallet = self._wallet(session, campaign_ref, body.payer)
         edition = self._edition(campaign_ref)
@@ -702,7 +711,8 @@ class PartyInventory:
                 item = session.get(PartyItem, body.item_id)
                 quantity = body.quantity or (item.quantity if item else 0)
                 # Relu sous le verrou : déjà vendu, pris ou utilisé par un autre, la vente perdante est refusée.
-                if item is None or item.holder.startswith('loot/') or quantity > item.quantity:
+                if (item is None or item.holder.startswith('loot/') or quantity > item.quantity
+                        or body.from_holder not in (None, item.holder)):
                     raise VersionConflict('Item not held by the party', 'item_taken')
                 change = dict(payment['change'])
                 source = item.holder
