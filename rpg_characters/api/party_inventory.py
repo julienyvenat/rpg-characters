@@ -10,7 +10,7 @@ from rpg_characters.core.auth import read_principal
 from rpg_characters.core.character import Character
 from rpg_characters.core.history import Revision, VersionConflict
 from rpg_characters.core.party_inventory import (Carrier, Identify, InventoryRules, Move, NewLoot, Operation,
-                                                 PartyInventory, PurseChange, Use)
+                                                 PartyInventory, PurseChange, Trade, Use)
 from rpg_characters.core.rules_context import get_resolution, inventory_weight, rules_context
 
 CAMPAIGN = Path(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)
@@ -126,6 +126,14 @@ def register_party_inventory(app, settings, repository, rules, apply_effects, ch
               description='Caisse commune (BU-2) : ajouter (amount > 0) ou retirer (amount < 0) un montant d’une monnaie.')
     def purse(request: Request, body: PurseChange, campaign: str = CAMPAIGN, principal=Depends(mutation)):
         return inventory.purse(principal, ref(campaign), body, request.state.request_id)
+
+    @app.post('/api/v1/campaigns/{campaign}/inventory/trades',
+              description='MJ, MJ IA ou table : achat ou vente chez un marchand (BU-16), payé depuis la caisse commune '
+                          'ou la bourse d’un personnage, au prix déjà fixé. Pièces et monnaie viennent du moteur de '
+                          'règles ; bourse, objet et journal changent ensemble (409 insufficient_funds, item_taken).')
+    def trade(request: Request, body: Trade, campaign: str = CAMPAIGN, lang: Literal['en', 'fr'] = 'en',
+              principal=Depends(mutation)):
+        return inventory.trade(principal, ref(campaign), body, request.state.request_id, lang)
 
     @app.put('/api/v1/campaigns/{campaign}/inventory/carrier',
              description='Porteur du sac commun (BU-3) : son personnage, une monture du SRD (ref rules:equipment/…, capacité lue '

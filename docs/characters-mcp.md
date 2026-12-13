@@ -54,8 +54,9 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `get_campaign_progression`, `award_xp`, `award_milestone`, `decide_milestone`,
   `cancel_award` : XP et jalons du groupe (voir `docs/character-experience.md`).
 - `get_party_inventory`, `prepare_loot`, `set_loot_found`, `share_loot`, `move_party_item`,
-  `change_party_purse`, `set_bag_carrier`, `identify_party_item`, `use_party_item`, `get_character_load` :
-  butin, sac commun, caisse commune et identification (voir `docs/party-inventory.md`).
+  `change_party_purse`, `set_bag_carrier`, `identify_party_item`, `use_party_item`, `get_character_load`,
+  `trade_with_merchant` : butin, sac commun, caisse commune, identification, achat et vente chez un marchand
+  (voir `docs/party-inventory.md`).
 - `roll_check` : jet de d20 automatique ou saisi, modificateur ajouté par le serveur.
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
 - `grant_item`, `transfer_item`, `approve_quest_gift` : octroi/confiscation,

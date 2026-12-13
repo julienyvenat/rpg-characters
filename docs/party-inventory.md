@@ -1,7 +1,8 @@
-# Butin et inventaire de groupe (lots 0 et 3)
+# Butin et inventaire de groupe (lots 0, 3 et 4)
 
-CDC « Butin, inventaire de groupe et commerce » v1.0 (validé le 02/12/2026), exigences BU-1 à BU-3, BU-10 à BU-14.
-Le commerce (lots 2, 4, 5) n'est pas couvert ici ; l'écran de partage (lot 1) est dans rpg-table.
+CDC « Butin, inventaire de groupe et commerce » v1.0 (validé le 02/12/2026), exigences BU-1 à BU-3, BU-10 à BU-14,
+et, pour le commerce (lot 4), bourses et échanges de BU-16. L'écran de partage (lot 1) et l'étal du marchand (lot 4,
+prix, marchandage, stock) sont dans rpg-table ; le marchand préparé est dans rpg-codex.
 
 ## Sources de vérité
 
@@ -17,6 +18,8 @@ Le commerce (lots 2, 4, 5) n'est pas couvert ici ; l'écran de partage (lot 1) e
   pas encore pris). Nom, description, quantité, poids unitaire, prix par monnaie, `ref` SRD, `identified`,
   `properties` (cachées tant que l'objet est inconnu), `identified_by` / `identified_method` / `identified_at`.
 - `partystash` : porteur du sac commun (personnage ou monture et sa capacité) et caisse commune (montant par monnaie).
+- `characterpurse` : bourse d'un personnage en jeu (montant par monnaie). Tant qu'elle n'a pas bougé, elle vaut la
+  richesse de départ de la création (`currency_cp`, en po, pa et pc comme sur la fiche).
 - `loot` : butin d'une rencontre ou d'un lieu (`source_ref` codex), pièces, statut `prepared`, `found` ou `shared`.
 - `inventorymovement` : journal (qui, quoi, quand) de chaque prise, dépôt, partage, mouvement de caisse,
   changement de porteur, identification et usage. Idempotent par `operation_id` dans la campagne : la même
@@ -30,7 +33,18 @@ Le commerce (lots 2, 4, 5) n'est pas couvert ici ; l'écran de partage (lot 1) e
 - Prendre une partie d'une pile la scinde. Les écritures sont sérialisées et relisent l'objet dans la transaction
   qui écrit : de deux réclamations simultanées, une seule réussit ; rien n'est perdu ni dupliqué.
 - Partager un butin trouvé envoie ce qui reste au sac commun et les pièces à la caisse. La caisse ne descend
-  jamais sous zéro (409 `insufficient_funds`).
+  jamais sous zéro (409 `insufficient_funds`). Un mouvement de caisse avec `character_id` passe par la bourse du
+  personnage : ce qu'il prend (montant négatif, part de butin versée par la table comprise) y arrive, ce qu'il
+  dépose en sort (jamais sous zéro).
+- Achat et vente chez un marchand (lot 4, BU-16) : `POST …/inventory/trades`, appelé par la table (étal), le MJ ou le
+  MJ IA, au prix déjà fixé (`price_cp` : prix du moteur de règles, marchandé ou décidé par le marchand). `payer` est
+  la caisse (`party`) ou la bourse d'un personnage. Les pièces données et la monnaie rendue viennent du moteur de
+  règles (action `trade_payment`, paquet 1.7.0) ; bourse, objet et journal (`buy`, `sell` : objet, quantité, prix en
+  pc, marchand, qui) changent ensemble sous le verrou, idempotents par `operation_id`. Un achat crée l'objet chez
+  `to` (par défaut celui qui paie ; un objet du SRD prend nom, poids et prix du moteur). Une vente retire un objet du
+  sac commun ou d'un personnage (tout ou `quantity`) ; un objet déjà vendu répond 404. Bourse insuffisante : 409
+  `insufficient_funds` ; bourse changée entre le calcul et l'écriture : 409 `version_conflict`, rien ne bouge. Seuls
+  les objets du groupe se vendent ici, pas l'équipement de départ de la fiche.
 - Charge (BU-10) : ce que la fiche porte (son inventaire, plus les objets du groupe qu'elle tient, plus le sac
   commun si elle en est le porteur), envoyé au moteur avec la Force et l'espèce. La monture porteuse envoie sa
   capacité, lue dans le moteur de règles (`ref` = `rules:equipment/mule`…) ; une capacité saisie à la main est
@@ -73,6 +87,7 @@ Le commerce (lots 2, 4, 5) n'est pas couvert ici ; l'écran de partage (lot 1) e
 | Porteur du sac | son personnage ou une monture du SRD | oui | oui | non (403) |
 | Identifier | objet de son personnage ou du sac | oui, et `gm_confirmed` | oui, et `gm_confirmed` | non (403) |
 | Utiliser un objet | oui (objet que son personnage tient) | oui | oui | non (403) |
+| Acheter, vendre chez un marchand | non (par l'étal de la table) | oui | oui | oui |
 
 La table (`service/table`, jeton de service MJ de la campagne, portée `characters:state`) mène l'écran de partage du
 butin (rpg-table, lot 1) : elle révèle le butin, attribue ce que les joueurs ont réclamé (dé en cas de conflit, BU-6),
@@ -88,15 +103,19 @@ personnage concerné.
 - `POST /api/v1/campaigns/{campaign}/inventory/moves` (`item_id`, `to`, `quantity`, `confirm_over_capacity`)
 - `POST /api/v1/campaigns/{campaign}/purse` (`currency`, `amount` signé, `reason`)
 - `PUT /api/v1/campaigns/{campaign}/inventory/carrier` (`kind` character, mount ou none)
+- `POST /api/v1/campaigns/{campaign}/inventory/trades` (`side` buy ou sell, `payer`, `price_cp`, `merchant`,
+  `merchant_ref`, `item` et `to` pour un achat, `item_id` et `quantity` pour une vente, `character_id`)
 - `POST /api/v1/campaigns/{campaign}/party-items/{item}/identification`
 - `POST /api/v1/campaigns/{campaign}/party-items/{item}/use`
 - `GET /api/v1/characters/{id}/load`
 
 MCP : `get_party_inventory`, `prepare_loot`, `set_loot_found`, `share_loot`, `move_party_item`,
-`change_party_purse`, `set_bag_carrier`, `identify_party_item`, `use_party_item`, `get_character_load` (le pont MCP
+`change_party_purse`, `set_bag_carrier`, `identify_party_item`, `use_party_item`, `get_character_load`,
+`trade_with_merchant` (le pont MCP
 appelle la REST, mêmes contrôles).
 
 ## Vérification
 
 `tests/test_party_inventory.py` : filtrage par rôle (REST et MCP), sac, caisse et journal, réclamations
-concurrentes et rejeu, encombrement et avertissement, moteur indisponible, identification, usage à l'aveugle.
+concurrentes et rejeu, encombrement et avertissement, moteur indisponible, identification, usage à l'aveugle,
+achats et ventes (bourse, journal, rejeu, achats et ventes simultanés).

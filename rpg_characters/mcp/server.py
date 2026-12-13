@@ -24,7 +24,7 @@ TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_syste
          'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check',
          'get_campaign_progression', 'award_xp', 'award_milestone', 'decide_milestone', 'cancel_award',
          'get_party_inventory', 'prepare_loot', 'set_loot_found', 'share_loot', 'move_party_item', 'change_party_purse',
-         'set_bag_carrier', 'identify_party_item', 'use_party_item', 'get_character_load'}
+         'set_bag_carrier', 'identify_party_item', 'use_party_item', 'get_character_load', 'trade_with_merchant'}
 
 CampaignSlug = Annotated[str, Field(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)]
 
@@ -335,6 +335,19 @@ def create_mcp(app, *, transport='http'):
         body = {'operation_id': str(operation_id), 'item_id': item_id, 'to': to, 'confirm_over_capacity': confirm_over_capacity}
         if quantity is not None: body['quantity'] = quantity
         return await bridge.invoke(ctx, 'move_party_item', 'POST', '/api/v1/campaigns/' + campaign + '/inventory/moves', body=body, lang=lang)
+
+    @server.tool(description="MJ ou MJ IA : achat (side=buy, item={ref: 'rules:equipment/<slug>'} ou {name, weight_lb, price}, to = qui le reçoit) ou vente (side=sell, item_id d'un objet du groupe, quantity) chez un marchand, au prix déjà fixé price_cp (moteur de règles, marchandage ou prix du MJ). payer = party (caisse commune) ou character/<uuid> (sa bourse). Les pièces données et la monnaie viennent du moteur de règles ; bourse, objet et journal changent ensemble.")
+    async def trade_with_merchant(campaign: CampaignSlug, operation_id: UUID, side: Literal['buy', 'sell'], payer: str,
+                                  price_cp: Annotated[int, Field(strict=True, ge=0)], merchant: str, ctx: Context,
+                                  item: dict | None = None, to: str | None = None, item_id: str | None = None,
+                                  quantity: Annotated[int, Field(strict=True, ge=1)] | None = None,
+                                  character_id: str | None = None, merchant_ref: str | None = None,
+                                  lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'side': side, 'payer': payer, 'price_cp': price_cp, 'merchant': merchant}
+        for key, value in (('item', item), ('to', to), ('item_id', item_id), ('quantity', quantity),
+                           ('character_id', character_id), ('merchant_ref', merchant_ref)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'trade_with_merchant', 'POST', '/api/v1/campaigns/' + campaign + '/inventory/trades', body=body, lang=lang)
 
     @server.tool(description='Caisse commune : ajouter (amount > 0) ou retirer (amount < 0) un montant d’une monnaie (gp, sp…) ; jamais en dessous de zéro.')
     async def change_party_purse(campaign: CampaignSlug, operation_id: UUID, currency: str,
