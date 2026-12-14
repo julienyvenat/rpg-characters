@@ -506,7 +506,7 @@ def register_frontend(app, settings):
     async def party_progression_action(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
         actor = principal(request)
         form = await form_data(request)
-        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision', 'character'}:
+        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision', 'character', 'level'}:
             return failure(request, 422, actor)
         base = '/api/v1/campaigns/' + campaign
         try:
@@ -522,6 +522,8 @@ def register_frontend(app, settings):
                 path = '/api/v1/characters/' + str(UUID(one(form, 'character')))
                 status, character = await rest(request, 'GET', path)
                 if status != 200: return failure(request, status, actor)
+                # La montée visée est celle du niveau que le MJ a vu : une montée faite depuis n'est pas annulée.
+                if character['derived'].get('total_level') != int(one(form, 'level')): return failure(request, 409, actor)
                 path, body = path + '/level-up/cancel', {'operation_id': operation, 'reason': one(form, 'reason') or None,
                                                          'expected_version': character['version']}
             elif action in ('decision', 'cancel'):

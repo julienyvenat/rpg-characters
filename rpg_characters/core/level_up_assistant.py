@@ -231,8 +231,8 @@ class LevelUpAssistant:
             picks = {name: value for name, value in picks.items() if name not in refused} if refused & set(picks) else {}
         else:
             picks = {}
-        # Un choix écarté peut encore être conseillé dans le texte de l'IA : il est alors remplacé.
-        explanation = answer['explanation'] if len(picks) == offered else FILTERED[lang if lang in FILTERED else 'en']
+        # Sans choix gardé, ou avec un choix écarté, le texte de l'IA pourrait conseiller un choix interdit : il est remplacé.
+        explanation = answer['explanation'] if picks and len(picks) == offered else FILTERED[lang if lang in FILTERED else 'en']
         return {'step': draft.step, 'explanation': explanation,
                 'picks': [{'field': name, 'value': value,
                            'labels': [label(v) for v in (value if isinstance(value, list) else [value])]}

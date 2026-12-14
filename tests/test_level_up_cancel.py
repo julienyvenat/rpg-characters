@@ -188,6 +188,9 @@ def test_web_gm_cancels_the_last_level_up_from_the_party_page(table):
     assert 'Annuler la dernière montée' in page.text
     form = next(f for f in Forms(page.text).forms if f['values'].get('action') == ['level_up_cancel']
                 and f['values'].get('character') == [alice.split('/')[-1]])
+    # Une page périmée (niveau affiché différent) n'annule rien.
+    stale = post(client, form['action'], {**form['values'], 'level': '3', 'reason': 'Mauvais choix'})
+    assert stale.status_code == 409
     response = post(client, form['action'], {**form['values'], 'reason': 'Mauvais choix'})
     assert response.status_code == 303, response.text
     assert sheet(client, player(token), alice)['version'] == done['version'] + 1
