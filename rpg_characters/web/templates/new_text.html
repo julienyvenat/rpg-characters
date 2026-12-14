@@ -1,0 +1,12 @@
+{% extends 'base.html' %}{% block content %}
+{% set entered = entered|default({}) %}
+<h1>{{ 'Fiche en texte seul' if lang == 'fr' else 'Text-only sheet' }}</h1>
+<p>{{ 'Cet univers n’utilise pas de système de règles pris en charge. Décrivez librement votre personnage : capacités, équipement, particularités. La table l’affichera tel quel, sans calcul automatique.' if lang == 'fr' else 'This universe does not use a supported rules system. Describe your character freely: abilities, gear, quirks. The table shows it as written, without automatic calculation.' }}</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form id="text-sheet" method="post" action="/characters/new?lang={{ lang }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ entered.get('operation_id', [operation_id])[0] }}">{% include 'join_fields.html' %}{% if join.campaign_ref %}<input type="hidden" name="campaign_ref" value="{{ join.campaign_ref }}">{% endif %}
+<label>{{ t.name }}<input name="name" maxlength="200" required autocomplete="off" value="{{ entered.get('name', [''])[0] }}"></label>
+<label>{{ 'Description du personnage' if lang == 'fr' else 'Character description' }}<textarea name="description" maxlength="16000" rows="4">{{ entered.get('description', [''])[0] }}</textarea></label>
+<label>{{ 'Texte de la fiche' if lang == 'fr' else 'Sheet text' }}<textarea name="text_sheet" maxlength="20000" rows="12" required>{{ entered.get('text_sheet', [''])[0] }}</textarea></label>
+<button class="big" name="action" value="create">{{ t.create }}</button></form>
+{% endblock %}

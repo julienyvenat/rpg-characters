@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import Column, JSON, UniqueConstraint, update
 from sqlmodel import SQLModel, Field as SQLField, Session, select
 
-from .character import Character, UnsupportedMechanics
+from .character import Character, UnsupportedMechanics, text_only
 from .creation import CreationValidationError
 from .game_state import Operation, StateAdapter, GameAbility
 from .history import Revision, VersionConflict, Rollback
@@ -126,6 +126,8 @@ class StateHistory(ProgressionHistory):
         SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__])
 
     def _adapter(self, catalog, owner, character=None):
+        if character is not None:
+            text_only(character)
         version = catalog.get('data', {}).get('version')
         if version not in (PROGRESSION_VERSION, GAME_VERSION):
             raise RulesError('unsupported_mechanics')

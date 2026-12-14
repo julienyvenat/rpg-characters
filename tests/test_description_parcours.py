@@ -45,7 +45,11 @@ def test_sentence_from_seat_returns_to_hub_with_new_character(api):
     with Session(store.engine) as db:
         row = db.exec(select(Character)).one()
         assert row.name == 'Alix modifiée' and row.campaign_ref == CAMPAIGN
-    assert created.headers['location'] == HUB + SEAT + '?character=' + quote('characters:' + row.id, safe='')
+    # R-3 (YVE-120) : l'étape portrait vient d'abord, puis la place du hub avec le personnage présélectionné.
+    step = created.headers['location']
+    assert step.startswith('/characters/' + row.id.split('/')[-1] + '/portrait-step?')
+    skipped = client.get(step.replace('/portrait-step?', '/portrait-step/continue?'), follow_redirects=False)
+    assert skipped.headers['location'] == HUB + SEAT + '?character=' + quote('characters:' + row.id, safe='')
 
 
 def test_unavailable_campaign_falls_back_to_private_character(api):

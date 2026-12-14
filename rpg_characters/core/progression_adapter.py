@@ -73,6 +73,18 @@ class ProgressionAdapter:
             raise ValueError('Invalid progression revision')
         return deepcopy(data), state['summary']
 
+    def history(self, data):
+        """Creation then each accepted level step, reproducing ``data`` (continuation in a new campaign)."""
+        trusted, derived = self.rebuild(data)
+        state = progression_initial_state(self.rules, deepcopy(trusted['creation']))
+        state['summary'] = self._summary(state)
+        chain = [self.rebuild({'creation': deepcopy(trusted['creation']), 'steps': [], 'progression': state})]
+        for step in trusted['steps']:
+            chain.append(self.advance(chain[-1][0], step))
+        if chain[-1] != (trusted, derived):
+            raise ValueError('Invalid progression history')
+        return chain
+
     def advance(self, data, change):
         trusted, _ = self.rebuild(data)
         try:

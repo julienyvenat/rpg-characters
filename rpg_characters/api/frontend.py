@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from rpg_characters.core.rules import RulesError
 
-from rpg_characters.core.character import ABILITIES
+from rpg_characters.core.character import ABILITIES, TEXT_ADAPTER
 from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
 from rpg_characters.core.sso import csrf
@@ -23,17 +23,9 @@ from .frontend_portrait import register_portrait, PORTRAIT_TEXT
 from .frontend_progression import progression_form, submitted_progression
 from .frontend_state import permissions, game_context, state_body, rest_body, last_short_rest
 from . import frontend_sheet as sheet_view
+from .frontend_join import JOIN_KEYS, join_context, query as join_query, safe_return, text_mode
 
 ROOT = Path(__file__).resolve().parents[1] / 'web'
-# PRS-10 : seul retour admis après une création ouverte depuis le hub, la place du joueur (pas de redirection ouverte).
-SEAT_RETURN = re.compile(r'/games/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/seat')
-
-
-def seat_return(value):
-    if value and not SEAT_RETURN.fullmatch(value): raise HTTPException(422)
-    return value
-
-
 TEXT = {
     'en': {'characters': 'Characters', 'new': 'Create a character', 'empty': 'No characters yet.', 'sheet': 'Character sheet',
            'inventory': 'Inventory', 'history': 'History', 'progression': 'Level up', 'class': 'Class', 'origin': 'Origin',
@@ -116,6 +108,9 @@ TEXT['fr'].update({'resources': 'Ressources', 'temporary_hp': 'Points de vie tem
     'campaign': 'Campagne', 'unattached': 'Aucune campagne', 'attach': 'Rejoindre une campagne', 'campaign_bound': 'L’univers est fourni par la campagne.',
     'resources_intro': 'Suivez les ressources dépensées et les états actuels. Chaque changement est conservé dans l’historique de la fiche.'})
 
+TEXT['en'].update({'text_sheet': 'Text-only sheet', 'text_sheet_note': 'No rules system: this sheet has no automatic calculation.'})
+TEXT['fr'].update({'text_sheet': 'Fiche en texte seul', 'text_sheet_note': 'Sans système de règles : cette fiche n’a aucun calcul automatique.'})
+
 for _lang in TEXT:
     TEXT[_lang].update(sheet_view.TEXT[_lang])
 
@@ -139,9 +134,12 @@ def register_frontend(app, settings):
         except PermissionError: raise HTTPException(403) from None
         return value
 
-    def render(request, template, *, status=200, actor=None, **values):
+    def render(request, template, *, status=200, actor=None, form_hub=False, **values):
         lang = language(request)
-        params = dict(request.query_params) | {'lang': 'fr' if lang == 'en' else 'en'}
+        join = values.pop('join', None) or {}
+        # The language link never carries a return target that would be refused anyway.
+        params = {key: value for key, value in request.query_params.items()
+                  if key != 'return_to' or safe_return(value)} | {'lang': 'fr' if lang == 'en' else 'en'}
         character = values.get('character', {})
         can_progress = (character.get('adapter_version') in (PROGRESSION_VERSION, GAME_VERSION)
                         and (not character.get('state') or character.get('adapter_version') == GAME_VERSION))
@@ -155,10 +153,12 @@ def register_frontend(app, settings):
                    'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
                    'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None, 'progress': None,
                    'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
-                   'dice_mode': dice_mode(request), **values}
+                   'dice_mode': dice_mode(request), 'join': join,
+                   'join_query': ('&' + join_query(join)) if join else '', **values}
         headers = HEADERS
-        if (values.get('wizard_form') or {}).get('return_to', [''])[0]:
-            # PRS-10 : l'envoi de l'assistant se termine par une redirection vers la place du hub, que CSP doit permettre.
+        if form_hub or (values.get('wizard_form') or {}).get('return_to', [''])[0]:
+            # PRS-10 / R-3 : l'envoi se termine (directement ou après l'étape portrait) sur la place du hub ; Chromium
+            # applique form-action à la redirection qui suit l'envoi, CSP doit donc admettre le hub.
             headers = HEADERS | {'Content-Security-Policy': HEADERS['Content-Security-Policy'].replace(
                 "form-action 'self'", "form-action 'self' " + app.state.sso.settings.hub_origin)}
         return templates.TemplateResponse(request=request, name=template, context=context,
@@ -166,6 +166,7 @@ def register_frontend(app, settings):
 
     async def names(request, character=None):
         version = (character or {}).get('adapter_version', settings.mechanics_version)
+        if version == TEXT_ADAPTER: return {}
         try:
             catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request),
                                              version=version, request_id=request.state.request_id)
@@ -261,27 +262,70 @@ def register_frontend(app, settings):
         except (DependencyUnavailable, AttributeError):
             return [], TEXT[language(request)]['unavailable']
 
-    async def setup(request, actor, class_ref, species_ref, background_ref, error=None, campaign='', back=''):
+    def join_of(values):
+        return join_context(values)
+
+    def join_form(join):
+        return {key: [value] for key, value in join.items()}
+
+    def join_target(request, character, join):
+        ident = character['id'].split('/')[-1]
+        if join.get('return_to'):
+            # R-3: the portrait step comes first, then the hub gets the new sheet reference.
+            return RedirectResponse('/characters/' + ident + '/portrait-step?' + urlencode(
+                {'return_to': join['return_to'], 'lang': language(request)}), 303, headers=HEADERS)
+        return RedirectResponse('/characters/' + ident + '?lang=' + language(request), 303, headers=HEADERS)
+
+    def available(join, campaigns):
+        """Ouverte depuis le hub, la campagne n'est gardée que si elle est déjà disponible ici ; sinon fiche privée,
+        que le hub rattache à la place (PRS-10)."""
+        if join.get('campaign_ref') and join['campaign_ref'] not in {item['ref'] for item in campaigns}:
+            return {key: value for key, value in join.items() if key not in ('campaign_ref', 'universe_ref')}, True
+        return join, False
+
+    async def setup(request, actor, class_ref, species_ref, background_ref, error=None, join=None):
         status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
         if status != 200: return failure(request, status, actor)
         try: defaults, fields = creation_form(options, class_ref, species_ref, background_ref)
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         campaigns, campaign_error = await campaign_choices(request, actor)
-        if campaign not in {item['ref'] for item in campaigns}: campaign = ''
+        join, _ = available(join or {}, campaigns)
         return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error,
-                      wizard_form={'campaign_ref': [campaign], 'return_to': [back]})
+                      join=join, wizard_form=join_form(join or {}))
+
+    def text_form(request, actor, join, *, form=None, error=None, status=200):
+        return render(request, 'new_text.html', status=status, actor=actor, join=join, entered=form or {}, error=error)
+
+    async def create_text(request, actor, form):
+        """R-4: a universe whose edition has no supported rules gets a text-only sheet."""
+        lang = language(request)
+        join = join_of(form)
+        if (set(form) - {'csrf_token', 'operation_id', 'name', 'description', 'text_sheet', 'action', *JOIN_KEYS}
+                or not text_mode(join) or join['edition_id'] != one(form, 'edition_id')):
+            return failure(request, 422, actor)
+        body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'), 'name': one(form, 'name').strip(),
+                'description': one(form, 'description') if 'description' in form else '',
+                'edition_id': join['edition_id'], 'text_sheet': one(form, 'text_sheet')}
+        body.update({key: join[key] for key in ('campaign_ref', 'universe_ref') if key in join})
+        status, character = await rest(request, 'POST', '/api/v1/characters', body=body, form=form)
+        if status == 201: return join_target(request, character, join)
+        if status not in (409, 422): return failure(request, status, actor)
+        key = 'conflict' if status == 409 else 'error'
+        return text_form(request, actor, join, form=form, error=TEXT[lang][key], status=status)
 
     @app.get('/characters/describe', include_in_schema=False)
-    async def describe(request: Request, campaign_ref: str = '', return_to: str = ''):
-        back=seat_return(return_to)
+    async def describe(request: Request):
         actor=actor_or_login(request)
         if actor is None: return login_redirect(request)
         if 'characters:write' not in actor['scope']: return failure(request,403,actor)
+        join=join_of(request.query_params)
+        if text_mode(join):
+            # No rules catalogue to propose from: the text-only sheet is written directly.
+            return RedirectResponse('/characters/new?'+join_query(join,lang=language(request)),303,headers=HEADERS)
         campaigns,campaign_error=await campaign_choices(request,actor)
-        # Ouverte depuis le hub, la campagne n'est préremplie que si elle est déjà disponible ; sinon fiche privée, que le hub rattache.
-        campaign=campaign_ref if campaign_ref in {item['ref'] for item in campaigns} else ''
+        join,private=available(join,campaigns)
         return render(request,'describe.html',actor=actor,campaigns=campaigns,campaign_error=campaign_error,
-                      entered={'campaign_ref':[campaign],'return_to':[back]},private_until_seat=bool(campaign_ref and not campaign))
+                      join=join,entered=join_form(join),private_until_seat=private)
 
     @app.post('/characters/describe', include_in_schema=False)
     async def propose_description(request: Request):
@@ -292,10 +336,11 @@ def register_frontend(app, settings):
         actor=principal(request)
         if 'characters:write' not in actor['scope']: return failure(request,403,actor)
         form=await form_data(request)
-        if set(form)-{'csrf_token','operation_id','description','campaign_ref','return_to'}: return failure(request,422,actor)
+        if set(form)-{'csrf_token','operation_id','description',*JOIN_KEYS}: return failure(request,422,actor)
+        join=join_of(form)
+        if text_mode(join): return failure(request,422,actor)
         description=one(form,'description').strip()
         campaign=one(form,'campaign_ref').strip()
-        back=seat_return(one(form,'return_to')) if 'return_to' in form else ''
         try: operation=str(UUID(one(form,'operation_id')))
         except ValueError: return failure(request,422,actor)
         if not 10<=len(description)<=4000: return failure(request,422,actor)
@@ -308,7 +353,7 @@ def register_frontend(app, settings):
         async def retry(message, status=503):
             current=current_author()
             return render(request,'describe.html',status=status,actor=current,campaigns=campaigns,
-                          campaign_error=campaign_error,entered=form,error=message)
+                          campaign_error=campaign_error,entered=form,error=message,join=join)
         if campaign and campaign not in {item['ref'] for item in campaigns}:
             return await retry('Choisissez une campagne disponible.' if language(request)=='fr' else 'Choose an available campaign.',422)
         try:
@@ -326,30 +371,34 @@ def register_frontend(app, settings):
             if campaign and campaign not in {item['ref'] for item in campaigns}:
                 return await retry('La campagne n’est plus disponible. Choisissez à nouveau.' if language(request)=='fr' else 'The campaign is no longer available. Choose again.',422)
             defaults,fields,wizard=prepare_form(catalog,profile,str(uuid4()),campaign)
-            wizard['return_to']=[back]
+            wizard.update({key:[value] for key,value in join.items() if key!='campaign_ref'})
         except ProposalBusy:
             return await retry('Une proposition est déjà en cours ou vient d’être demandée. Réessayez dans trente secondes.' if language(request)=='fr' else 'A proposal is already running or was just requested. Retry in thirty seconds.',429)
         except (DependencyUnavailable,RulesError,CreationValidationError,ValueError,KeyError,TypeError):
             return await retry('La proposition est indisponible pour le moment. Votre description est conservée ; vous pouvez réessayer ou utiliser la création guidée.' if language(request)=='fr' else 'The proposal is temporarily unavailable. Your description is preserved; retry or use guided creation.')
         current=current_author()
         return render(request,'new.html',actor=current,options=options,defaults=defaults,fields=fields,
-                      wizard_form=wizard,campaigns=campaigns,campaign_error=campaign_error,proposed_profile=profile)
+                      wizard_form=wizard,campaigns=campaigns,campaign_error=campaign_error,proposed_profile=profile,join=join)
 
     @app.get('/characters/new', include_in_schema=False)
-    async def new(request: Request, class_ref: str = 'class/fighter', species_ref: str = 'species/dwarf', background_ref: str = 'background/soldier',
-                  campaign_ref: str = '', return_to: str = ''):
-        back = seat_return(return_to)
+    async def new(request: Request, class_ref: str = 'class/fighter', species_ref: str = 'species/dwarf', background_ref: str = 'background/soldier'):
         actor = actor_or_login(request)
         if actor is None: return login_redirect(request)
         if 'characters:write' not in actor['scope']: return failure(request, 403, actor)
-        return await setup(request, actor, class_ref, species_ref, background_ref, campaign=campaign_ref, back=back)
+        join = join_of(request.query_params)
+        if text_mode(join): return text_form(request, actor, join)
+        return await setup(request, actor, class_ref, species_ref, background_ref, join=join)
 
     @app.post('/characters/new', include_in_schema=False)
     async def create(request: Request):
         actor = principal(request)
         form = await form_data(request)
-        back = seat_return(one(form, 'return_to')) if 'return_to' in form else ''
+        if 'text_sheet' in form:
+            try: return await create_text(request, actor, form)
+            except ValueError: return failure(request, 422, actor)
+        join = join_of(form)
         try:
+            if text_mode(join): raise ValueError()
             refs = tuple(one(form, key) for key in ('class_ref', 'species_ref', 'background_ref'))
             status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
             if status != 200: return failure(request, status, actor)
@@ -367,14 +416,14 @@ def register_frontend(app, settings):
             if action in ('roll', 'refresh'):
                 campaigns, campaign_error = await campaign_choices(request, actor)
                 return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
-                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error,
+                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error, join=join,
                               rolled_scores=rolled['scores'] if action == 'roll' else [])
             choices = submitted_choices(defaults, fields, form)
             campaigns, campaign_error = await campaign_choices(request, actor)
             campaign = one(form, 'campaign_ref').strip()
             if campaign and campaign not in {item['ref'] for item in campaigns}:
                 return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
-                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error,
+                              wizard_form=form, campaigns=campaigns, campaign_error=campaign_error, join=join,
                               error='Choisissez une campagne disponible ou un personnage privé.' if language(request)=='fr'
                               else 'Choose an available campaign or a private character.')
             body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'),
@@ -382,13 +431,13 @@ def register_frontend(app, settings):
             if 'description' in form: body['description'] = one(form, 'description')
             # Universe is resolved by the existing campaign authority at REST creation.
             if campaign: body['campaign_ref'] = campaign
+            if campaign:
+                # Hub context (R-1): REST rechecks the campaign universe and edition.
+                body.update({key: join[key] for key in ('universe_ref', 'edition_id') if key in join})
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         status, character = await rest(request, 'POST', '/api/v1/characters', body=body, form=form)
         if status != 201: return failure(request, status, actor)
-        if back:
-            # PRS-10 : retour à la place du joueur, le nouveau personnage présélectionné ; la fiche reste modifiable ici.
-            return RedirectResponse(app.state.sso.settings.hub_origin + back + '?character=' + quote('characters:' + character['id'], safe=''), 303, headers=HEADERS)
-        return RedirectResponse('/characters/' + character['id'].split('/')[-1] + '?lang=' + language(request), 303, headers=HEADERS)
+        return join_target(request, character, join)
 
     @app.get('/characters/{ident}', include_in_schema=False)
     async def sheet(request: Request, ident: UUID, portrait_offset: int = Query(0, ge=0)):
@@ -487,6 +536,7 @@ def register_frontend(app, settings):
         status, result = await rest(request, 'GET', path + '/export')
         if status != 200: return failure(request, status, actor)
         character = result['character']
+        if character['adapter_version'] == TEXT_ADAPTER: return failure(request, 409, actor)
         catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request),
                       version=character['adapter_version'], request_id=request.state.request_id)
         context = game_context(character, catalog)
@@ -554,6 +604,7 @@ def register_frontend(app, settings):
         if status != 200: return status, None, None, None
         character = character['character']
         if character['owner_sub'] != actor['sub'] or 'characters:write' not in actor['scope']: return 403, None, None, None
+        if character['adapter_version'] == TEXT_ADAPTER: return 409, None, None, None
         if expected_version is not None:
             if expected_version < 1: return 422, None, None, None
             if expected_version > character['version']: return 409, None, None, None
@@ -719,4 +770,5 @@ def register_frontend(app, settings):
 
     register_portrait(app, principal=principal, actor_or_login=actor_or_login,
                       form_data=form_data, one=one, rest=rest, render=render,
-                      failure=failure, language=language, headers=HEADERS)
+                      failure=failure, language=language, headers=HEADERS,
+                      hub_origin=lambda: app.state.sso.settings.hub_origin)

@@ -1,0 +1,1 @@
+{% for key in ['universe_ref', 'edition_id', 'return_to'] %}{% if join.get(key) %}<input type="hidden" name="{{ key }}" value="{{ join[key] }}">{% endif %}{% endfor %}

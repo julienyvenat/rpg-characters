@@ -15,7 +15,7 @@ from pydantic import Field, model_validator
 from sqlalchemy import Column, JSON, UniqueConstraint, update
 from sqlmodel import SQLModel, Field as SQLField, Session, select
 
-from .character import Character, StrictModel, UnsupportedMechanics
+from .character import Character, StrictModel, UnsupportedMechanics, text_only
 from .game_state import Operation
 from .history import Mutation, VersionConflict
 
@@ -156,6 +156,7 @@ class TableFlow:
         request_hash = self._digest({'kind': 'proposal', **value.model_dump()})
         with Session(self.engine) as session:
             character, actor, source = self._gm(session, character_id, principal)
+            text_only(character)
             previous = session.exec(select(Proposal).where(Proposal.character_id == character_id,
                                                            Proposal.operation_id == value.operation_id)).first()
             if previous:
@@ -289,6 +290,7 @@ class TableFlow:
                 if previous.request_sha256 != request_hash:
                     raise VersionConflict('Conflicting operation')
                 return deepcopy(previous.result)
+            text_only(character)
             bonus = check_bonus(character, self.combat_catalog(character), value.check)
             if bonus['bonus'] is None:
                 raise UnsupportedMechanics(bonus['unavailable'])

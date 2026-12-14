@@ -65,9 +65,10 @@ class SheetHistory:
     def __init__(self, engine):
         self.engine = engine
         SQLModel.metadata.create_all(engine, tables=[Character.__table__, Revision.__table__])
-        from .schema import optional_character_universe, optional_character_archive
+        from .schema import optional_character_universe, optional_character_archive, optional_character_continuation
         optional_character_universe(engine, Character.__table__)
         optional_character_archive(engine)
+        optional_character_continuation(engine)
 
     @staticmethod
     def _actor(principal, scope):

@@ -117,7 +117,7 @@ def test_private_description_creation_replay_and_atomic_validation(api):
     first=client.post('/api/v1/characters',headers=headers(token),json=request)
     assert first.status_code==201
     model=CreateCharacter.model_validate(request)
-    expected=store._digest({'kind':'creation',**model.model_dump(exclude={'description'})})
+    expected=store._digest({'kind':'creation',**model.model_dump(exclude={'description','text_sheet'})})
     with Session(store.engine) as db:
         receipt=db.exec(select(CreationReceipt).where(CreationReceipt.operation_id==request['operation_id'])).one()
         assert receipt.request_sha256==expected

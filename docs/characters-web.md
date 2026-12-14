@@ -25,10 +25,13 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
   modifié avant la création. Depuis le parcours du hub (PRS-10), la place du
   joueur ouvre `/characters/describe` ou `/characters/new` avec
   `campaign_ref` (prérempli seulement si la campagne est déjà disponible,
-  sinon fiche privée que le hub rattache) et `return_to=/games/<uuid>/seat`.
-  Après la création, le navigateur revient sur `<hub>/games/<uuid>/seat?character=<ref>`
-  avec le personnage présélectionné. Tout autre `return_to` est refusé (422) :
-  pas de redirection ouverte.
+  sinon fiche privée que le hub rattache), `universe_ref`, `edition_id` et
+  `return_to=/games/<uuid>/seat`. Une édition absente des règles ouvre la fiche
+  en texte seul (R-4). Après la création vient l'étape portrait
+  (`/characters/<id>/portrait-step`, R-3 : générer ou continuer sans), puis le
+  navigateur revient sur `<hub>/games/<uuid>/seat?character=<ref>` avec le
+  personnage présélectionné. Tout autre `return_to` est refusé (422) : pas de
+  redirection ouverte.
 - Progression des 12 classes et multiclasse : sous-classes, sorts, invocations,
   dons et augmentations réparties, avec actualisation des choix dépendants.
   La validation REST conserve les prérequis et budgets du catalogue épinglé.
