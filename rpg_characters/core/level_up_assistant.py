@@ -135,28 +135,51 @@ class LevelUpAssistant:
                 if draft.hit_points_method == 'roll' and draft.hit_points_roll is None:
                     draft.hit_points_roll = secrets.randbelow(options['gains']['hit_points']['die']) + 1
             else:
-                names = {field['name'] for field in options['fields'] if field['step'] == step}
-                if not set(values) <= names:
-                    raise LevelUpRefused([{'field': name, 'code': 'unknown_field', 'message': ''}
-                                          for name in sorted(set(values) - names)])
+                before = {field['name'] for field in options['fields'] if field['step'] == step}
                 # Revenir sur une étape efface les choix des étapes suivantes, qui peuvent en dépendre.
                 later = set(ORDER[ORDER.index(step) + 1:])
                 kept = {name: value for name, value in draft.selections.items()
                         if self._step_of(name) not in later and self._step_of(name) != step}
-                selections = kept | values
+                # Les champs d'une étape dépendent de ses choix (un autre don a ses propres choix) : le moteur
+                # les recalcule avec les nouvelles valeurs, celles d'un champ disparu sont abandonnées.
+                after = {field['name'] for field in self.rules.level_up_options(
+                    character.edition_id, character.adapter_version, lang,
+                    {'state': character.data['progression'], 'class_ref': draft.class_ref,
+                     'selections': kept | values}, request_id)['data']['fields'] if field['step'] == step}
+                if not set(values) <= before | after:
+                    raise LevelUpRefused([{'field': name, 'code': 'unknown_field', 'message': ''}
+                                          for name in sorted(set(values) - before - after)])
+                selections = kept | {name: value for name, value in values.items() if name in after}
                 checked = self.rules.level_up_check(character.edition_id, character.adapter_version, lang, {
                     'state': character.data['progression'], 'class_ref': draft.class_ref,
                     'selections': selections}, request_id)['data']
                 if not checked['valid']:
                     raise LevelUpRefused(checked['errors'])
                 draft.selections = selections
+                if after != before:
+                    # Nouveaux choix à faire sur cette étape : le joueur y reste.
+                    return self._commit(session, character, draft, request_id, lang)
             following = [name for name in ORDER if name in options['steps'] or name == 'review']
             draft.step = following[following.index(step) + 1]
-            draft.updated_at = datetime.now(timezone.utc)
-            session.add(draft)
-            session.commit()
-            session.refresh(draft)
-            return self._view(character, draft, self._options(character, draft, request_id, lang))
+            return self._commit(session, character, draft, request_id, lang)
+
+    def _commit(self, session, character, draft, request_id, lang):
+        draft.updated_at = datetime.now(timezone.utc)
+        session.add(draft)
+        session.commit()
+        session.refresh(draft)
+        return self._view(character, draft, self._options(character, draft, request_id, lang))
+
+    def guard_direct(self, principal, character_id, request_id):
+        """La montée directe d'une fiche de campagne ne contourne ni le dé de vie ni le réglage de la campagne."""
+        with Session(self.engine) as session:
+            character = self.repository._owned(session, character_id, principal, 'characters:write')
+            if character.campaign_ref is None:
+                return
+            draft = session.get(LevelUpDraft, character.id)
+            rolled = draft is not None and draft.hit_points_roll is not None
+            if rolled or self.experience._settings(character.campaign_ref, request_id)['hit_points'] == 'roll':
+                raise VersionConflict('Rolled hit points come from the level-up assistant', 'use_level_up_assistant')
 
     def back(self, principal, character_id, step, request_id, lang='en'):
         """Revenir à une étape déjà franchie (le dé lancé reste acquis)."""
@@ -183,11 +206,12 @@ class LevelUpAssistant:
         """Vérification complète par le moteur, puis montée de niveau atomique de la fiche."""
         with Session(self.engine) as session:
             character = self._character(session, principal, character_id)
+            # Déjà appliquée (même si le brouillon n'a pas pu être effacé) : même résultat.
+            replay = self._replayed(session, character, operation_id)
+            if replay is not None:
+                return replay
             draft = session.get(LevelUpDraft, character.id)
             if draft is None or draft.operation_id != operation_id:
-                replay = self._replayed(session, character, operation_id)
-                if replay is not None:
-                    return replay
                 raise VersionConflict('No level-up in progress', 'level_up_draft_missing')
             draft = self._draft(session, character, request_id)
             if draft.step != 'review':

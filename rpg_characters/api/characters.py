@@ -305,6 +305,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         if value.change.get('hit_points', {'method': 'average'}) != {'method': 'average'}:
             # Un dé de vie lancé ne vient que de l'assistant, qui le tire côté serveur (lot 2).
             raise ValueError('Rolled hit points come from the level-up assistant')
+        app.state.level_up.guard_direct(principal, 'character/' + str(ident), request.state.request_id)
         return repository.level_up(principal, 'character/' + str(ident), value.model_dump(), snapshot(request, lang, version))
 
     @app.post('/api/v1/characters/{ident}/rollback')

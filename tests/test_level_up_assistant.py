@@ -320,3 +320,66 @@ def test_rules_client_calls_the_engine_tools(identity):
         client.level_up_check('dnd5e-srd-5.2.1', '1.3.1', 'en', {'state': {}}, str(uuid4()))
     assert seen == [('POST', '/api/v1/editions/dnd5e-srd-5.2.1/level-up/options', {'lang': 'fr', 'version': '1.3.1'}),
                     ('POST', '/api/v1/editions/dnd5e-srd-5.2.1/level-up/check', {'lang': 'en', 'version': '1.3.1'})]
+
+
+def reach_feat_step(client, token, path):
+    """Niveau 4 du guerrier : jusqu'à l'étape du don."""
+    award(client, gm(token), source='manual', amount=5400, reason='Grande quête')
+    for _ in range(2):
+        apply(client, player(token), path, finish(client, player(token), path, {'subclass': {'subclass_ref': 'subclass/champion'}}))
+    step(client, player(token), path, 'hit_points')
+    view = assistant(client, player(token), path).json()
+    return step(client, player(token), path, 'features', defaults(view)).json()
+
+
+def test_choosing_another_feat_shows_its_own_choices_before_moving_on(table):
+    client, token, access, rules, (alice, _), _ = table
+    view = reach_feat_step(client, token, alice)
+    assert view['step'] == 'feat' and 'feat.increases.strength' in defaults(view)
+    # Le formulaire renvoie tous les champs de l'étape, ceux de l'amélioration de caractéristique compris.
+    response = step(client, player(token), alice, 'feat', defaults(view) | {'feat.ref': 'feat/magic-initiate'})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    names = [field['name'] for field in view['fields']]
+    assert view['step'] == 'feat' and view['selections']['feat.ref'] == 'feat/magic-initiate'
+    assert 'feat.increases.strength' not in names and len(names) > 1  # les choix propres au don
+    assert not any(name.startswith('feat.increases') for name in view['selections'])
+    view = step(client, player(token), alice, 'feat', defaults(view)).json()
+    assert view['step'] == 'review'
+    done = apply(client, player(token), alice, view)
+    assert done.status_code == 200, done.text
+    assert done.json()['data']['steps'][-1]['feat']['ref'] == 'feat/magic-initiate'
+
+
+def test_direct_level_up_cannot_bypass_the_campaign_hit_points(table, monkeypatch):
+    client, token, access, rules, (alice, _), _ = table
+    access.settings['hit_points'] = 'roll'
+    award(client, gm(token), source='manual', amount=600, reason='Quête')
+    monkeypatch.setattr('rpg_characters.core.level_up_assistant.secrets.randbelow', lambda n: 0)
+    step(client, player(token), alice, 'hit_points')  # 1 au dé : le joueur voudrait la moyenne
+    version = sheet(client, player(token), alice)['version']
+    direct = {'expected_version': version, 'operation_id': str(uuid4()),
+              'change': {'class_ref': 'class/fighter', 'choices': {}}}
+    response = client.post(alice + '/level-up', headers=player(token), json=direct)
+    assert response.status_code == 409 and response.json()['error']['code'] == 'use_level_up_assistant'
+    # Repasser la campagne à la moyenne n'efface pas un dé déjà lancé.
+    access.settings['hit_points'] = 'average'
+    response = client.post(alice + '/level-up', headers=player(token), json=direct)
+    assert response.status_code == 409 and response.json()['error']['code'] == 'use_level_up_assistant'
+    assert sheet(client, player(token), alice)['version'] == version
+
+
+def test_web_assistant_offers_the_choices_of_another_feat(table):
+    from test_frontend import Forms, login, post
+    client, token, access, rules, (alice, _), _ = table
+    reach_feat_step(client, token, alice)
+    web = '/characters/' + alice.rsplit('/', 1)[1]
+    login(client, token, campaigns={CAMPAIGN: 'player'})
+    page = client.get(web + '/level-up/assistant?lang=fr')
+    form = next(f for f in Forms(page.text).forms if f['action'].endswith('/level-up/assistant?lang=fr')
+                and f['values'].get('action') != ['back'])
+    response = post(client, form['action'], {**form['values'], 'feat.ref': 'feat/magic-initiate'})
+    assert response.status_code == 303, response.text
+    view = assistant(client, player(token), alice).json()
+    assert view['step'] == 'feat' and view['selections']['feat.ref'] == 'feat/magic-initiate'
+    assert 'feat.increases.strength' not in [field['name'] for field in view['fields']]

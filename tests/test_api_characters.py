@@ -53,6 +53,11 @@ class CurrentAccess:
         return [{'ref':ref,'name':'Campagne de test','universe_ref':'codex:universe/test'}
                 for ref, role in principal.get('campaigns',{}).items() if self.check(principal,ref,request_id)==role]
 
+    def campaign_progression(self, campaign_ref, request_id):
+        if not self.available:
+            raise DependencyUnavailable()
+        return {'mode': 'xp', 'absents_included': True, 'hit_points': 'average', 'gm_type': 'human'}
+
     def universe(self, ref, edition, request_id, *, campaign_ref=None):
         if not self.available:
             raise DependencyUnavailable()

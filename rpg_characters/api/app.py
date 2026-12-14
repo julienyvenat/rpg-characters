@@ -66,6 +66,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'level_up_draft_missing': ('Aucune montée de niveau en cours : reprends l’assistant.', 'No level-up in progress: reopen the assistant.'),
             'level_up_unfinished': ('Termine toutes les étapes avant de valider.', 'Finish every step before confirming.'),
             'level_up_refused': ('Les règles refusent ce choix.', 'The rules refuse this choice.'),
+            'use_level_up_assistant': ('Ce personnage monte de niveau avec l’assistant (dé de vie de la campagne).', 'This character levels up with the assistant (campaign Hit Die).'),
         }
         localized = messages.get(code)
         message = localized[0 if lang == 'fr' else 1] if localized else ('Échec de la requête' if lang == 'fr' else 'Request failed')
