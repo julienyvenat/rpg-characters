@@ -506,7 +506,7 @@ def register_frontend(app, settings):
     async def party_progression_action(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
         actor = principal(request)
         form = await form_data(request)
-        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision'}:
+        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision', 'character', 'level'}:
             return failure(request, 422, actor)
         base = '/api/v1/campaigns/' + campaign
         try:
@@ -517,6 +517,15 @@ def register_frontend(app, settings):
             elif action == 'milestone':
                 path, body = base + '/milestones', {'operation_id': operation, 'title': one(form, 'title'),
                                                      'reason': one(form, 'reason')}
+            elif action == 'level_up_cancel':
+                # XP-12 : le MJ humain annule la dernière montée ; le joueur la refait avec l'assistant.
+                path = '/api/v1/characters/' + str(UUID(one(form, 'character')))
+                status, character = await rest(request, 'GET', path)
+                if status != 200: return failure(request, status, actor)
+                # La montée visée est celle du niveau que le MJ a vu : une montée faite depuis n'est pas annulée.
+                if character['derived'].get('total_level') != int(one(form, 'level')): return failure(request, 409, actor)
+                path, body = path + '/level-up/cancel', {'operation_id': operation, 'reason': one(form, 'reason') or None,
+                                                         'expected_version': character['version']}
             elif action in ('decision', 'cancel'):
                 award = str(UUID(one(form, 'award')))
                 path = base + '/awards/' + award + '/' + action
@@ -679,7 +688,7 @@ def register_frontend(app, settings):
         if parts[0] == 'arcanum': return words['arcanum'] + ' ' + parts[1]
         return label(parts[-1], labels)
 
-    async def assistant_page(request, ident, actor, status=200, errors=None):
+    async def assistant_page(request, ident, actor, status=200, errors=None, suggestion=None):
         """Assistant de montée de niveau (CDC XP, lot 2) : une étape par page, choix publiés par rpg-rules."""
         code, view = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/level-up/assistant')
         if code == 409 and view.get('error', {}).get('code') == 'no_pending_level':
@@ -689,7 +698,7 @@ def register_frontend(app, settings):
         if status_code != 200: return failure(request, status_code, actor)
         return render(request, 'level_assistant.html', status=status, actor=actor, view=view, ident=str(ident),
                       character=character, labels=await names(request, character), errors=errors or {},
-                      field_label=lambda name, labels: field_label(name, language(request), labels))
+                      suggestion=suggestion, field_label=lambda name, labels: field_label(name, language(request), labels))
 
     @app.get('/characters/{ident}/level-up/assistant', include_in_schema=False)
     async def level_up_assistant(request: Request, ident: UUID):
@@ -709,6 +718,12 @@ def register_frontend(app, settings):
                 return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
         elif action == 'back':
             status, body = await rest(request, 'POST', base + '/back', body={'step': one(form, 'step')}, form=form)
+        elif action == 'suggest':
+            # Suggestion de l'IA (XP-11) : affichée et présélectionnée, rien n'est enregistré avant « Continuer ».
+            status, body = await rest(request, 'POST', base + '/suggestion',
+                                      body={'question': (one(form, 'question') or '')[:500]}, form=form)
+            if status == 200:
+                return await assistant_page(request, ident, actor, suggestion=body)
         elif action == 'step':
             code, view = await rest(request, 'GET', base)
             if code != 200: return failure(request, code, actor)

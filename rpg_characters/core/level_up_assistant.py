@@ -21,6 +21,9 @@ from .experience import current_level
 from .history import VersionConflict
 from .character import TEXT_ADAPTER
 
+FILTERED = {'fr': "Seuls les choix permis par les règles sont présélectionnés ; vérifie-les avant de continuer.",
+            'en': 'Only the choices allowed by the rules are preselected; check them before continuing.'}
+
 ORDER = ('hit_points', 'subclass', 'features', 'feat', 'spells', 'review')
 
 
@@ -46,8 +49,9 @@ class LevelUpDraft(SQLModel, table=True):
 
 
 class LevelUpAssistant:
-    def __init__(self, repository, experience, rules):
+    def __init__(self, repository, experience, rules, suggestions=None):
         self.repository, self.experience, self.rules = repository, experience, rules
+        self.suggestions = suggestions
         self.engine = repository.engine
         SQLModel.metadata.create_all(self.engine, tables=[LevelUpDraft.__table__])
 
@@ -82,11 +86,26 @@ class LevelUpAssistant:
         if draft is None:
             draft = LevelUpDraft(character_id=character.id, owner_sub=character.owner_sub, from_level=level,
                                  class_ref=state['class_levels'][-1], hit_points_method=method,
+                                 hit_points_roll=self._cancelled_roll(session, character) if method == 'roll' else None,
                                  operation_id=str(uuid4()))
             session.add(draft)
             session.commit()
             session.refresh(draft)
         return draft
+
+    @staticmethod
+    def _cancelled_roll(session, character):
+        """Dé de vie d'une montée annulée par le MJ (XP-12) : la refaire ne le relance pas."""
+        from sqlmodel import select
+        from .history import Revision
+        from .state_history import LevelUpCancellation
+        cancel = session.exec(select(LevelUpCancellation).where(LevelUpCancellation.character_id == character.id)
+                              .order_by(LevelUpCancellation.version.desc())).first()
+        if cancel is None or session.exec(select(Revision).where(
+                Revision.character_id == character.id, Revision.kind == 'level_up',
+                Revision.version > cancel.version)).first() is not None:
+            return None
+        return cancel.hit_points_roll
 
     def _options(self, character, draft, request_id, lang):
         body = {'state': character.data['progression'], 'class_ref': draft.class_ref, 'selections': draft.selections}
@@ -170,6 +189,55 @@ class LevelUpAssistant:
         session.refresh(draft)
         return self._view(character, draft, self._options(character, draft, request_id, lang))
 
+    def suggest(self, principal, character_id, question, request_id, labels, lang='en'):
+        """XP-11 : suggestion de l'IA pour l'étape en cours, au joueur propriétaire seulement. L'IA reçoit les choix
+        valides publiés par le moteur ; on ne garde que les choix encore dans ces listes et acceptés par le moteur."""
+        from .level_up_suggestion import allowed
+        with Session(self.engine) as session:
+            character = self._character(session, principal, character_id)
+            draft = self._draft(session, character, request_id)
+            options = self._options(character, draft, request_id, lang)
+        fields = {field['name']: field for field in options['fields'] if field['step'] == draft.step}
+        if draft.step in ('hit_points', 'review') or not fields:
+            raise VersionConflict('No choice to suggest', 'no_choice_to_suggest')
+        label = lambda ref: str(labels.get(ref) or ref)[:200]
+        payload = {'owner_sub': character.owner_sub, 'character_id': character.id, 'lang': lang,
+                   'question': question, 'step': draft.step,
+                   'character': {'name': character.name, 'class_label': label(draft.class_ref),
+                                 'level': options['level'], 'class_level': options['class_level']},
+                   'fields': [{'name': name, 'kind': field['kind'], 'count': field['count'],
+                               'minimum': field['minimum'], 'maximum': field['maximum'],
+                               'options': [{'ref': option, 'label': label(option)} for option in field['options']]}
+                              for name, field in fields.items()]}
+        answer = self.suggestions.suggest(payload, request_id)
+        offered = len(answer['picks'])
+        picks = {}
+        for pick in answer['picks']:
+            name = pick.get('field')
+            if name in fields and name not in picks and allowed(fields[name], pick.get('value')):
+                picks[name] = pick['value']
+        kept = {name: value for name, value in draft.selections.items()
+                if self._step_of(name) != draft.step and self._step_of(name) in ORDER[:ORDER.index(draft.step)]}
+        for _ in range(2):
+            if not picks:
+                break
+            checked = self.rules.level_up_check(character.edition_id, character.adapter_version, lang, {
+                'state': character.data['progression'], 'class_ref': draft.class_ref,
+                'selections': kept | picks}, request_id)['data']
+            if checked['valid']:
+                break
+            # Le moteur refuse : les champs en cause sont retirés, puis tout est revérifié une fois.
+            refused = {error.get('field') for error in checked['errors']}
+            picks = {name: value for name, value in picks.items() if name not in refused} if refused & set(picks) else {}
+        else:
+            picks = {}
+        # Sans choix gardé, ou avec un choix écarté, le texte de l'IA pourrait conseiller un choix interdit : il est remplacé.
+        explanation = answer['explanation'] if picks and len(picks) == offered else FILTERED[lang if lang in FILTERED else 'en']
+        return {'step': draft.step, 'explanation': explanation,
+                'picks': [{'field': name, 'value': value,
+                           'labels': [label(v) for v in (value if isinstance(value, list) else [value])]}
+                          for name, value in picks.items()]}
+
     def guard_direct(self, principal, character_id, request_id):
         """La montée directe d'une fiche de campagne ne contourne ni le dé de vie ni le réglage de la campagne."""
         with Session(self.engine) as session:
@@ -243,4 +311,8 @@ class LevelUpAssistant:
                                                   Revision.kind == 'level_up')).first()
         if row is None:
             return None
+        if session.exec(select(Revision).where(Revision.character_id == character.id,
+                                               Revision.kind == 'level_up_cancel',
+                                               Revision.version > row.version)).first() is not None:
+            raise VersionConflict('Level-up cancelled by the GM', 'level_up_cancelled')
         return dict(row.snapshot) | {'id': character.id, 'version': row.version}

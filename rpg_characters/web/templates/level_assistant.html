@@ -1,7 +1,7 @@
 {% extends 'base.html' %}{% block content %}
-{% set a = {'title': 'Monter de niveau', 'none': 'Aucune montée de niveau n’est en attente pour ce personnage.', 'back_sheet': 'Retour à la fiche', 'later': 'Plus tard', 'later_note': 'Tes choix sont gardés : tu reprendras ici, au repos ou entre deux séances.', 'gains': 'Ce que t’apporte ce niveau', 'subclass_gains': 'Sous-classe', 'proficiency': 'Bonus de maîtrise', 'hp': 'Points de vie', 'continue': 'Continuer', 'roll': 'Lancer le dé de vie', 'average_hp': 'Tu gagnes la moyenne du d', 'rolled': 'Dé de vie lancé', 'to_roll': 'Tu lances le d', 'review': 'Récapitulatif', 'confirm': 'Monter au niveau', 'edit': 'Modifier', 'checked': 'Chaque choix est vérifié par le moteur de règles.', 'count': 'à choisir',
+{% set a = {'title': 'Monter de niveau', 'none': 'Aucune montée de niveau n’est en attente pour ce personnage.', 'back_sheet': 'Retour à la fiche', 'later': 'Plus tard', 'later_note': 'Tes choix sont gardés : tu reprendras ici, au repos ou entre deux séances.', 'gains': 'Ce que t’apporte ce niveau', 'subclass_gains': 'Sous-classe', 'proficiency': 'Bonus de maîtrise', 'hp': 'Points de vie', 'continue': 'Continuer', 'roll': 'Lancer le dé de vie', 'average_hp': 'Tu gagnes la moyenne du d', 'rolled': 'Dé de vie lancé', 'to_roll': 'Tu lances le d', 'review': 'Récapitulatif', 'confirm': 'Monter au niveau', 'edit': 'Modifier', 'checked': 'Chaque choix est vérifié par le moteur de règles.', 'count': 'à choisir', 'suggest': 'Demander une suggestion', 'question': 'Ta question (facultatif)', 'question_hint': 'Ex. : quel sort choisir pour un soigneur ?', 'suggestion': 'Suggestion de l’IA', 'suggestion_note': 'Les choix suggérés sont présélectionnés : vérifie-les, puis continue.', 'no_pick': 'Aucun choix à présélectionner.',
    'steps': {'hit_points': 'Points de vie', 'subclass': 'Sous-classe', 'features': 'Aptitudes', 'feat': 'Don ou caractéristiques', 'spells': 'Sorts', 'review': 'Récapitulatif'}} if lang == 'fr' else
-  {'title': 'Level up', 'none': 'This character has no pending level-up.', 'back_sheet': 'Back to the sheet', 'later': 'Later', 'later_note': 'Your choices are kept: you will resume here, at a rest or between sessions.', 'gains': 'What this level gives you', 'subclass_gains': 'Subclass', 'proficiency': 'Proficiency bonus', 'hp': 'Hit points', 'continue': 'Continue', 'roll': 'Roll the Hit Die', 'average_hp': 'You gain the average of the d', 'rolled': 'Hit Die rolled', 'to_roll': 'You roll the d', 'review': 'Summary', 'confirm': 'Reach level', 'edit': 'Change', 'checked': 'Every choice is checked by the rules engine.', 'count': 'to choose',
+  {'title': 'Level up', 'none': 'This character has no pending level-up.', 'back_sheet': 'Back to the sheet', 'later': 'Later', 'later_note': 'Your choices are kept: you will resume here, at a rest or between sessions.', 'gains': 'What this level gives you', 'subclass_gains': 'Subclass', 'proficiency': 'Proficiency bonus', 'hp': 'Hit points', 'continue': 'Continue', 'roll': 'Roll the Hit Die', 'average_hp': 'You gain the average of the d', 'rolled': 'Hit Die rolled', 'to_roll': 'You roll the d', 'review': 'Summary', 'confirm': 'Reach level', 'edit': 'Change', 'checked': 'Every choice is checked by the rules engine.', 'count': 'to choose', 'suggest': 'Ask for a suggestion', 'question': 'Your question (optional)', 'question_hint': 'E.g.: which spell for a healer?', 'suggestion': 'AI suggestion', 'suggestion_note': 'The suggested choices are preselected: check them, then continue.', 'no_pick': 'No choice to preselect.',
    'steps': {'hit_points': 'Hit points', 'subclass': 'Subclass', 'features': 'Features', 'feat': 'Feat or abilities', 'spells': 'Spells', 'review': 'Summary'}} %}
 {% set base = '/characters/' ~ ident %}
 <h1>{{ a.title }}</h1>
@@ -29,9 +29,10 @@
 <button class="primary">{{ a.roll if view.hit_points.method == 'roll' and not view.hit_points.roll else a.continue }}</button>
 {% else %}
 <input type="hidden" name="action" value="step">
+{% set suggested = {} %}{% if suggestion %}{% for pick in suggestion.picks %}{% set _ = suggested.update({pick.field: pick.value}) %}{% endfor %}{% endif %}
 {% for field in view.fields %}
 <label>{{ field_label(field.name, labels) }}{% if field.count is not none %} · {{ field.count }} {{ a.count }}{% endif %}
-{% set chosen = view.selections.get(field.name, field.selected) %}
+{% set chosen = suggested.get(field.name, view.selections.get(field.name, field.selected)) %}
 {% if field.kind == 'number' %}<input type="number" name="{{ field.name }}" value="{{ chosen }}" min="{{ field.minimum }}" max="{{ field.maximum }}" required>
 {% elif field.kind == 'select' %}<select name="{{ field.name }}" required>{% for option in field.options %}<option value="{{ option }}"{% if option == chosen %} selected{% endif %}>{{ label(option, labels) }}</option>{% endfor %}</select>
 {% else %}<select name="{{ field.name }}" multiple size="{{ [field.options|length, 8]|min }}">{% for option in field.options %}<option value="{{ option }}"{% if option in chosen %} selected{% endif %}>{{ label(option, labels) }}</option>{% endfor %}</select>{% endif %}
@@ -42,6 +43,15 @@
 <button class="primary">{{ a.continue }}</button>
 {% endif %}
 </form>
+{% if view.step not in ('hit_points', 'review') %}
+{% if suggestion %}<section class="notice" data-field="suggestion" aria-label="{{ a.suggestion }}"><h2>{{ a.suggestion }}</h2><p>{{ suggestion.explanation }}</p>
+{% if suggestion.picks %}<ul>{% for pick in suggestion.picks %}<li>{{ field_label(pick.field, labels) }} : {{ pick.labels|join(', ') }}</li>{% endfor %}</ul><p class="muted">{{ a.suggestion_note }}</p>{% else %}<p class="muted">{{ a.no_pick }}</p>{% endif %}</section>{% endif %}
+<form method="post" action="{{ base }}/level-up/assistant?lang={{ lang }}" class="level-suggestion">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="suggest">
+<label>{{ a.question }}<input type="text" name="question" maxlength="500" placeholder="{{ a.question_hint }}"></label>
+<button class="secondary">{{ a.suggest }}</button>
+</form>
+{% endif %}
 {% set done = view.steps[:view.steps.index(view.step)] %}
 {% if done %}<div class="actions">{% for s in done %}<form method="post" action="{{ base }}/level-up/assistant?lang={{ lang }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="back"><input type="hidden" name="step" value="{{ s }}"><button class="secondary">{{ a.edit }} : {{ a.steps[s] }}</button></form>{% endfor %}</div>{% endif %}
 <p><a href="{{ base }}?lang={{ lang }}">{{ a.later }}</a> · <span class="muted">{{ a.later_note }}</span></p>

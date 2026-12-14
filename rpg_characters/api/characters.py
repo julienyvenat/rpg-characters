@@ -111,7 +111,9 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     from rpg_characters.api.experience import register_experience
     register_experience(app, settings, repository, access, experience_rules, mutation=mutation)
     from rpg_characters.api.level_up import register_level_up
-    register_level_up(app, repository, mutation=mutation, snapshot=snapshot)
+    from rpg_characters.core.level_up_suggestion import SuggestionClient
+    register_level_up(app, repository, mutation=mutation, snapshot=snapshot,
+                      suggestions=SuggestionClient(settings, tokens))
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,
@@ -491,6 +493,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                         raise ValueError('Missing campaign history')
                     item.update(campaign_ref=binding.campaign_ref, universe_ref=binding.universe_ref,
                                 previous_universe_ref=binding.previous_universe_ref)
+                if row.kind == 'level_up_cancel':
+                    from rpg_characters.core.state_history import LevelUpCancellation
+                    trace = session.get(LevelUpCancellation, character_id + '/' + row.operation_id)
+                    if trace is None or trace.version != row.version:
+                        raise ValueError('Missing level-up cancellation history')
+                    item.update(reason=trace.reason, cancelled_version=trace.cancelled_version)
                 if row.kind == 'detach_campaign':
                     receipt = session.get(DetachReceipt, character_id + '/' + row.operation_id)
                     if (receipt is None or receipt.version != row.version

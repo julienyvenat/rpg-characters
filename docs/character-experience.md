@@ -1,4 +1,4 @@
-# XP et montée de niveau (lots 0 et 1)
+# XP et montée de niveau (lots 0 à 3)
 
 CDC « XP et montée de niveau » v1.0 (validé le 02/12/2026), exigences XP-2 à XP-8.
 Le lot 2 (assistant de montée de niveau, XP-8 à XP-10) est décrit plus bas.
@@ -61,6 +61,8 @@ annule une attribution, attribue de l'XP (mode XP) ou valide un jalon (mode jalo
 | Attribuer de l'XP | non (403) | oui | oui |
 | Déclarer un jalon | non (403) | validé | proposé |
 | Valider, rejeter, annuler | non | oui | non (403) |
+| Annuler une montée de niveau (lot 3) | non (403) | oui | non (403) |
+| Demander une suggestion (lot 3) | son personnage | non | non |
 
 ## REST
 
@@ -114,3 +116,42 @@ REST (joueur propriétaire, `characters:write`) :
 Tests : `tests/test_level_up_assistant.py` (faux moteur = copie de `rpg_rules/core/level_up.py`, vérifiée
 identique quand rpg-rules est voisin) et `tests/test_level_up_rules_real.py` (vrai moteur en processus,
 ignoré sans rpg-rules voisin).
+
+## Suggestions de l'IA et annulation par le MJ (lot 3)
+
+XP-11 et XP-12 du CDC.
+
+**Suggestion (XP-11).** Sur une étape à choix de l'assistant (sous-classe, aptitudes, don, sorts), le joueur
+propriétaire peut demander une suggestion, avec une question facultative (« quel sort choisir pour un
+soigneur ? »). Ce service envoie à rpg-gm-agents (`POST /api/v1/level-up-suggestions`, jeton de service
+`gm-agents:run`) l'étape, ses champs et **les choix valides publiés par le moteur** (`level-up/options`), avec
+leurs libellés. Il ne garde de la réponse que les choix encore dans ces listes (forme et nombre compris), puis
+les fait revérifier par le moteur (`level-up/check`) : un champ refusé est retiré, et l'explication de l'IA est
+alors remplacée par un texte neutre (elle pourrait conseiller le choix écarté). Rien n'est enregistré :
+l'écran affiche l'explication et présélectionne les choix, le joueur valide en continuant.
+
+- `POST /api/v1/characters/{id}/level-up/assistant/suggestion` `{"question": "…"}` (≤ 500 caractères,
+  propriétaire, `characters:write`) → `{step, explanation, picks: [{field, value, labels}]}`. 409
+  `no_choice_to_suggest` sur les étapes points de vie et récapitulatif ; 503 si rpg-gm-agents ne répond pas.
+- MCP : `suggest_level_up`.
+
+**Annulation par le MJ (XP-12).** Le MJ humain de la campagne annule la **dernière** montée de niveau d'une
+fiche, si la fiche n'a pas changé de niveau ni de choix depuis et si la montée a été faite dans cette campagne
+(pas avant un rattachement ; sinon 409 `level_up_not_cancellable`). La fiche
+revient aux données de la révision d'avant la montée, revalidées par l'adaptateur ; l'état de table (PV courants,
+ressources dépensées, inventaire) est gardé et réconcilié comme lors d'une montée. Le niveau annulé redevient en attente
+(`pending_level` au moins égal à ce niveau, même si une attribution d'XP l'avait effacé) et le joueur refait la
+montée avec l'assistant ; rejouer l'ancienne validation répond 409 `level_up_cancelled`. Si les PV de la campagne sont
+lancés, le dé de vie de la montée annulée est repris : annuler ne sert pas à relancer un mauvais jet.
+
+Journal : une révision `level_up_cancel` au nom du MJ (`restored_version` = révision rétablie) et sa trace
+`levelupcancellation` (raison, `request_id`, révision annulée, dé de vie) ; `/history` montre `reason` et
+`cancelled_version`. Écran : « Annuler la dernière montée » (avec raison) sur la page de progression du groupe, pour
+le MJ humain. Le rejeu du journal vérifie la trace,
+que la révision annulée est une montée et que la fiche rétablie est identique à celle d'avant.
+
+- `POST /api/v1/characters/{id}/level-up/cancel` `{"expected_version", "operation_id", "reason"}` (MJ humain,
+  `characters:state`) ; rejouable par `operation_id`. Un joueur et le MJ IA reçoivent 403.
+- MCP : `cancel_level_up`.
+
+Tests : `tests/test_level_up_suggestion.py`, `tests/test_level_up_cancel.py`.
