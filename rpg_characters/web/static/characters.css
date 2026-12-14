@@ -36,7 +36,7 @@ form.inline{display:inline;margin:0}.roll{min-width:5rem;text-align:center}
 .hero-name{margin:0;line-height:1.2}
 figure.portrait{display:block;width:auto;height:auto;max-width:20rem;margin:1.5rem 0;border:0;border-radius:0;background:none;font-size:inherit;font-weight:inherit}figure.portrait img{display:block;width:100%;height:auto;max-height:24rem;object-fit:contain;border-radius:.75rem}
 .button.big{display:block;width:100%;text-align:center;font-size:1.2rem}.button.secondary{min-height:var(--touch)}
-.sheet-text{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);border:1px solid #425064;border-radius:.75rem;padding:1rem}
+.sheet-text{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);border:1px solid var(--da-line);border-radius:.75rem;padding:1rem}
 .joined{margin:.8rem 0}.dictate{margin:.2rem 0 .8rem}form.step{margin:1rem 0}
 [hidden]{display:none!important}
 /* DA lot 1 (DA-6/DA-7) : à 390 px, tout lien isolé (en-tête, lien seul dans un paragraphe, une définition, une puce, une section) offre une zone tactile de 44 px. */
