@@ -19,6 +19,12 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Deux moitiés en parallèle (un fichier de tests sur deux) : la suite complète d'un seul tenant dépassait 8 min
+    # sur les runners à 2 cœurs, trop près de la limite de 10 min du CDC.
+    strategy:
+      fail-fast: false
+      matrix:
+        moitie: [0, 1]
     env:
       # CI-3 : faux fournisseur forcé, aucune clé d'IA ni secret dans la CI. Les piles multi-services (tests real_*)
       # sont réservées à la préprod : leurs dépôts voisins sont absents ici et ces tests sont sautés (visibles avec -rs).
@@ -44,4 +50,4 @@ jobs:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: localhost,127.0.0.1,::1
-        run: .venv/bin/python -m pytest -q --durations=15 -rs
+        run: .venv/bin/python -m pytest -q --durations=15 -rs $(ls tests/test_*.py | awk -v m=${{ matrix.moitie }} 'NR % 2 == m')
