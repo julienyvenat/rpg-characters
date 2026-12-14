@@ -268,3 +268,55 @@ def test_only_the_owner_levels_up_their_character(table):
     access.roles['user/alice', CAMPAIGN] = 'player'
     assert apply(client, player(token), alice, view).status_code == 200
 
+
+
+def test_web_assistant_guides_the_player_in_french(table, monkeypatch):
+    from test_frontend import Forms, login, post
+    client, token, access, rules, (alice, _), _ = table
+    access.settings['hit_points'] = 'roll'
+    monkeypatch.setattr('rpg_characters.core.level_up_assistant.secrets.randbelow', lambda n: 6)
+    web = '/characters/' + alice.rsplit('/', 1)[1]
+    login(client, token, campaigns={CAMPAIGN: 'player'})
+    assert 'data-field="no-level-up"' in client.get(web + '/level-up/assistant?lang=fr').text
+    award(client, gm(token), source='manual', amount=600, reason='Quête')
+    assert web + '/level-up/assistant?lang=fr' in client.get(web + '?lang=fr').text  # la notice mène à l'assistant
+    page = client.get(web + '/level-up/assistant?lang=fr')
+    assert page.status_code == 200 and 'Ce que t’apporte ce niveau' in page.text
+    assert 'Tu lances le d10' in page.text and 'aria-current="step">Points de vie' in page.text
+
+    def submit(page, extra=None):
+        form = next(f for f in Forms(page.text).forms if f['action'].endswith('/level-up/assistant?lang=fr')
+                    and f['values'].get('action') != ['back'])
+        return post(client, form['action'], {**form['values'], **(extra or {})})
+    response = submit(page)
+    assert response.status_code == 303
+    page = client.get(response.headers['location'])
+    assert 'Dé de vie lancé (d10) : 7' in page.text and 'aria-current="step">Aptitudes' in page.text
+    assert 'Bottes d’arme' in page.text
+    refused = submit(page, {'weapon_mastery': ['equipment/longsword']})
+    assert refused.status_code == 422 and 'data-error="weapon_mastery"' in refused.text
+    assert 'Nombre d&#39;options choisies incorrect.' in refused.text
+    page = client.get(submit(refused).headers['location'])
+    assert 'aria-current="step">Récapitulatif' in page.text and 'Monter au niveau 2' in page.text
+    done = submit(page, {'action': 'apply'})
+    assert done.status_code == 303 and done.headers['location'] == web + '?lang=fr'
+    assert sheet(client, player(token), alice)['derived']['total_level'] == 2
+
+
+def test_rules_client_calls_the_engine_tools(identity):
+    import httpx
+    from rpg_characters.core.experience import ExperienceRules
+    settings, _ = identity
+    seen = []
+
+    def engine(request):
+        seen.append((request.method, request.url.path, dict(request.url.params)))
+        if request.url.path.endswith('/level-up/check'):
+            return httpx.Response(422, json={})
+        return httpx.Response(200, json={'data': {'fields': []}})
+    client = ExperienceRules(settings, transport=httpx.MockTransport(engine))
+    assert client.level_up_options('dnd5e-srd-5.2.1', '1.3.1', 'fr', {'state': {}}, str(uuid4())) == {'data': {'fields': []}}
+    with pytest.raises(ValueError):
+        client.level_up_check('dnd5e-srd-5.2.1', '1.3.1', 'en', {'state': {}}, str(uuid4()))
+    assert seen == [('POST', '/api/v1/editions/dnd5e-srd-5.2.1/level-up/options', {'lang': 'fr', 'version': '1.3.1'}),
+                    ('POST', '/api/v1/editions/dnd5e-srd-5.2.1/level-up/check', {'lang': 'en', 'version': '1.3.1'})]

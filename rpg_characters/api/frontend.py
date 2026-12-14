@@ -657,6 +657,79 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
 
+    FIELD_NAMES = {
+        'fr': {'subclass_ref': 'Sous-classe', 'weapon_mastery': 'Bottes d’arme', 'feat.ref': 'Don',
+               'spells.cantrips': 'Sorts mineurs', 'spells.prepared': 'Sorts préparés', 'spells.spellbook': 'Grimoire',
+               'savant_spells': 'Sorts du savant', 'metamagic': 'Métamagie', 'wild_shapes': 'Formes sauvages',
+               'style_cantrips': 'Sorts mineurs du style', 'increase': 'Augmentation', 'invocation': 'Manifestation',
+               'arcanum': 'Arcanum mystique'},
+        'en': {'subclass_ref': 'Subclass', 'weapon_mastery': 'Weapon mastery', 'feat.ref': 'Feat',
+               'spells.cantrips': 'Cantrips', 'spells.prepared': 'Prepared spells', 'spells.spellbook': 'Spellbook',
+               'savant_spells': 'Savant spells', 'metamagic': 'Metamagic', 'wild_shapes': 'Wild Shape forms',
+               'style_cantrips': 'Style cantrips', 'increase': 'Increase', 'invocation': 'Invocation',
+               'arcanum': 'Mystic Arcanum'}}
+
+    def field_label(name, lang, labels):
+        """Nom lisible d'un champ de l'assistant (`feat.increases.strength` → « Augmentation FOR »)."""
+        words, parts = FIELD_NAMES[lang], name.split('.')
+        if name in words: return words[name]
+        if name.startswith('feat.increases.') or name.startswith('invocation_feats.'):
+            return words['increase'] + ' ' + sheet_view.ABILITY_SHORT[lang].get(parts[-1], parts[-1])
+        if parts[0] == 'invocations': return words['invocation'] + ' ' + str(int(parts[1]) + 1) + ('' if parts[-1] == 'ref' else ' · ' + label(parts[-1], labels))
+        if parts[0] == 'arcanum': return words['arcanum'] + ' ' + parts[1]
+        return label(parts[-1], labels)
+
+    async def assistant_page(request, ident, actor, status=200, errors=None):
+        """Assistant de montée de niveau (CDC XP, lot 2) : une étape par page, choix publiés par rpg-rules."""
+        code, view = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/level-up/assistant')
+        if code == 409 and view.get('error', {}).get('code') == 'no_pending_level':
+            return render(request, 'level_assistant.html', actor=actor, view=None, ident=str(ident), labels={})
+        if code != 200: return failure(request, code, actor)
+        status_code, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
+        if status_code != 200: return failure(request, status_code, actor)
+        return render(request, 'level_assistant.html', status=status, actor=actor, view=view, ident=str(ident),
+                      character=character, labels=await names(request, character), errors=errors or {},
+                      field_label=lambda name, labels: field_label(name, language(request), labels))
+
+    @app.get('/characters/{ident}/level-up/assistant', include_in_schema=False)
+    async def level_up_assistant(request: Request, ident: UUID):
+        actor = actor_or_login(request)
+        if actor is None: return login_redirect(request)
+        return await assistant_page(request, ident, actor)
+
+    @app.post('/characters/{ident}/level-up/assistant', include_in_schema=False)
+    async def level_up_assistant_post(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        base = '/api/v1/characters/' + str(ident) + '/level-up/assistant'
+        action = one(form, 'action')
+        if action == 'apply':
+            status, body = await rest(request, 'POST', base + '/apply', body={'operation_id': one(form, 'operation_id')}, form=form)
+            if status == 200:
+                return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request), 303, headers=HEADERS)
+        elif action == 'back':
+            status, body = await rest(request, 'POST', base + '/back', body={'step': one(form, 'step')}, form=form)
+        elif action == 'step':
+            code, view = await rest(request, 'GET', base)
+            if code != 200: return failure(request, code, actor)
+            values = {}
+            try:
+                for field in view['fields']:
+                    raw = form.get(field['name'], [])
+                    if field['kind'] == 'multiple': values[field['name']] = raw
+                    elif field['kind'] == 'number': values[field['name']] = int(one(form, field['name']))
+                    else: values[field['name']] = one(form, field['name'])
+            except ValueError: return failure(request, 422, actor)
+            status, body = await rest(request, 'POST', base + '/step', body={'step': view['step'], 'values': values}, form=form)
+        else: return failure(request, 422, actor)
+        if status == 422 and body.get('error', {}).get('code') == 'level_up_refused':
+            errors = {}
+            for item in body['error']['details']:
+                errors.setdefault(item.get('field') or '', []).append(item['message'])
+            return await assistant_page(request, ident, actor, status=422, errors=errors)
+        if status != 200: return failure(request, status, actor)
+        return RedirectResponse('/characters/' + str(ident) + '/level-up/assistant?lang=' + language(request), 303, headers=HEADERS)
+
     @app.get('/characters/{ident}/spells', include_in_schema=False)
     async def spells(request: Request, ident: UUID):
         actor = actor_or_login(request)

@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import Depends, Request
 from pydantic import Field
 
+from rpg_characters.core.auth import read_principal
 from rpg_characters.core.character import StrictModel
 from rpg_characters.core.level_up_assistant import LevelUpAssistant
 
@@ -32,7 +33,7 @@ def register_level_up(app, repository, *, mutation, snapshot):
     @app.get('/api/v1/characters/{ident}/level-up/assistant',
              description="Assistant de montée de niveau : étape en cours, ce qu'apporte le niveau, choix de l'étape "
                          "(publiés par rpg-rules) et choix déjà faits. Démarre ou reprend la montée du joueur propriétaire.")
-    def assistant_view(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+    def assistant_view(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return assistant.get(principal, ident_of(ident), request.state.request_id, lang)
 
     @app.post('/api/v1/characters/{ident}/level-up/assistant/step',

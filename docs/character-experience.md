@@ -1,8 +1,7 @@
 # XP et montée de niveau (lots 0 et 1)
 
 CDC « XP et montée de niveau » v1.0 (validé le 02/12/2026), exigences XP-2 à XP-8.
-Le lot 2 (assistant de montée de niveau) n'est pas couvert ici : la montée reste
-`POST /api/v1/characters/{id}/level-up`.
+Le lot 2 (assistant de montée de niveau, XP-8 à XP-10) est décrit plus bas.
 
 ## Sources de vérité
 
@@ -76,3 +75,42 @@ annule une attribution, attribue de l'XP (mode XP) ou valide un jalon (mode jalo
 `{campaign}` est l'identifiant de campagne sans le préfixe `campaign/`.
 MCP : `get_campaign_progression`, `award_xp`, `award_milestone`, `decide_milestone`,
 `cancel_award`, mêmes contrôles (le pont MCP appelle la REST).
+
+## Assistant de montée de niveau (lot 2)
+
+Le joueur propriétaire monte son personnage pas à pas : points de vie, sous-classe (au niveau de classe 3),
+aptitudes, don ou amélioration de caractéristique, sorts, puis récapitulatif. Chaque étape affiche ce
+qu'apporte le niveau. **Aucune règle n'est codée ici** : ce qu'apporte le niveau, les choix disponibles et
+leur vérification viennent de rpg-rules (`POST /api/v1/editions/{edition}/level-up/options` et
+`/level-up/check`, catalogue épinglé de la fiche). La montée validée passe ensuite par la montée existante,
+revalidée localement, en une seule transaction.
+
+- En campagne, l'assistant n'ouvre que si une montée est en attente (`can_level_up`), sinon 409
+  `no_pending_level`. Hors campagne, il est toujours ouvert (une classe ; le multiclassage reste dans le
+  formulaire manuel `/characters/{id}/level-up`).
+- Points de vie selon le réglage de la campagne (`hit_points`) : `average` (valeur fixe) ou `roll`. Le dé
+  de vie est lancé par ce service au premier passage sur l'étape et gardé dans le brouillon : revenir ou
+  reprendre ne relance pas. La demande de transition garde `{"method": "roll", "roll": n}` ; la montée
+  directe (`POST …/level-up`, MCP `level_up`) refuse un lancer fourni par le client (422). Hors campagne : moyenne.
+- Reprise (XP-8) : les choix sont gardés dans `levelupdraft` (un brouillon par fiche, lié au niveau de
+  départ). Le joueur peut s'arrêter et reprendre plus tard ; la fiche n'est modifiée qu'à la validation.
+  Revenir sur une étape efface les choix des étapes suivantes, qui peuvent en dépendre. Un brouillon dont
+  la fiche a changé de niveau est abandonné.
+- Validation : vérification complète par le moteur, puis `level_up` atomique avec l'`operation_id` du
+  brouillon (rejouable). Une panne pendant l'écriture laisse la fiche intacte et le brouillon en place.
+
+REST (joueur propriétaire, `characters:write`) :
+
+- `GET /api/v1/characters/{id}/level-up/assistant` : étape en cours, étapes, `gains`, champs de l'étape,
+  choix faits, PV (`method`, `roll`, `gain`, `die`), `operation_id`.
+- `POST …/level-up/assistant/step` `{"step": "features", "values": {"weapon_mastery": […]}}` : 422
+  `level_up_refused` avec le détail par champ (`field`, `code`, `message` FR/EN) si le moteur refuse.
+- `POST …/level-up/assistant/back` `{"step": "hit_points"}` ; `POST …/level-up/assistant/apply`
+  `{"operation_id": …}`.
+
+Écran : `/characters/{id}/level-up/assistant` (une étape par page, sans JavaScript, FR + EN) ; la notice
+« Tu peux monter de niveau » de la fiche y mène.
+
+Tests : `tests/test_level_up_assistant.py` (faux moteur = copie de `rpg_rules/core/level_up.py`, vérifiée
+identique quand rpg-rules est voisin) et `tests/test_level_up_rules_real.py` (vrai moteur en processus,
+ignoré sans rpg-rules voisin).
