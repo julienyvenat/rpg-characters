@@ -9,7 +9,8 @@ from copy import deepcopy
 ABILITIES = ('strength','dexterity','constitution','intelligence','wisdom','charisma')
 
 
-def progression_summary(registry, class_levels, abilities, *, subclasses=None, species_hp_per_level=0):
+def progression_summary(registry, class_levels, abilities, *, subclasses=None, species_hp_per_level=0,
+                        hit_point_rolls=None):
     if (not isinstance(class_levels, list) or not 1 <= len(class_levels) <= 20
             or any(not isinstance(ref,str) or ref not in registry['classes'] for ref in class_levels)):
         raise ValueError('Invalid class progression')
@@ -18,6 +19,13 @@ def progression_summary(registry, class_levels, abilities, *, subclasses=None, s
         raise ValueError('Invalid abilities')
     if type(species_hp_per_level) is not int or not 0 <= species_hp_per_level <= 1:
         raise ValueError('Invalid species hit points')
+    # Hit Points (SRD level advancement): later levels take the fixed value unless the
+    # player rolled the Hit Die; ``hit_point_rolls`` maps a level index to that roll.
+    rolls = {} if hit_point_rolls is None else hit_point_rolls
+    if (not isinstance(rolls, dict) or any(not isinstance(key, str) or not key.isdigit()
+            or not 1 <= int(key) < len(class_levels) or type(value) is not int
+            or not 1 <= value <= registry['classes'][class_levels[int(key)]]['hit_die'] for key, value in rolls.items())):
+        raise ValueError('Invalid hit point rolls')
     subclasses = {} if subclasses is None else subclasses
     counts = Counter(class_levels)
     if not isinstance(subclasses, dict) or not set(subclasses) <= set(counts):
@@ -38,7 +46,7 @@ def progression_summary(registry, class_levels, abilities, *, subclasses=None, s
         cls = registry['classes'][ref]
         die = cls['hit_die']
         dice[str(die)] += 1
-        hp += max(registry['hp']['minimum_per_level'], (die if index==0 else die//2+1) + con)
+        hp += max(registry['hp']['minimum_per_level'], (die if index==0 else rolls.get(str(index), die//2+1)) + con)
         visited[ref] += 1
         if index>0 and visited[ref]==1:
             multiclass_grants[ref] = deepcopy(cls['multiclass_grants'])

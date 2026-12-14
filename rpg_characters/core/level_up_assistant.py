@@ -1,0 +1,222 @@
+"""Assistant de montée de niveau (CDC XP et montée de niveau, lot 2 : XP-8, XP-9, XP-10).
+
+Le joueur avance étape par étape (points de vie, sous-classe, aptitudes, don, sorts, récapitulatif).
+Ce qu'apporte le niveau, les choix disponibles et leur vérification viennent du moteur de règles
+(`level-up/options`, `level-up/check`) : aucune règle n'est codée ici. Les choix sont gardés dans un
+brouillon : une montée interrompue reprend où elle en était, plus tard si le joueur le veut. La fiche
+n'est modifiée qu'à la fin, en une seule transaction (montée de niveau existante, revalidée localement).
+
+Le dé de vie est lancé par ce service au premier passage sur l'étape, une seule fois : quitter puis
+revenir ne relance pas. Le mode (lancer ou moyenne) est le réglage de la campagne ; hors campagne, moyenne.
+"""
+from datetime import datetime, timezone
+import secrets
+from uuid import uuid4
+
+from sqlalchemy import Column, JSON
+from sqlmodel import SQLModel, Field as SQLField, Session
+
+from .character import Character
+from .experience import current_level
+from .history import VersionConflict
+from .character import TEXT_ADAPTER
+
+ORDER = ('hit_points', 'subclass', 'features', 'feat', 'spells', 'review')
+
+
+class LevelUpRefused(ValueError):
+    """Choix refusés par le moteur de règles ; ``errors`` vient de sa réponse (champ, code, message)."""
+
+    def __init__(self, errors):
+        super().__init__('Level-up refused by the rules engine')
+        self.errors = errors
+
+
+class LevelUpDraft(SQLModel, table=True):
+    character_id: str = SQLField(primary_key=True, foreign_key='character.id')
+    owner_sub: str
+    from_level: int
+    class_ref: str
+    hit_points_method: str  # average | roll
+    hit_points_roll: int | None = None
+    selections: dict = SQLField(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    step: str = 'hit_points'
+    operation_id: str
+    updated_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class LevelUpAssistant:
+    def __init__(self, repository, experience, rules):
+        self.repository, self.experience, self.rules = repository, experience, rules
+        self.engine = repository.engine
+        SQLModel.metadata.create_all(self.engine, tables=[LevelUpDraft.__table__])
+
+    # ---- contexte ----
+    def _character(self, session, principal, character_id):
+        # Seul le joueur propriétaire monte son personnage (appartenance à la campagne revérifiée au hub).
+        character = self.repository._owned(session, character_id, principal, 'characters:write')
+        if character.adapter_version == TEXT_ADAPTER:
+            raise VersionConflict('Text-only sheet', 'text_only_sheet')
+        if not isinstance(character.data.get('progression'), dict):
+            raise VersionConflict('No level progression', 'no_pending_level')
+        return character
+
+    def _method(self, character, request_id):
+        if character.campaign_ref is None:
+            return 'average'
+        if not self.experience.character(character, request_id, 'en')['can_level_up']:
+            raise VersionConflict('Nothing to level up', 'no_pending_level')
+        return self.experience._settings(character.campaign_ref, request_id)['hit_points']
+
+    def _draft(self, session, character, request_id):
+        state = character.data['progression']
+        level = current_level(character)
+        draft = session.get(LevelUpDraft, character.id)
+        if draft is not None and (draft.from_level != level or draft.owner_sub != character.owner_sub):
+            session.delete(draft)  # la fiche a changé de niveau (ou de main) : ce brouillon est périmé
+            session.flush()
+            draft = None
+        method = self._method(character, request_id)
+        if level >= 20:
+            raise VersionConflict('Maximum level', 'no_pending_level')
+        if draft is None:
+            draft = LevelUpDraft(character_id=character.id, owner_sub=character.owner_sub, from_level=level,
+                                 class_ref=state['class_levels'][-1], hit_points_method=method,
+                                 operation_id=str(uuid4()))
+            session.add(draft)
+            session.commit()
+            session.refresh(draft)
+        return draft
+
+    def _options(self, character, draft, request_id, lang):
+        body = {'state': character.data['progression'], 'class_ref': draft.class_ref, 'selections': draft.selections}
+        return self.rules.level_up_options(character.edition_id, character.adapter_version, lang, body, request_id)['data']
+
+    def _hit_points(self, draft, options):
+        gains = options['gains']['hit_points']
+        if draft.hit_points_method == 'average':
+            return {'method': 'average', 'roll': None, 'gain': gains['average'], 'die': gains['die']}
+        gain = None
+        if draft.hit_points_roll is not None:
+            gain = max(gains['minimum_per_level'], draft.hit_points_roll + gains['constitution_modifier'])
+        return {'method': 'roll', 'roll': draft.hit_points_roll, 'gain': gain, 'die': gains['die']}
+
+    def _view(self, character, draft, options):
+        steps = [step for step in ORDER if step in options['steps'] or step == 'review']
+        return {'character_id': character.id, 'name': character.name, 'from_level': draft.from_level,
+                'level': options['level'], 'class_ref': draft.class_ref, 'class_label': options.get('class_label'),
+                'class_level': options['class_level'], 'subclass_ref': options.get('subclass_ref'),
+                'step': draft.step, 'steps': steps, 'gains': options['gains'],
+                'hit_points': self._hit_points(draft, options),
+                'fields': [field for field in options['fields'] if field['step'] == draft.step],
+                'selections': draft.selections, 'operation_id': draft.operation_id,
+                'expected_version': character.version}
+
+    # ---- parcours ----
+    def get(self, principal, character_id, request_id, lang='en'):
+        with Session(self.engine) as session:
+            character = self._character(session, principal, character_id)
+            draft = self._draft(session, character, request_id)
+            return self._view(character, draft, self._options(character, draft, request_id, lang))
+
+    def save(self, principal, character_id, step, values, request_id, lang='en'):
+        """Enregistre une étape après vérification par le moteur, puis passe à la suivante."""
+        if step not in ORDER[:-1] or not isinstance(values, dict):
+            raise ValueError('Invalid level-up step')
+        with Session(self.engine) as session:
+            character = self._character(session, principal, character_id)
+            draft = self._draft(session, character, request_id)
+            options = self._options(character, draft, request_id, lang)
+            if step not in options['steps']:
+                raise ValueError('Step not offered at this level')
+            if step == 'hit_points':
+                if values:
+                    raise ValueError('Hit points take no value')
+                if draft.hit_points_method == 'roll' and draft.hit_points_roll is None:
+                    draft.hit_points_roll = secrets.randbelow(options['gains']['hit_points']['die']) + 1
+            else:
+                names = {field['name'] for field in options['fields'] if field['step'] == step}
+                if not set(values) <= names:
+                    raise LevelUpRefused([{'field': name, 'code': 'unknown_field', 'message': ''}
+                                          for name in sorted(set(values) - names)])
+                # Revenir sur une étape efface les choix des étapes suivantes, qui peuvent en dépendre.
+                later = set(ORDER[ORDER.index(step) + 1:])
+                kept = {name: value for name, value in draft.selections.items()
+                        if self._step_of(name) not in later and self._step_of(name) != step}
+                selections = kept | values
+                checked = self.rules.level_up_check(character.edition_id, character.adapter_version, lang, {
+                    'state': character.data['progression'], 'class_ref': draft.class_ref,
+                    'selections': selections}, request_id)['data']
+                if not checked['valid']:
+                    raise LevelUpRefused(checked['errors'])
+                draft.selections = selections
+            following = [name for name in ORDER if name in options['steps'] or name == 'review']
+            draft.step = following[following.index(step) + 1]
+            draft.updated_at = datetime.now(timezone.utc)
+            session.add(draft)
+            session.commit()
+            session.refresh(draft)
+            return self._view(character, draft, self._options(character, draft, request_id, lang))
+
+    def back(self, principal, character_id, step, request_id, lang='en'):
+        """Revenir à une étape déjà franchie (le dé lancé reste acquis)."""
+        with Session(self.engine) as session:
+            character = self._character(session, principal, character_id)
+            draft = self._draft(session, character, request_id)
+            options = self._options(character, draft, request_id, lang)
+            steps = [name for name in ORDER if name in options['steps'] or name == 'review']
+            if step not in steps or steps.index(step) > steps.index(draft.step):
+                raise ValueError('Step not reached yet')
+            draft.step = step
+            session.add(draft)
+            session.commit()
+            session.refresh(draft)
+            return self._view(character, draft, options)
+
+    @staticmethod
+    def _step_of(name):
+        head = name.split('.')[0]
+        return ('subclass' if head == 'subclass_ref' else 'feat' if head == 'feat' else
+                'spells' if head in ('spells', 'savant_spells', 'style_cantrips', 'arcanum') else 'features')
+
+    def apply(self, principal, character_id, operation_id, request_id, catalog, lang='en'):
+        """Vérification complète par le moteur, puis montée de niveau atomique de la fiche."""
+        with Session(self.engine) as session:
+            character = self._character(session, principal, character_id)
+            draft = session.get(LevelUpDraft, character.id)
+            if draft is None or draft.operation_id != operation_id:
+                replay = self._replayed(session, character, operation_id)
+                if replay is not None:
+                    return replay
+                raise VersionConflict('No level-up in progress', 'level_up_draft_missing')
+            draft = self._draft(session, character, request_id)
+            if draft.step != 'review':
+                raise VersionConflict('Level-up not finished', 'level_up_unfinished')
+            hit_points = ({'method': 'average'} if draft.hit_points_method == 'average'
+                          else {'method': 'roll', 'roll': draft.hit_points_roll})
+            if hit_points.get('roll', 0) is None:
+                raise VersionConflict('Hit Die not rolled', 'level_up_unfinished')
+            checked = self.rules.level_up_check(character.edition_id, character.adapter_version, lang, {
+                'state': character.data['progression'], 'class_ref': draft.class_ref,
+                'selections': draft.selections, 'complete': True, 'hit_points': hit_points}, request_id)['data']
+            if not checked['valid']:
+                raise LevelUpRefused(checked['errors'])
+            expected = character.version
+        result = self.repository.level_up(principal, character_id, {
+            'expected_version': expected, 'operation_id': operation_id, 'change': checked['change']}, catalog)
+        with Session(self.engine) as session:
+            draft = session.get(LevelUpDraft, character_id)
+            if draft is not None and draft.operation_id == operation_id:
+                session.delete(draft)
+                session.commit()
+        return result
+
+    def _replayed(self, session, character, operation_id):
+        from sqlmodel import select
+        from .history import Revision
+        row = session.exec(select(Revision).where(Revision.character_id == character.id,
+                                                  Revision.operation_id == operation_id,
+                                                  Revision.kind == 'level_up')).first()
+        if row is None:
+            return None
+        return dict(row.snapshot) | {'id': character.id, 'version': row.version}

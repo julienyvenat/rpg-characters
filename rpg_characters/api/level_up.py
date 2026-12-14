@@ -1,0 +1,59 @@
+"""REST de l'assistant de montée de niveau (CDC XP et montée de niveau, lot 2 : XP-8 à XP-10)."""
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import Depends, Request
+from pydantic import Field
+
+from rpg_characters.core.character import StrictModel
+from rpg_characters.core.level_up_assistant import LevelUpAssistant
+
+
+class StepBody(StrictModel):
+    step: Literal['hit_points', 'subclass', 'features', 'feat', 'spells']
+    values: dict[str, Any] = Field(default_factory=dict, max_length=60)
+
+
+class BackBody(StrictModel):
+    step: Literal['hit_points', 'subclass', 'features', 'feat', 'spells', 'review']
+
+
+class ApplyBody(StrictModel):
+    operation_id: str = Field(min_length=36, max_length=36)
+
+
+def register_level_up(app, repository, *, mutation, snapshot):
+    assistant = LevelUpAssistant(repository, app.state.experience, app.state.experience.rules)
+    app.state.level_up = assistant
+
+    def ident_of(ident):
+        return 'character/' + str(ident)
+
+    @app.get('/api/v1/characters/{ident}/level-up/assistant',
+             description="Assistant de montée de niveau : étape en cours, ce qu'apporte le niveau, choix de l'étape "
+                         "(publiés par rpg-rules) et choix déjà faits. Démarre ou reprend la montée du joueur propriétaire.")
+    def assistant_view(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        return assistant.get(principal, ident_of(ident), request.state.request_id, lang)
+
+    @app.post('/api/v1/characters/{ident}/level-up/assistant/step',
+              description="Enregistre une étape après vérification par rpg-rules (422 level_up_refused et erreurs par "
+                          "champ sinon). L'étape hit_points lance le dé de vie une seule fois si la campagne le demande.")
+    def assistant_step(request: Request, ident: UUID, body: StepBody, lang: Literal['en', 'fr'] = 'en',
+                       principal=Depends(mutation)):
+        return assistant.save(principal, ident_of(ident), body.step, body.values, request.state.request_id, lang)
+
+    @app.post('/api/v1/characters/{ident}/level-up/assistant/back',
+              description='Revient à une étape déjà franchie ; ses choix et ceux des étapes suivantes restent proposés.')
+    def assistant_back(request: Request, ident: UUID, body: BackBody, lang: Literal['en', 'fr'] = 'en',
+                       principal=Depends(mutation)):
+        return assistant.back(principal, ident_of(ident), body.step, request.state.request_id, lang)
+
+    @app.post('/api/v1/characters/{ident}/level-up/assistant/apply',
+              description='Vérification complète par rpg-rules puis montée de niveau atomique de la fiche ; '
+                          'rejouer le même operation_id rend le même résultat.')
+    def assistant_apply(request: Request, ident: UUID, body: ApplyBody, lang: Literal['en', 'fr'] = 'en',
+                        principal=Depends(mutation)):
+        with_version = repository.authorize_mutation(principal, request.state.request_id,
+                                                     character_id=ident_of(ident))
+        return assistant.apply(principal, ident_of(ident), body.operation_id, request.state.request_id,
+                               snapshot(request, lang, with_version), lang)
