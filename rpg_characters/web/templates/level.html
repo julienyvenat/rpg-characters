@@ -1,6 +1,7 @@
 {% extends 'base.html' %}{% block content %}
 {% set owner = true %}{% include 'character_nav.html' %}
 <h2 class="tab-title">{{ character.name }} · {{ t.progression }}</h2>
+<p><a href="/characters/{{ ident }}/level-up/assistant?lang={{ lang }}">{% if lang == 'fr' %}Monter de niveau pas à pas avec l’assistant{% else %}Level up step by step with the assistant{% endif %}</a></p>
 {% if choices %}
 <h2>{{ t.level }} {{ choices.level }} · {{ label(choices.class_ref, labels) }} {{ choices.class_level }}</h2>
 <p>{% if lang == 'fr' %}Choisissez votre classe, sous-classe, don et options, puis actualisez les choix dépendants avant de confirmer. Les conditions et budgets sont vérifiés à l’enregistrement.{% else %}Choose your class, subclass, feat and options, then refresh dependent choices before confirming. Prerequisites and budgets are checked when saving.{% endif %}</p>

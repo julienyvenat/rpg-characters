@@ -188,6 +188,15 @@ def validate_level_transition(rules, entities, state, request):
             if not (all(meets) if prereq['operator']=='all' else any(meets)):
                 raise ValueError('Multiclass prerequisite')
     result['class_levels'].append(ref)
+    if 'hit_points' in request:
+        expected.add('hit_points')
+        # Fixed value by default; a roll is a server-drawn Hit Die value stored per level.
+        choice=request['hit_points']
+        if (isinstance(choice,dict) and set(choice)=={'method','roll'} and choice['method']=='roll'
+                and type(choice['roll']) is int and 1<=choice['roll']<=registry['classes'][ref]['hit_die']):
+            result.setdefault('hit_point_rolls',{})[str(len(result['class_levels'])-1)]=choice['roll']
+        elif choice!={'method':'average'}:
+            raise ValueError('Invalid hit point choice')
     if level==3:
         expected.add('subclass_ref')
         subref=request.get('subclass_ref')
@@ -339,7 +348,8 @@ def validate_level_transition(rules, entities, state, request):
         for ability in capstone['abilities']:
             result['abilities'][ability]=min(capstone['maximum'],result['abilities'][ability]+capstone['increase'])
     result['summary']=progression_summary(registry,result['class_levels'],result['abilities'],
-        subclasses=result['subclasses'],species_hp_per_level=rules['species_effects'].get(result['species_ref'],{}).get('hp_per_level',0))
+        subclasses=result['subclasses'],species_hp_per_level=rules['species_effects'].get(result['species_ref'],{}).get('hp_per_level',0),
+        hit_point_rolls=result.get('hit_point_rolls'))
     warlock=result['classes'].get('class/warlock',{})
     pact_attacks=max((domains['classes']['class/warlock']['invocations']['options'][i['ref']].get('pact_weapon_attack_count',1)
                      for i in warlock.get('invocations',[])),default=1)

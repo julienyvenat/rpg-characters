@@ -43,3 +43,6 @@ figure.portrait{display:block;width:auto;height:auto;max-width:20rem;margin:1.5r
 header>a,header nav a,dd>a,p>a:only-child,.tags li>a,section>a{display:inline-flex;align-items:center;min-height:var(--touch);min-width:var(--touch)}
 header nav a{justify-content:center}
 header{align-items:center}@media(max-width:450px){header nav{gap:.4rem}}
+/* Assistant de montée de niveau (CDC XP, lot 2) : étapes numérotées, ce qu'apporte le niveau, erreurs du moteur. */
+.steps{display:flex;flex-wrap:wrap;gap:.3rem;list-style:none;padding:0;margin:.6rem 0;counter-reset:step}.steps li{counter-increment:step;font-size:.8rem;color:var(--muted);border:1px solid var(--da-line);border-radius:1rem;padding:.2rem .6rem}.steps li::before{content:counter(step) ". "}.steps li[aria-current]{color:var(--da-on-gold);background:var(--accent);border-color:var(--accent);font-weight:650}
+.gains{background:var(--surface);border:1px solid var(--da-line);border-radius:.75rem;padding:.6rem 1rem;margin:.6rem 0}.gains ul{list-style:none;padding-left:0;margin:.3rem 0}.gains li{margin:.2rem 0}.gains details p{color:var(--muted);font-size:.9rem;white-space:pre-line}.level-step .error{padding:.4rem .8rem}

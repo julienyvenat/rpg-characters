@@ -18,6 +18,7 @@ from rpg_characters.config import Settings
 from rpg_characters.core.auth import IdentityVerifier, read_principal
 from rpg_characters.core.observability import CONTEXT, JOURNAL, LOGGER, begin, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
+from rpg_characters.core.level_up_assistant import LevelUpRefused
 
 # Démarrage du processus (dernier redémarrage), au format des horodatages de logs.
 STARTED_AT = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
@@ -43,7 +44,7 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     app.state.identity = identity
     app.state.rules = rules
 
-    def error(request, status, headers=None, code=None):
+    def error(request, status, headers=None, code=None, details=None):
         codes = {401: 'unauthorized', 403: 'forbidden', 404: 'not_found',
                  409: 'version_conflict', 413: 'payload_too_large', 422: 'validation_error', 500: 'internal_error', 503: 'service_unavailable'}
         lang = request.query_params.get('lang', 'en')
@@ -61,10 +62,15 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'item_taken': ('Cet objet a déjà été pris ou déplacé.', 'This item was already taken or moved.'),
             'insufficient_funds': ('La caisse commune ne contient pas assez de cette monnaie.', 'The party purse does not hold enough of this currency.'),
             'operation_conflict': ('Cette opération a déjà été utilisée avec d’autres paramètres.', 'This operation was already used with different parameters.'),
+            'no_pending_level': ('Aucune montée de niveau n’est en attente pour ce personnage.', 'This character has no pending level-up.'),
+            'level_up_draft_missing': ('Aucune montée de niveau en cours : reprends l’assistant.', 'No level-up in progress: reopen the assistant.'),
+            'level_up_unfinished': ('Termine toutes les étapes avant de valider.', 'Finish every step before confirming.'),
+            'level_up_refused': ('Les règles refusent ce choix.', 'The rules refuse this choice.'),
+            'use_level_up_assistant': ('Ce personnage monte de niveau avec l’assistant (dé de vie de la campagne).', 'This character levels up with the assistant (campaign Hit Die).'),
         }
         localized = messages.get(code)
         message = localized[0 if lang == 'fr' else 1] if localized else ('Échec de la requête' if lang == 'fr' else 'Request failed')
-        return JSONResponse({'error': {'code': code or codes.get(status, 'bad_request'), 'message': message, 'details': []},
+        return JSONResponse({'error': {'code': code or codes.get(status, 'bad_request'), 'message': message, 'details': details or []},
                              'request_id': request.state.request_id}, status_code=status, headers=headers)
 
     @app.middleware('http')
@@ -128,6 +134,10 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
         return error(request, 422)
+
+    @app.exception_handler(LevelUpRefused)
+    async def refused(request, exc):
+        return error(request, 422, code='level_up_refused', details=exc.errors)
 
     @app.exception_handler(RulesError)
     async def dependency(request, exc):

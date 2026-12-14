@@ -1,0 +1,49 @@
+{% extends 'base.html' %}{% block content %}
+{% set a = {'title': 'Monter de niveau', 'none': 'Aucune montée de niveau n’est en attente pour ce personnage.', 'back_sheet': 'Retour à la fiche', 'later': 'Plus tard', 'later_note': 'Tes choix sont gardés : tu reprendras ici, au repos ou entre deux séances.', 'gains': 'Ce que t’apporte ce niveau', 'subclass_gains': 'Sous-classe', 'proficiency': 'Bonus de maîtrise', 'hp': 'Points de vie', 'continue': 'Continuer', 'roll': 'Lancer le dé de vie', 'average_hp': 'Tu gagnes la moyenne du d', 'rolled': 'Dé de vie lancé', 'to_roll': 'Tu lances le d', 'review': 'Récapitulatif', 'confirm': 'Monter au niveau', 'edit': 'Modifier', 'checked': 'Chaque choix est vérifié par le moteur de règles.', 'count': 'à choisir',
+   'steps': {'hit_points': 'Points de vie', 'subclass': 'Sous-classe', 'features': 'Aptitudes', 'feat': 'Don ou caractéristiques', 'spells': 'Sorts', 'review': 'Récapitulatif'}} if lang == 'fr' else
+  {'title': 'Level up', 'none': 'This character has no pending level-up.', 'back_sheet': 'Back to the sheet', 'later': 'Later', 'later_note': 'Your choices are kept: you will resume here, at a rest or between sessions.', 'gains': 'What this level gives you', 'subclass_gains': 'Subclass', 'proficiency': 'Proficiency bonus', 'hp': 'Hit points', 'continue': 'Continue', 'roll': 'Roll the Hit Die', 'average_hp': 'You gain the average of the d', 'rolled': 'Hit Die rolled', 'to_roll': 'You roll the d', 'review': 'Summary', 'confirm': 'Reach level', 'edit': 'Change', 'checked': 'Every choice is checked by the rules engine.', 'count': 'to choose',
+   'steps': {'hit_points': 'Hit points', 'subclass': 'Subclass', 'features': 'Features', 'feat': 'Feat or abilities', 'spells': 'Spells', 'review': 'Summary'}} %}
+{% set base = '/characters/' ~ ident %}
+<h1>{{ a.title }}</h1>
+{% if not view %}<p class="notice" data-field="no-level-up">{{ a.none }}</p><p><a href="{{ base }}?lang={{ lang }}">{{ a.back_sheet }}</a></p>
+{% else %}
+<p class="muted">{{ view.name }} · {{ t.level }} {{ view.from_level }} → <strong data-field="target-level">{{ view.level }}</strong> · {{ label(view.class_ref, labels) }} {{ view.class_level }}</p>
+<ol class="steps" aria-label="{{ a.title }}">{% for s in view.steps %}<li{% if s == view.step %} aria-current="step"{% endif %}>{{ a.steps[s] }}</li>{% endfor %}</ol>
+{% if errors.get('') %}<p class="error" role="alert">{% for message in errors[''] %}{{ message }} {% endfor %}</p>{% endif %}
+<section class="gains" aria-label="{{ a.gains }}"><h2>{{ a.gains }}</h2>
+<ul>{% for f in view.gains.features %}<li><details><summary>{{ f.name }}</summary>{% if f.text %}<p>{{ f.text }}</p>{% endif %}</details></li>{% endfor %}
+{% for f in view.gains.subclass_features %}<li><details><summary>{{ a.subclass_gains }} · {{ f.name }}</summary>{% if f.text %}<p>{{ f.text }}</p>{% endif %}</details></li>{% endfor %}
+<li>{{ a.proficiency }} : +{{ view.gains.proficiency_bonus }}</li>
+<li data-field="hit-points">{{ a.hp }} : {% if view.hit_points.method == 'average' %}{{ a.average_hp }}{{ view.hit_points.die }}, +{{ view.hit_points.gain }}{% elif view.hit_points.roll %}{{ a.rolled }} (d{{ view.hit_points.die }}) : {{ view.hit_points.roll }}, +{{ view.hit_points.gain }}{% else %}{{ a.to_roll }}{{ view.hit_points.die }} ({{ view.gains.hit_points.roll.minimum }}–{{ view.gains.hit_points.roll.maximum }}){% endif %}</li></ul>
+</section>
+<form method="post" action="{{ base }}/level-up/assistant?lang={{ lang }}" class="level-step" data-step="{{ view.step }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<h2>{{ a.steps[view.step] }}</h2>
+{% if view.step == 'review' %}
+<input type="hidden" name="operation_id" value="{{ view.operation_id }}">
+<dl class="summary">{% for name, value in view.selections.items() %}<div><dt>{{ field_label(name, labels) }}</dt><dd>{% if value is string %}{{ label(value, labels) }}{% elif value is number %}{{ value }}{% else %}{% for v in value %}{{ label(v, labels) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</dd></div>{% endfor %}</dl>
+<p class="muted">{{ a.checked }}</p>
+<button class="primary" name="action" value="apply">{{ a.confirm }} {{ view.level }}</button>
+{% elif view.step == 'hit_points' %}
+<input type="hidden" name="action" value="step">
+<button class="primary">{{ a.roll if view.hit_points.method == 'roll' and not view.hit_points.roll else a.continue }}</button>
+{% else %}
+<input type="hidden" name="action" value="step">
+{% for field in view.fields %}
+<label>{{ field_label(field.name, labels) }}{% if field.count is not none %} · {{ field.count }} {{ a.count }}{% endif %}
+{% set chosen = view.selections.get(field.name, field.selected) %}
+{% if field.kind == 'number' %}<input type="number" name="{{ field.name }}" value="{{ chosen }}" min="{{ field.minimum }}" max="{{ field.maximum }}" required>
+{% elif field.kind == 'select' %}<select name="{{ field.name }}" required>{% for option in field.options %}<option value="{{ option }}"{% if option == chosen %} selected{% endif %}>{{ label(option, labels) }}</option>{% endfor %}</select>
+{% else %}<select name="{{ field.name }}" multiple size="{{ [field.options|length, 8]|min }}">{% for option in field.options %}<option value="{{ option }}"{% if option in chosen %} selected{% endif %}>{{ label(option, labels) }}</option>{% endfor %}</select>{% endif %}
+</label>
+{% for message in errors.get(field.name, []) %}<p class="error" role="alert" data-error="{{ field.name }}">{{ message }}</p>{% endfor %}
+{% endfor %}
+<p class="muted">{{ a.checked }}</p>
+<button class="primary">{{ a.continue }}</button>
+{% endif %}
+</form>
+{% set done = view.steps[:view.steps.index(view.step)] %}
+{% if done %}<div class="actions">{% for s in done %}<form method="post" action="{{ base }}/level-up/assistant?lang={{ lang }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="back"><input type="hidden" name="step" value="{{ s }}"><button class="secondary">{{ a.edit }} : {{ a.steps[s] }}</button></form>{% endfor %}</div>{% endif %}
+<p><a href="{{ base }}?lang={{ lang }}">{{ a.later }}</a> · <span class="muted">{{ a.later_note }}</span></p>
+{% endif %}
+{% endblock %}

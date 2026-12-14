@@ -110,6 +110,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                            tokens=tokens)
     from rpg_characters.api.experience import register_experience
     register_experience(app, settings, repository, access, experience_rules, mutation=mutation)
+    from rpg_characters.api.level_up import register_level_up
+    register_level_up(app, repository, mutation=mutation, snapshot=snapshot)
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,
@@ -300,6 +302,10 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     @app.post('/api/v1/characters/{ident}/level-up')
     def level_up(request: Request, ident: UUID, value: LevelUp, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)
+        if value.change.get('hit_points', {'method': 'average'}) != {'method': 'average'}:
+            # Un dé de vie lancé ne vient que de l'assistant, qui le tire côté serveur (lot 2).
+            raise ValueError('Rolled hit points come from the level-up assistant')
+        app.state.level_up.guard_direct(principal, 'character/' + str(ident), request.state.request_id)
         return repository.level_up(principal, 'character/' + str(ident), value.model_dump(), snapshot(request, lang, version))
 
     @app.post('/api/v1/characters/{ident}/rollback')

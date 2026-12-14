@@ -89,7 +89,7 @@ def destination(value, service):
         valid = re.fullmatch(r'/studio(?:/preview/[a-z0-9]+(?:[_-][a-z0-9]+)*)?', parsed.path)
     else:
         uid = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-        valid = re.fullmatch(r'/characters(?:/(?:new|describe|' + uid + r'(?:/(?:inventory|history|resources|level-up|portrait-jobs/' + uid + r'))?))?', parsed.path)
+        valid = re.fullmatch(r'/characters(?:/(?:new|describe|' + uid + r'(?:/(?:inventory|history|resources|level-up(?:/assistant)?|portrait-jobs/' + uid + r'))?))?', parsed.path)
     if not valid: raise HTTPException(422)
     try:
         pairs = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=16) if parsed.query else {}

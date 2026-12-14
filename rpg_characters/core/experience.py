@@ -61,6 +61,16 @@ class ExperienceRules:
     def encounter(self, edition, body, request_id):
         return self._call('POST', f'/api/v1/editions/{edition}/encounter-xp', request_id, body)
 
+    def level_up_options(self, edition, version, lang, body, request_id):
+        """Ce qu'apporte le niveau suivant et ses choix (lot 2, XP-9), pour le catalogue épinglé de la fiche."""
+        return self._call('POST', f'/api/v1/editions/{edition}/level-up/options?lang={lang}&version={version}',
+                          request_id, body)
+
+    def level_up_check(self, edition, version, lang, body, request_id):
+        """Vérification d'une étape ou de la montée complète par le moteur (lot 2, XP-10)."""
+        return self._call('POST', f'/api/v1/editions/{edition}/level-up/check?lang={lang}&version={version}',
+                          request_id, body)
+
 
 class CharacterProgress(SQLModel, table=True):
     character_id: str = SQLField(primary_key=True, foreign_key='character.id')
