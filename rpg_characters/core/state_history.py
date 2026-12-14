@@ -605,8 +605,14 @@ class StateHistory(ProgressionHistory):
             last = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                       Revision.kind == 'level_up')
                                 .order_by(Revision.version.desc())).first()
-            if last is None or last.snapshot['data'] != character.data:
+            # Une montée faite avant le rattachement à cette campagne (seul, ou dans une autre) n'est pas au MJ.
+            moved = last is not None and session.exec(select(Revision).where(
+                Revision.character_id == character_id, Revision.version > last.version,
+                Revision.kind.in_(('campaign', 'detach_campaign')))).first() is not None
+            if last is None or moved or last.snapshot['data'] != character.data:
                 raise VersionConflict('No level-up to cancel', 'level_up_not_cancellable')
+            from .experience import CharacterProgress, current_level
+            cancelled_level = current_level(character)
             before = session.exec(select(Revision).where(Revision.character_id == character_id,
                                                         Revision.version == last.version - 1)).first()
             data, derived = adapter.adapter.rebuild(before.snapshot['data'])
@@ -628,6 +634,11 @@ class StateHistory(ProgressionHistory):
                                             operation_id=operation, version=character.version,
                                             cancelled_version=last.version, actor_sub=actor, request_id=request_id,
                                             reason=request.reason, hit_points_roll=roll))
+            # Le niveau annulé redevient en attente, même si de l'XP attribuée depuis l'avait effacé.
+            progress = session.get(CharacterProgress, character_id) or CharacterProgress(
+                character_id=character_id, campaign_ref=character.campaign_ref, xp=0)
+            progress.pending_level = max(progress.pending_level or 0, cancelled_level)
+            session.add(progress)
             result = self._payload(character) | {'id': character_id, 'version': character.version}
             session.commit()
             return result

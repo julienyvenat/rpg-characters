@@ -506,7 +506,7 @@ def register_frontend(app, settings):
     async def party_progression_action(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
         actor = principal(request)
         form = await form_data(request)
-        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision'}:
+        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision', 'character'}:
             return failure(request, 422, actor)
         base = '/api/v1/campaigns/' + campaign
         try:
@@ -517,6 +517,13 @@ def register_frontend(app, settings):
             elif action == 'milestone':
                 path, body = base + '/milestones', {'operation_id': operation, 'title': one(form, 'title'),
                                                      'reason': one(form, 'reason')}
+            elif action == 'level_up_cancel':
+                # XP-12 : le MJ humain annule la dernière montée ; le joueur la refait avec l'assistant.
+                path = '/api/v1/characters/' + str(UUID(one(form, 'character')))
+                status, character = await rest(request, 'GET', path)
+                if status != 200: return failure(request, status, actor)
+                path, body = path + '/level-up/cancel', {'operation_id': operation, 'reason': one(form, 'reason') or None,
+                                                         'expected_version': character['version']}
             elif action in ('decision', 'cancel'):
                 award = str(UUID(one(form, 'award')))
                 path = base + '/awards/' + award + '/' + action

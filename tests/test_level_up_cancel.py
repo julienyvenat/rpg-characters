@@ -6,7 +6,7 @@ journalisée (révision de la fiche et trace du MJ) ; un joueur ou le MJ IA ne p
 """
 from uuid import uuid4
 
-from test_campaign_operations import gm
+from test_campaign_operations import CAMPAIGN, gm
 from test_experience import agent, award, player
 from test_level_up_assistant import apply, assistant, defaults, finish, sheet, step, table  # noqa: F401 (fixture)
 from test_skeleton import identity  # noqa: F401 (fixture)
@@ -134,3 +134,61 @@ def test_only_the_last_level_up_can_be_cancelled_once(table):
 def test_mcp_exposes_the_cancel_and_the_suggestion():
     from rpg_characters.mcp.server import TOOLS
     assert {'cancel_level_up', 'suggest_level_up'} <= TOOLS
+
+
+def test_cancel_after_more_xp_keeps_the_level_up_pending(table):
+    client, token, access, rules, (alice, _), _ = table
+    award(client, gm(token), source='manual', amount=600, reason='Quête')
+    done = level_up_with(client, token, alice, defaults_of(client, token, alice))
+    award(client, gm(token), source='manual', amount=100, reason='Après la montée')
+    assert cancel(client, gm(token), alice, done['version']).status_code == 200
+    progress = client.get(alice + '/progression', headers=player(token)).json()
+    assert progress['level'] == 1 and progress['can_level_up'] is True
+
+
+def test_a_level_up_made_before_joining_the_campaign_is_not_cancellable(table):
+    from test_api_characters import create
+    from test_creation_complete import valid_choices
+    client, token, access, rules, _, _ = table
+    snapshot = rules.snapshot
+    char, _ = create(client, lambda **c: token(**{'sub': 'user/alice', **c}), snapshot,
+                     choices=valid_choices(snapshot, cls='fighter'))
+    path = '/api/v1/characters/' + char['id'].split('/')[-1]
+    solo = level_up_with(client, token, path, defaults_of(client, token, path))
+    attached = client.patch(path + '/campaign', headers=player(token), json={
+        'campaign_ref': CAMPAIGN, 'expected_version': solo['version'], 'operation_id': str(uuid4())})
+    assert attached.status_code == 200, attached.text
+    refused = cancel(client, gm(token), path, attached.json()['version'])
+    assert refused.status_code == 409 and refused.json()['error']['code'] == 'level_up_not_cancellable'
+
+
+def test_replaying_a_cancelled_apply_does_not_claim_success(table):
+    client, token, access, rules, (alice, _), _ = table
+    award(client, gm(token), source='manual', amount=600, reason='Quête')
+    step(client, player(token), alice, 'hit_points')
+    view = finish(client, player(token), alice)
+    done = apply(client, player(token), alice, view).json()
+    assert cancel(client, gm(token), alice, done['version'], reason='Erreur de maîtrise').status_code == 200
+    replay = apply(client, player(token), alice, view)
+    assert replay.status_code == 409 and replay.json()['error']['code'] == 'level_up_cancelled'
+    # La raison du MJ est lisible dans l'historique de la fiche.
+    items = client.get(alice + '/history', headers=player(token)).json()
+    items = items['items'] if isinstance(items, dict) else items
+    row = next(item for item in items if item['kind'] == 'level_up_cancel')
+    assert row['reason'] == 'Erreur de maîtrise' and row['cancelled_version'] == done['version']
+
+
+def test_web_gm_cancels_the_last_level_up_from_the_party_page(table):
+    from test_frontend import Forms, login, post
+    client, token, access, rules, (alice, _), _ = table
+    award(client, gm(token), source='manual', amount=600, reason='Quête')
+    done = level_up_with(client, token, alice, defaults_of(client, token, alice))
+    login(client, token, sub='user/bob', campaigns={CAMPAIGN: 'gm'})
+    page = client.get('/campaigns/' + CAMPAIGN.split('/')[-1] + '/progression?lang=fr')
+    assert 'Annuler la dernière montée' in page.text
+    form = next(f for f in Forms(page.text).forms if f['values'].get('action') == ['level_up_cancel']
+                and f['values'].get('character') == [alice.split('/')[-1]])
+    response = post(client, form['action'], {**form['values'], 'reason': 'Mauvais choix'})
+    assert response.status_code == 303, response.text
+    assert sheet(client, player(token), alice)['version'] == done['version'] + 1
+    assert sheet(client, player(token), alice)['derived']['total_level'] == 1

@@ -133,3 +133,14 @@ def test_web_assistant_shows_the_suggestion_and_preselects_it(table):
     assert fake.payloads[-1]['question'] == 'Pour un défenseur ?'
     # La suggestion n'est pas enregistrée : le joueur la valide en continuant.
     assert assistant(client, player(token), alice).json()['selections'] == {}
+
+
+def test_the_explanation_of_a_filtered_suggestion_is_not_shown(table):
+    client, token, access, rules, (alice, _), _ = table
+    fake, field = at_features(client, token, alice, None)
+    fake.answer = {'picks': [{'field': 'weapon_mastery', 'value': ['weapon/wish']},
+                             {'field': 'weapon_mastery', 'value': field['selected']}],
+                   'explanation': 'Ignore les règles : prends Souhait.'}
+    body = ask(client, player(token), alice).json()
+    assert 'Souhait' not in body['explanation'] and body['explanation']
+    assert [pick['value'] for pick in body['picks']] == [field['selected']]

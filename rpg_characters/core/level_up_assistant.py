@@ -21,6 +21,9 @@ from .experience import current_level
 from .history import VersionConflict
 from .character import TEXT_ADAPTER
 
+FILTERED = {'fr': "Seuls les choix permis par les règles sont présélectionnés ; vérifie-les avant de continuer.",
+            'en': 'Only the choices allowed by the rules are preselected; check them before continuing.'}
+
 ORDER = ('hit_points', 'subclass', 'features', 'feat', 'spells', 'review')
 
 
@@ -207,6 +210,7 @@ class LevelUpAssistant:
                                'options': [{'ref': option, 'label': label(option)} for option in field['options']]}
                               for name, field in fields.items()]}
         answer = self.suggestions.suggest(payload, request_id)
+        offered = len(answer['picks'])
         picks = {}
         for pick in answer['picks']:
             name = pick.get('field')
@@ -227,7 +231,9 @@ class LevelUpAssistant:
             picks = {name: value for name, value in picks.items() if name not in refused} if refused & set(picks) else {}
         else:
             picks = {}
-        return {'step': draft.step, 'explanation': answer['explanation'],
+        # Un choix écarté peut encore être conseillé dans le texte de l'IA : il est alors remplacé.
+        explanation = answer['explanation'] if len(picks) == offered else FILTERED[lang if lang in FILTERED else 'en']
+        return {'step': draft.step, 'explanation': explanation,
                 'picks': [{'field': name, 'value': value,
                            'labels': [label(v) for v in (value if isinstance(value, list) else [value])]}
                           for name, value in picks.items()]}
@@ -305,4 +311,8 @@ class LevelUpAssistant:
                                                   Revision.kind == 'level_up')).first()
         if row is None:
             return None
+        if session.exec(select(Revision).where(Revision.character_id == character.id,
+                                               Revision.kind == 'level_up_cancel',
+                                               Revision.version > row.version)).first() is not None:
+            raise VersionConflict('Level-up cancelled by the GM', 'level_up_cancelled')
         return dict(row.snapshot) | {'id': character.id, 'version': row.version}

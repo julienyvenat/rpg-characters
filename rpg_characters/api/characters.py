@@ -493,6 +493,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
                         raise ValueError('Missing campaign history')
                     item.update(campaign_ref=binding.campaign_ref, universe_ref=binding.universe_ref,
                                 previous_universe_ref=binding.previous_universe_ref)
+                if row.kind == 'level_up_cancel':
+                    from rpg_characters.core.state_history import LevelUpCancellation
+                    trace = session.get(LevelUpCancellation, character_id + '/' + row.operation_id)
+                    if trace is None or trace.version != row.version:
+                        raise ValueError('Missing level-up cancellation history')
+                    item.update(reason=trace.reason, cancelled_version=trace.cancelled_version)
                 if row.kind == 'detach_campaign':
                     receipt = session.get(DetachReceipt, character_id + '/' + row.operation_id)
                     if (receipt is None or receipt.version != row.version
