@@ -46,8 +46,9 @@ class LevelUpDraft(SQLModel, table=True):
 
 
 class LevelUpAssistant:
-    def __init__(self, repository, experience, rules):
+    def __init__(self, repository, experience, rules, suggestions=None):
         self.repository, self.experience, self.rules = repository, experience, rules
+        self.suggestions = suggestions
         self.engine = repository.engine
         SQLModel.metadata.create_all(self.engine, tables=[LevelUpDraft.__table__])
 
@@ -184,6 +185,52 @@ class LevelUpAssistant:
         session.commit()
         session.refresh(draft)
         return self._view(character, draft, self._options(character, draft, request_id, lang))
+
+    def suggest(self, principal, character_id, question, request_id, labels, lang='en'):
+        """XP-11 : suggestion de l'IA pour l'étape en cours, au joueur propriétaire seulement. L'IA reçoit les choix
+        valides publiés par le moteur ; on ne garde que les choix encore dans ces listes et acceptés par le moteur."""
+        from .level_up_suggestion import allowed
+        with Session(self.engine) as session:
+            character = self._character(session, principal, character_id)
+            draft = self._draft(session, character, request_id)
+            options = self._options(character, draft, request_id, lang)
+        fields = {field['name']: field for field in options['fields'] if field['step'] == draft.step}
+        if draft.step in ('hit_points', 'review') or not fields:
+            raise VersionConflict('No choice to suggest', 'no_choice_to_suggest')
+        label = lambda ref: str(labels.get(ref) or ref)[:200]
+        payload = {'owner_sub': character.owner_sub, 'character_id': character.id, 'lang': lang,
+                   'question': question, 'step': draft.step,
+                   'character': {'name': character.name, 'class_label': label(draft.class_ref),
+                                 'level': options['level'], 'class_level': options['class_level']},
+                   'fields': [{'name': name, 'kind': field['kind'], 'count': field['count'],
+                               'minimum': field['minimum'], 'maximum': field['maximum'],
+                               'options': [{'ref': option, 'label': label(option)} for option in field['options']]}
+                              for name, field in fields.items()]}
+        answer = self.suggestions.suggest(payload, request_id)
+        picks = {}
+        for pick in answer['picks']:
+            name = pick.get('field')
+            if name in fields and name not in picks and allowed(fields[name], pick.get('value')):
+                picks[name] = pick['value']
+        kept = {name: value for name, value in draft.selections.items()
+                if self._step_of(name) != draft.step and self._step_of(name) in ORDER[:ORDER.index(draft.step)]}
+        for _ in range(2):
+            if not picks:
+                break
+            checked = self.rules.level_up_check(character.edition_id, character.adapter_version, lang, {
+                'state': character.data['progression'], 'class_ref': draft.class_ref,
+                'selections': kept | picks}, request_id)['data']
+            if checked['valid']:
+                break
+            # Le moteur refuse : les champs en cause sont retirés, puis tout est revérifié une fois.
+            refused = {error.get('field') for error in checked['errors']}
+            picks = {name: value for name, value in picks.items() if name not in refused} if refused & set(picks) else {}
+        else:
+            picks = {}
+        return {'step': draft.step, 'explanation': answer['explanation'],
+                'picks': [{'field': name, 'value': value,
+                           'labels': [label(v) for v in (value if isinstance(value, list) else [value])]}
+                          for name, value in picks.items()]}
 
     def guard_direct(self, principal, character_id, request_id):
         """La montée directe d'une fiche de campagne ne contourne ni le dé de vie ni le réglage de la campagne."""

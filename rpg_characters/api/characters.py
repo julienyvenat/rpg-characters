@@ -111,7 +111,9 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     from rpg_characters.api.experience import register_experience
     register_experience(app, settings, repository, access, experience_rules, mutation=mutation)
     from rpg_characters.api.level_up import register_level_up
-    register_level_up(app, repository, mutation=mutation, snapshot=snapshot)
+    from rpg_characters.core.level_up_suggestion import SuggestionClient
+    register_level_up(app, repository, mutation=mutation, snapshot=snapshot,
+                      suggestions=SuggestionClient(settings, tokens))
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,
