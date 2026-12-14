@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 from rpg_characters.config import Settings, trusted_origin
+from rpg_characters.core.observability import current_request_id
 
 MAX_BYTES = 256 * 1024
 IDENT = re.compile(r'[a-z0-9]+(?:[_-][a-z0-9]+)*\Z')
@@ -150,7 +151,7 @@ class RulesClient:
             raise ValueError('Invalid reference')
         from uuid import uuid4
         try:
-            request_id = str(UUID(request_id))
+            request_id = str(UUID(request_id or current_request_id()))
         except (ValueError, TypeError, AttributeError):
             request_id = str(uuid4())
         kind = 'types' if typ is None else 'entity'

@@ -18,6 +18,7 @@ from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
 from .mechanics import EDITION
+from .observability import current_request_id
 from .state_history import StateHistory, StateEvent, ItemInstance, QuestGiftApproval, ItemAudit
 from .game_state import TransferLeg
 from .table_flow import TableFlow
@@ -50,6 +51,22 @@ class CreateCharacter(NewMutation):
         else:
             TextSheet(text_sheet=self.text_sheet)
         return self
+
+
+class PregenBuild(StrictModel):
+    class_ref: str = Field(pattern=r'^class/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    species_ref: str = Field(pattern=r'^species/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    background_ref: str = Field(pattern=r'^background/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+
+
+class CreatePregen(NewMutation):
+    """Personnage prêt : comme CreateCharacter, mais les choix sont calculés par le service depuis un profil."""
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default='', max_length=16000)
+    universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
+    edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
+    build: PregenBuild
 
 
 class SetCharacterCampaign(Mutation):
@@ -277,7 +294,7 @@ class CharacterRepository(StateHistory, TableFlow):
             raise LookupError('Not found')
         if scope == 'characters:grant' and principal['token_use'] == 'service' and principal['sub'] != 'service/gm-agents':
             raise PermissionError('Forbidden')
-        request_id = str(uuid4())
+        request_id = current_request_id() or str(uuid4())
         if self.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
         human_owner = principal['token_use'] == 'user' and character.owner_sub == principal['sub']

@@ -77,3 +77,26 @@ La version 1.0.0 reste épinglée pour `DndAdapter` et pour les appels historiqu
 une réponse d'une autre version est refusée. Un guide construit explicitement
 avec 1.0.0 conserve les étapes partielles historiques et refuse `finalize`.
 Aucune fiche existante n'est migrée automatiquement.
+
+## Personnage prêt (démo de recette)
+
+`POST /api/v1/characters/pregen` crée une fiche niveau 1 complète à partir d'un
+seul profil, sans formulaire : le service calcule les choix sur son catalogue
+épinglé (`core/pregens.py`), avec les premières options valides et le tableau
+standard, puis suit exactement le chemin de `POST /api/v1/characters` (droits,
+univers, campagne, reçu idempotent par `operation_id`).
+
+```json
+{"name": "Brunhild", "expected_version": 0, "operation_id": "<uuid>",
+ "universe_ref": "codex:universe/cote-des-brumes", "campaign_ref": "campaign/…",
+ "build": {"class_ref": "class/fighter", "species_ref": "species/dwarf",
+           "background_ref": "background/soldier"}}
+```
+
+Une classe, une espèce ou un historique absent du catalogue donne 422. Les
+choix sont recalculés à chaque appel : rejouer un `operation_id` après un
+changement de catalogue épinglé donne 409 au lieu de la fiche déjà créée. Les
+profils des personnages prêts de la démo viennent du paquet de démo du codex
+(`GET /api/v1/demo`, champ `characters`) ; les quatre sont couverts par
+`tests/test_pregens.py`. Le hub calcule encore lui-même ses choix
+(`rpg_hub/core/pregens.py`) : il pourra appeler ce point d'entrée à la place.

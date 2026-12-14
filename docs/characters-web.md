@@ -20,6 +20,18 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
 - Assistant de création : classe/espèce/historique, choix structurés,
   tableau standard ou achat de points, compétences/langues/sorts/dons.
   Les choix initiaux affichés sont explicites et revérifiés par le core.
+- Création en une phrase (`/characters/describe`) : rpg-gm-agents propose un
+  profil de niveau 1, ouvert dans l'assistant ci-dessus pour être vérifié et
+  modifié avant la création. Depuis le parcours du hub (PRS-10), la place du
+  joueur ouvre `/characters/describe` ou `/characters/new` avec
+  `campaign_ref` (prérempli seulement si la campagne est déjà disponible,
+  sinon fiche privée que le hub rattache), `universe_ref`, `edition_id` et
+  `return_to=/games/<uuid>/seat`. Une édition absente des règles ouvre la fiche
+  en texte seul (R-4). Après la création vient l'étape portrait
+  (`/characters/<id>/portrait-step`, R-3 : générer ou continuer sans), puis le
+  navigateur revient sur `<hub>/games/<uuid>/seat?character=<ref>` avec le
+  personnage présélectionné. Tout autre `return_to` est refusé (422) : pas de
+  redirection ouverte.
 - Progression des 12 classes et multiclasse : sous-classes, sorts, invocations,
   dons et augmentations réparties, avec actualisation des choix dépendants.
   La validation REST conserve les prérequis et budgets du catalogue épinglé.
@@ -46,7 +58,10 @@ un repos, conformément à la classification des acteurs par REST.
 
 - En-tête collant sur tous les onglets : initiale à la place du portrait, nom,
   espèce, classe, niveau, barre d'XP, PV (barre), CA, initiative, vitesse. Les
-  valeurs non calculées par le core (CA, XP) restent « — » plutôt qu'estimées.
+  valeurs non calculées par le core (CA) restent « — » plutôt qu'estimées. En
+  campagne, la barre d'XP montre l'XP et le seuil du niveau suivant publiés par
+  le moteur ; « Tu peux monter de niveau » apparaît quand une montée est en
+  attente (voir `docs/character-experience.md`).
 - Onglets Stats, Inventaire, Sorts, Histoire ; Ressources, Journal et Progression
   restent accessibles sous les onglets. Zones tactiles ≥ 44 px, conçu pour 390 px.
 - Stats : modificateurs en gros, valeur en petit, bonus de maîtrise, compétences
@@ -114,7 +129,7 @@ Ces limites ne modifient pas les contrôles de création ou de progression.
 
 Lot 2 : « utiliser » un objet n'a pas de validateur d'effets ; « donner » à un
 autre personnage existe en REST/MCP (transferts audités, `docs/characters-rest.md`)
-mais pas encore dans ces écrans ; l'XP n'est pas suivie par le core et la CA
+mais pas encore dans ces écrans ; hors campagne l'XP n'est pas suivie et la CA
 n'est pas calculée par l'adaptateur de progression. L'en-tête montre l'initiale
 du personnage ; le portrait associé (route Characters authentifiée, CSP
 `img-src 'self'`) s'affiche en bas de l'onglet Stats.

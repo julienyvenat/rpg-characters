@@ -1,22 +1,29 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import hmac
 import json
 import os
-from time import perf_counter
+import threading
+from time import monotonic, perf_counter
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import text
 from starlette.exceptions import HTTPException
 
 from rpg_characters.config import Settings
 from rpg_characters.core.auth import IdentityVerifier, read_principal
-from rpg_characters.core.observability import LOGGER, configure_logging
+from rpg_characters.core.observability import CONTEXT, JOURNAL, LOGGER, begin, configure_logging
 from rpg_characters.core.rules import RulesClient, RulesError
 
+# Démarrage du processus (dernier redémarrage), au format des horodatages de logs.
+STARTED_AT = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
-def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None, media_transport=None, hub_transport=None):
+
+def create_app(settings=None, *, rules_transport=None, identity_transport=None, sso_settings=None, sso_transport=None, access_gateway=None, media_transport=None, hub_transport=None, experience_rules=None, inventory_rules=None):
     settings = settings or Settings.from_env()
     configure_logging()
     identity = IdentityVerifier(settings, transport=identity_transport)
@@ -50,6 +57,9 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'text_only_sheet': ('Cette fiche est en texte seul : aucune mécanique de jeu n’y est disponible.', 'This is a text-only sheet: no game mechanics are available.'),
             'same_campaign': ('Cette fiche appartient déjà à cette campagne.', 'This character already belongs to this campaign.'),
             'continuation_exists': ('Cette fiche a déjà été reprise dans cette campagne.', 'This character was already continued in this campaign.'),
+            'progression_mode': ('Le mode de progression de la campagne ne permet pas cette attribution.', 'The campaign progression mode does not allow this award.'),
+            'item_taken': ('Cet objet a déjà été pris ou déplacé.', 'This item was already taken or moved.'),
+            'insufficient_funds': ('La caisse commune ne contient pas assez de cette monnaie.', 'The party purse does not hold enough of this currency.'),
             'operation_conflict': ('Cette opération a déjà été utilisée avec d’autres paramètres.', 'This operation was already used with different parameters.'),
         }
         localized = messages.get(code)
@@ -64,6 +74,13 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
         except ValueError:
             request_id = str(uuid4())
         request.state.request_id = request_id
+        context_token = begin(request_id)
+        try:
+            return await handle(request, call_next, request_id)
+        finally:
+            CONTEXT.reset(context_token)
+
+    async def handle(request, call_next, request_id):
         start = perf_counter()
         if request.method in ('POST', 'PATCH', 'PUT', 'DELETE'):
             raw = bytearray()
@@ -116,9 +133,51 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
     async def dependency(request, exc):
         return error(request, 404 if exc.code == 'not_found' else 422 if exc.code == 'unsupported_mechanics' else 503)
 
+    # Page santé (lot 1) : réglages lus à la création, contrôle de la base gardé 10 s.
+    version = os.environ.get('RPG_VERSION') or None
+    sante_token = os.environ.get('RPG_SANTE_TOKEN', '')
+    checked = {'at': None, 'database': None}
+    check_lock = threading.Lock()
+
+    def trusted(request):
+        given = request.headers.get('X-Sante-Token', '')
+        return bool(sante_token) and hmac.compare_digest(given.encode(), sante_token.encode())
+
+    def database():
+        with check_lock:
+            if checked['at'] is None or monotonic() - checked['at'] >= 10:
+                start = perf_counter()
+                try:
+                    with app.state.characters.engine.connect() as connection:
+                        connection.execute(text('SELECT 1'))
+                    status = 'ok'
+                except Exception:  # aucun texte d'exception dans la réponse
+                    status = 'down'
+                checked.update(at=monotonic(), database={'status': status, 'latency_ms': int((perf_counter() - start)*1000)})
+            return dict(checked['database'])
+
     @app.get('/healthz', include_in_schema=False)
-    def healthz():
-        return {'status': 'ok', 'service': 'rpg-characters'}
+    def healthz(request: Request):
+        dependencies = {'database': database()}
+        body = {'status': 'ok' if all(dep['status'] == 'ok' for dep in dependencies.values()) else 'degraded',
+                'service': 'rpg-characters', 'version': version, 'started_at': STARTED_AT, 'dependencies': dependencies}
+        if trusted(request):
+            body['metrics'] = {}
+        return body
+
+    @app.get('/healthz/journaux', include_in_schema=False)
+    def journaux(request: Request):
+        if not trusted(request):
+            return error(request, 404)
+        try:
+            after = int(request.query_params.get('after', '0'))
+            limit = int(request.query_params.get('limit', '1000'))
+        except ValueError:
+            return error(request, 422)
+        if after < 0 or not 1 <= limit <= 5000:
+            return error(request, 422)
+        # Corps déjà sérialisé : pas de jsonable_encoder sur 5 000 lignes.
+        return Response(content=JOURNAL.read(after, limit), media_type='application/json')
 
     @app.get('/api/v1/reference/editions/{edition}/entity-types', description='Diagnostic du client rules ; aucune mécanique de personnage calculée.')
     def types(request: Request, edition: str, lang: Literal['en', 'fr'] = 'en',
@@ -164,7 +223,8 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
 
     from rpg_characters.api.characters import register_characters
     register_characters(app, settings, rules, access=access_gateway, media_transport=media_transport,
-                        hub_transport=hub_transport)
+                        hub_transport=hub_transport, experience_rules=experience_rules,
+                        inventory_rules=inventory_rules)
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.routing import Route
     from rpg_characters.mcp.server import create_mcp

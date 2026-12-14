@@ -1,12 +1,13 @@
 """Session-only server pages, with all business mutations delegated to REST."""
 from rpg_characters.core.sso import login_redirect
 from pathlib import Path
+import re
 import secrets
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 from uuid import UUID, uuid4, uuid5
 
 import httpx
-from fastapi import HTTPException, Request, Query
+from fastapi import HTTPException, Request, Query, Path as PathParam
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -82,7 +83,7 @@ TEXT['fr'].update({'ability_method': 'Détermination des caractéristiques', 'cl
                    'orc': 'Orc', 'draconic': 'Draconique', 'abyssal': 'Abyssal', 'celestial': 'Céleste',
                    'infernal': 'Infernal', 'primordial': 'Primordial', 'sylvan': 'Sylvestre'})
 HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
-           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
+           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
 
 TEXT['en'].update({'resources': 'Resources', 'temporary_hp': 'Temporary hit points', 'spell_slots': 'Spell slots',
     'spend': 'Spend', 'pact': 'Pact magic', 'exhaustion': 'Exhaustion', 'change': 'Change', 'add_condition': 'Add condition',
@@ -138,7 +139,7 @@ def register_frontend(app, settings):
         join = values.pop('join', None) or {}
         # The language link never carries a return target that would be refused anyway.
         params = {key: value for key, value in request.query_params.items()
-                  if key != 'return_to' or safe_return(value, settings.hub_origin)} | {'lang': 'fr' if lang == 'en' else 'en'}
+                  if key != 'return_to' or safe_return(value)} | {'lang': 'fr' if lang == 'en' else 'en'}
         character = values.get('character', {})
         can_progress = (character.get('adapter_version') in (PROGRESSION_VERSION, GAME_VERSION)
                         and (not character.get('state') or character.get('adapter_version') == GAME_VERSION))
@@ -150,13 +151,16 @@ def register_frontend(app, settings):
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
                    'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()),
                    'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
-                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None,
+                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None, 'progress': None,
                    'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
                    'dice_mode': dice_mode(request), 'join': join,
                    'join_query': ('&' + join_query(join)) if join else '', **values}
-        # A form whose answer redirects to the hub (R-3) must allow that origin as form target.
-        headers = HEADERS | {'Content-Security-Policy': HEADERS['Content-Security-Policy'].replace(
-            "form-action 'self'", "form-action 'self' " + settings.hub_origin.rstrip('/'))} if form_hub else HEADERS
+        headers = HEADERS
+        if form_hub or (values.get('wizard_form') or {}).get('return_to', [''])[0]:
+            # PRS-10 / R-3 : l'envoi se termine (directement ou après l'étape portrait) sur la place du hub ; Chromium
+            # applique form-action à la redirection qui suit l'envoi, CSP doit donc admettre le hub.
+            headers = HEADERS | {'Content-Security-Policy': HEADERS['Content-Security-Policy'].replace(
+                "form-action 'self'", "form-action 'self' " + app.state.sso.settings.hub_origin)}
         return templates.TemplateResponse(request=request, name=template, context=context,
                                           status_code=status, headers=headers)
 
@@ -185,6 +189,17 @@ def register_frontend(app, settings):
         status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/proposals',
                                   params={'status': 'pending', 'limit': 20})
         return page['items'] if status == 200 else None
+
+    async def progress(request, ident, character):
+        """XP et montée en attente (XP-8) ; une campagne absente ou un service indisponible laisse « non suivie »."""
+        if not character.get('campaign_ref'):
+            return None
+        status, body = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/progression')
+        if status != 200:
+            return None
+        goal = body.get('next_level_xp')
+        body['xp_percent'] = min(100, 10 * (10 * body['xp'] // goal)) if goal else 100
+        return body
 
     def back(request, ident, tab):
         paths = {'stats': '', 'inventory': '/inventory', 'spells': '/spells', 'story': '/story'}
@@ -248,7 +263,7 @@ def register_frontend(app, settings):
             return [], TEXT[language(request)]['unavailable']
 
     def join_of(values):
-        return join_context(values, settings.hub_origin)
+        return join_context(values)
 
     def join_form(join):
         return {key: [value] for key, value in join.items()}
@@ -261,12 +276,20 @@ def register_frontend(app, settings):
                 {'return_to': join['return_to'], 'lang': language(request)}), 303, headers=HEADERS)
         return RedirectResponse('/characters/' + ident + '?lang=' + language(request), 303, headers=HEADERS)
 
+    def available(join, campaigns):
+        """Ouverte depuis le hub, la campagne n'est gardée que si elle est déjà disponible ici ; sinon fiche privée,
+        que le hub rattache à la place (PRS-10)."""
+        if join.get('campaign_ref') and join['campaign_ref'] not in {item['ref'] for item in campaigns}:
+            return {key: value for key, value in join.items() if key not in ('campaign_ref', 'universe_ref')}, True
+        return join, False
+
     async def setup(request, actor, class_ref, species_ref, background_ref, error=None, join=None):
         status, options = await rest(request, 'GET', '/api/v1/systems/dnd5e-srd-5.2.1/creation-options')
         if status != 200: return failure(request, status, actor)
         try: defaults, fields = creation_form(options, class_ref, species_ref, background_ref)
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         campaigns, campaign_error = await campaign_choices(request, actor)
+        join, _ = available(join or {}, campaigns)
         return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error,
                       join=join, wizard_form=join_form(join or {}))
 
@@ -300,8 +323,9 @@ def register_frontend(app, settings):
             # No rules catalogue to propose from: the text-only sheet is written directly.
             return RedirectResponse('/characters/new?'+join_query(join,lang=language(request)),303,headers=HEADERS)
         campaigns,campaign_error=await campaign_choices(request,actor)
+        join,private=available(join,campaigns)
         return render(request,'describe.html',actor=actor,campaigns=campaigns,campaign_error=campaign_error,
-                      join=join,entered=join_form(join))
+                      join=join,entered=join_form(join),private_until_seat=private)
 
     @app.post('/characters/describe', include_in_schema=False)
     async def propose_description(request: Request):
@@ -433,7 +457,7 @@ def register_frontend(app, settings):
         return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats',
                       campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), stats=sheet_view.stats(character, bonuses))
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), stats=sheet_view.stats(character, bonuses))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)
     async def profile(request: Request, ident: UUID):
@@ -466,8 +490,43 @@ def register_frontend(app, settings):
         labels = await names(request, character)
         return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident),
                       **permissions(character, actor), labels=labels, tab='inventory' if kind == 'inventory' else 'story',
-                      proposals=await pending(request, ident, character),
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       bag=sheet_view.inventory(character, labels, q) if kind == 'inventory' else None)
+
+    @app.get('/campaigns/{campaign}/progression', include_in_schema=False)
+    async def party_progression(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
+        """Progression du groupe (XP-7) ; le MJ humain y attribue, valide les propositions du MJ IA et annule."""
+        actor = actor_or_login(request)
+        if actor is None: return login_redirect(request)
+        status, view = await rest(request, 'GET', '/api/v1/campaigns/' + campaign + '/progression')
+        if status != 200: return failure(request, status, actor)
+        return render(request, 'progression.html', actor=actor, view=view, campaign=campaign)
+
+    @app.post('/campaigns/{campaign}/progression', include_in_schema=False)
+    async def party_progression_action(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id', 'action', 'amount', 'reason', 'title', 'award', 'decision'}:
+            return failure(request, 422, actor)
+        base = '/api/v1/campaigns/' + campaign
+        try:
+            action, operation = one(form, 'action'), one(form, 'operation_id')
+            if action == 'xp':
+                path, body = base + '/xp-awards', {'operation_id': operation, 'source': 'manual',
+                                                    'amount': int(one(form, 'amount')), 'reason': one(form, 'reason')}
+            elif action == 'milestone':
+                path, body = base + '/milestones', {'operation_id': operation, 'title': one(form, 'title'),
+                                                     'reason': one(form, 'reason')}
+            elif action in ('decision', 'cancel'):
+                award = str(UUID(one(form, 'award')))
+                path = base + '/awards/' + award + '/' + action
+                body = {'operation_id': operation} | ({'decision': one(form, 'decision')} if action == 'decision' else {})
+            else:
+                raise ValueError()
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', path, body=body, form=form)
+        if status not in (200, 201): return failure(request, status, actor)
+        return RedirectResponse('/campaigns/' + campaign + '/progression?lang=' + language(request), 303, headers=HEADERS)
 
     @app.get('/characters/{ident}/resources', include_in_schema=False)
     async def resources(request: Request, ident: UUID):
@@ -612,7 +671,7 @@ def register_frontend(app, settings):
         except (RulesError, ValueError):
             labels, entities = {}, {}
         return render(request, 'spells.html', actor=actor, character=character, ident=str(ident), tab='spells',
-                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character),
+                      **permissions(character, actor), labels=labels, proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
                       magic=sheet_view.spells(character, entities))
 
     @app.get('/characters/{ident}/story', include_in_schema=False)
@@ -625,7 +684,7 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         return render(request, 'story.html', actor=actor, character=character, ident=str(ident), tab='story',
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), notes=notes['items'])
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), notes=notes['items'])
 
     async def roll_page(request, ident, actor, check, result=None, status=200):
         status_code, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
@@ -711,4 +770,5 @@ def register_frontend(app, settings):
 
     register_portrait(app, principal=principal, actor_or_login=actor_or_login,
                       form_data=form_data, one=one, rest=rest, render=render,
-                      failure=failure, language=language, headers=HEADERS, hub_origin=settings.hub_origin)
+                      failure=failure, language=language, headers=HEADERS,
+                      hub_origin=lambda: app.state.sso.settings.hub_origin)

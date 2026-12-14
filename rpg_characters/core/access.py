@@ -122,6 +122,8 @@ class AccessGateway:
         return membership.role if campaign else 'active'
 
     def universe(self, ref, edition, request_id, *, campaign_ref=None):
+        if campaign_ref and self.tokens is not None:
+            self.tokens.forget_without(campaign_ref)  # campagne plus récente que le jeton codex en cache
         body = bounded_read(self.codex_origin, '/api/v1/universes/' + ref.split('/')[-1],
                             self._codex_token(), request_id, self.transport,
                             params={'campaign_ref': campaign_ref} if campaign_ref else None)
@@ -237,6 +239,38 @@ class AccessGateway:
         if len(seen) != total:
             raise DependencyUnavailable()
         return players
+
+    def campaign_progression(self, campaign_ref, request_id):
+        """Progression de la campagne (XP ou jalons, absents, points de vie) et type de MJ, lus au hub."""
+        from uuid import UUID
+        slug = campaign_ref.removeprefix('campaign/')
+        if campaign_ref != 'campaign/' + str(UUID(slug)):
+            raise ValueError('Invalid campaign')
+        body = bounded_read(self.hub_origin, '/api/v1/campaigns/' + slug, self._hub_token(), request_id, self.transport)
+        progression = body.get('progression') if isinstance(body, dict) else None
+        if (not isinstance(progression, dict) or body.get('id') != campaign_ref
+                or progression.get('mode') not in ('xp', 'milestones')
+                or type(progression.get('absents_included')) is not bool
+                or progression.get('hit_points') not in ('average', 'roll') or body.get('gm_type') not in ('human', 'ai')):
+            raise DependencyUnavailable()
+        return {'mode': progression['mode'], 'absents_included': progression['absents_included'],
+                'hit_points': progression['hit_points'], 'gm_type': body['gm_type']}
+
+    def session_attendance(self, session_ref, campaign_ref, request_id):
+        """Fiches présentes à une séance du hub (XP-6) ; une séance d'une autre campagne est refusée."""
+        from uuid import UUID
+        slug = session_ref.removeprefix('session/')
+        if session_ref != 'session/' + str(UUID(slug)):
+            raise ValueError('Invalid session')
+        body = bounded_read(self.hub_origin, '/api/v1/sessions/' + slug + '/attendance', self._hub_token(),
+                            request_id, self.transport)
+        if (not isinstance(body, dict) or body.get('session_ref') != session_ref
+                or not isinstance(body.get('character_refs'), list)
+                or any(not isinstance(ref, str) for ref in body['character_refs'])):
+            raise DependencyUnavailable()
+        if body.get('campaign_ref') != campaign_ref:
+            raise ValueError('Session of another campaign')
+        return body['character_refs']
 
     def character_engagement(self, campaign_ref, character_id, request_id):
         """Hub's durable open/running session lock, independent of presence expiry."""

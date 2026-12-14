@@ -8,7 +8,7 @@ description = "Fiches de personnage : API REST et client rules"
 readme = "README.md"
 requires-python = ">=3.10"
 # rpg-kit (vendor/) is never declared here: installed by exact path, see docs/skeleton.md.
-dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "sqlmodel>=0.0.16", "PyJWT[crypto]>=2.15.1,<3", "httpx>=0.27,<1", "mcp>=2.3,<3", "httpx2>=2.10,<3", "jinja2>=3.1,<4"]
+dependencies = ["fastapi>=0.110", "opentelemetry-api<1.46", "uvicorn>=0.29", "sqlmodel>=0.0.16", "PyJWT[crypto]>=2.15.1,<3", "httpx>=0.27,<1", "mcp>=2.3,<3", "httpx2>=2.10,<3", "jinja2>=3.1,<4"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 browser = ["playwright>=1.50"]
@@ -21,4 +21,4 @@ include = ["rpg_characters*"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-rpg_characters = ["web/templates/*.html", "web/static/*.css", "web/static/*.js", "web/static/*.LICENSE"]
+rpg_characters = ["web/templates/*.html", "web/static/*.css", "web/static/*.js", "web/static/*.LICENSE", "web/static/fonts/*"]

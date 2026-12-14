@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 from rpg_kit.secrets import read_token_file
 
-from rpg_characters.core.observability import LOGGER
+from rpg_characters.core.observability import CONTEXT, LOGGER, begin
 
 TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_systems', 'get_character_schema', 'create_character',
          'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'continue_character', 'set_character_portrait', 'update_choices', 'level_up',
@@ -21,12 +21,24 @@ TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_syste
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
          'grant_item', 'transfer_item', 'approve_quest_gift',
-         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check'}
+         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check',
+         'get_campaign_progression', 'award_xp', 'award_milestone', 'decide_milestone', 'cancel_award',
+         'get_party_inventory', 'prepare_loot', 'set_loot_found', 'share_loot', 'move_party_item', 'change_party_purse',
+         'set_bag_carrier', 'identify_party_item', 'use_party_item', 'get_character_load', 'trade_with_merchant'}
+
+CampaignSlug = Annotated[str, Field(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)]
 
 
 def envelope(code, request_id, lang='en'):
     return {'error': {'code': code, 'message': 'Échec de la requête' if lang == 'fr' else 'Request failed',
                       'details': []}, 'request_id': request_id}
+
+
+def action(request):
+    """Own action context per tool call: the HTTP request id, or a fresh UUID in stdio (one id per invocation)."""
+    request_id = getattr(request.state, 'request_id', None) if request is not None else None
+    request_id = request_id or str(uuid4())
+    return request_id, begin(request_id)
 
 
 def result(payload, failed=False):
@@ -40,14 +52,13 @@ async def normalize_errors(ctx, call_next):
     if ctx.method == 'tools/call' and isinstance(parsed, CallToolResult) and parsed.is_error and parsed.structured_content is None:
         # SDK validation occurs before invoking a tool; never echo its input/error text.
         name = (ctx.params or {}).get('name')
-        request = ctx.request
-        request_id = getattr(request.state, 'request_id', None) if request is not None else None
-        request_id = request_id or str(uuid4())
+        request_id, context_token = action(ctx.request)
         arguments = (ctx.params or {}).get('arguments') or {}
         lang = 'fr' if isinstance(arguments, dict) and arguments.get('lang') == 'fr' else 'en'
         code = 'validation_error' if name in TOOLS else 'not_found'
         LOGGER.info('MCP invocation completed', extra={'event': 'mcp_tool', 'request_id': request_id,
                     'tool': name if name in TOOLS else 'unknown', 'status': code, 'duration_ms': 0})
+        CONTEXT.reset(context_token)
         return result(envelope(code, request_id, lang), True)
     return value
 
@@ -74,9 +85,7 @@ class RestBridge:
         return token
 
     async def invoke(self, ctx, name, method, path, *, body=None, params=None, lang='en', unsupported=False):
-        request = self.request(ctx)
-        request_id = getattr(request.state, 'request_id', None) if request is not None else None
-        request_id = request_id or str(uuid4())
+        request_id, context_token = action(self.request(ctx))
         started = perf_counter()
         code = 'ok'
         try:
@@ -105,21 +114,21 @@ class RestBridge:
         finally:
             LOGGER.info('MCP invocation completed', extra={'event': 'mcp_tool', 'request_id': request_id,
                         'tool': name, 'status': code, 'duration_ms': round((perf_counter() - started) * 1000, 3)})
+            CONTEXT.reset(context_token)
 
 
 def create_mcp(app, *, transport='http'):
     if transport not in ('http', 'stdio'):
         raise ValueError('Invalid transport')
     bridge = RestBridge(app, transport)
-    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. Le propriétaire peut progresser avec level_up ; le MJ déclare les repos avec rest. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
+    server = MCPServer('rpg-characters', instructions='Fiches PJ autorisées et état persistant. Utilisez expected_version et operation_id pour toute mutation. En campagne, les opérations d’état exigent le rôle courant propriétaire ou MJ humain/service vérifié par le hub et le scope characters:state. Le propriétaire peut progresser avec level_up ; le MJ attribue XP (award_xp) ou jalons (award_milestone), partagés par le groupe, et get_campaign_progression montre XP, montée en attente et journal ; le MJ déclare les repos avec rest. Pour un changement que le joueur doit confirmer (PV, objet donné…), le MJ utilise propose_change ; le joueur accepte ou répond « déjà fait ». Aucun calcul de combat ou bonus absent du catalogue.', middleware=[normalize_errors])
 
     @server.tool(description='État public du service ; aucune fiche privée ni opération de jeu.')
     async def service_info(ctx: Context) -> CallToolResult:
-        request = bridge.request(ctx)
-        request_id = getattr(request.state, 'request_id', None) if request is not None else None
-        request_id = request_id or str(uuid4())
+        request_id, context_token = action(bridge.request(ctx))
         LOGGER.info('MCP invocation completed', extra={'event': 'mcp_tool', 'request_id': request_id,
                     'tool': 'service_info', 'status': 'ok', 'duration_ms': 0})
+        CONTEXT.reset(context_token)
         return result({'service': 'rpg-characters', 'version': '0.1.0'})
 
     @server.tool(description='Lister les adaptateurs et capacités revues, attribution incluse. Scope characters:read.')
@@ -260,6 +269,134 @@ def create_mcp(app, *, transport='http'):
                              lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'propose_change', 'POST', '/api/v1/characters/' + str(ident) + '/proposals',
                                    body={'operation_id': str(operation_id), 'change': change, 'message': message}, lang=lang)
+
+    @server.tool(description="Progression du groupe d'une campagne (membre, characters:read) : mode XP ou jalons, XP et montée de niveau en attente de chaque personnage, journal des attributions. campaign = identifiant sans le préfixe campaign/.")
+    async def get_campaign_progression(campaign: CampaignSlug, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_campaign_progression', 'GET', '/api/v1/campaigns/' + campaign + '/progression', lang=lang)
+
+    @server.tool(description="MJ (humain ou IA, characters:state) : attribuer l'XP d'un combat (source=encounter, creatures=[{monster: 'monster/<slug>' ou cr, count}], calculée par le moteur de règles) ou de l'XP à la main (source=manual, amount = total). L'XP est partagée entre les personnages de la campagne ; les absents la reçoivent sauf si la campagne l'exclut (session_ref ou present_character_ids désignent les présents). Mode XP uniquement.")
+    async def award_xp(campaign: CampaignSlug, operation_id: UUID, source: Literal['encounter', 'manual'], reason: str,
+                       ctx: Context, creatures: list[dict] | None = None,
+                       amount: Annotated[int, Field(strict=True, ge=1)] | None = None, session_ref: str | None = None,
+                       present_character_ids: list[str] | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'source': source, 'reason': reason}
+        for key, value in (('creatures', creatures), ('amount', amount), ('session_ref', session_ref),
+                           ('present_character_ids', present_character_ids)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'award_xp', 'POST', '/api/v1/campaigns/' + campaign + '/xp-awards', body=body, lang=lang)
+
+    @server.tool(description="MJ (characters:state), mode jalons : déclarer un jalon atteint (fin de chapitre, objectif ; milestone_ref = codex:scenario/<slug>#<jalon>). Le MJ humain le valide directement ; le MJ IA le propose et le MJ humain décide (decide_milestone), sauf campagne sans MJ humain. Un jalon validé met une montée de niveau en attente pour tous.")
+    async def award_milestone(campaign: CampaignSlug, operation_id: UUID, title: str, ctx: Context, reason: str = '',
+                              milestone_ref: str | None = None, session_ref: str | None = None,
+                              present_character_ids: list[str] | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'title': title, 'reason': reason}
+        for key, value in (('milestone_ref', milestone_ref), ('session_ref', session_ref),
+                           ('present_character_ids', present_character_ids)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'award_milestone', 'POST', '/api/v1/campaigns/' + campaign + '/milestones', body=body, lang=lang)
+
+    @server.tool(description='MJ humain : valider (validate) ou rejeter (reject) un jalon proposé par le MJ IA.')
+    async def decide_milestone(campaign: CampaignSlug, award: UUID, decision: Literal['validate', 'reject'], operation_id: UUID,
+                               ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'decide_milestone', 'POST', '/api/v1/campaigns/' + campaign + '/awards/' + str(award) + '/decision',
+                                   body={'operation_id': str(operation_id), 'decision': decision}, lang=lang)
+
+    @server.tool(description='MJ humain : annuler une attribution d’XP ou un jalon appliqué ; elle reste au journal, marquée annulée.')
+    async def cancel_award(campaign: CampaignSlug, award: UUID, operation_id: UUID, ctx: Context,
+                           lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'cancel_award', 'POST', '/api/v1/campaigns/' + campaign + '/awards/' + str(award) + '/cancel',
+                                   body={'operation_id': str(operation_id)}, lang=lang)
+
+    @server.tool(description="Butin et inventaire de groupe (membre, characters:read) : sac commun et son porteur, caisse commune par monnaie, butins trouvés, objets portés, journal des mouvements. Un joueur ne voit ni les butins préparés ni les propriétés d'un objet inconnu.")
+    async def get_party_inventory(campaign: CampaignSlug, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_party_inventory', 'GET', '/api/v1/campaigns/' + campaign + '/inventory', lang=lang)
+
+    @server.tool(description="MJ (characters:state) : préparer (status=prepared, caché des joueurs) ou poser (found) un butin. items=[{name, description, quantity, weight_lb, price: {gp: 10}, identified, properties}] ou {ref: 'rules:equipment/<slug>'} (nom, poids et prix lus dans le moteur de règles) ; coins={gp: 30}. Un objet inconnu (identified=false) garde ses properties côté serveur ; properties.on_use = {consumable, effects} pour un objet utilisable ; properties.rarity et identify_dc servent à l'identification.")
+    async def prepare_loot(campaign: CampaignSlug, operation_id: UUID, title: str, ctx: Context,
+                           status: Literal['prepared', 'found'] = 'prepared', items: list[dict] | None = None,
+                           coins: dict[str, int] | None = None, source_ref: str | None = None,
+                           lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'title': title, 'status': status, 'items': items or [], 'coins': coins or {}}
+        if source_ref is not None: body['source_ref'] = source_ref
+        return await bridge.invoke(ctx, 'prepare_loot', 'POST', '/api/v1/campaigns/' + campaign + '/loot', body=body, lang=lang)
+
+    @server.tool(description='MJ : le butin préparé est trouvé et devient visible des joueurs. loot = identifiant sans le préfixe loot/.')
+    async def set_loot_found(campaign: CampaignSlug, loot: UUID, operation_id: UUID, ctx: Context,
+                             lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'set_loot_found', 'POST', '/api/v1/campaigns/' + campaign + '/loot/' + str(loot) + '/found',
+                                   body={'operation_id': str(operation_id)}, lang=lang)
+
+    @server.tool(description='Partager un butin trouvé : ce qui reste va au sac commun, les pièces à la caisse commune.')
+    async def share_loot(campaign: CampaignSlug, loot: UUID, operation_id: UUID, ctx: Context,
+                         lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'share_loot', 'POST', '/api/v1/campaigns/' + campaign + '/loot/' + str(loot) + '/share',
+                                   body={'operation_id': str(operation_id)}, lang=lang)
+
+    @server.tool(description="Prendre, déposer ou donner un objet (item_id = party-item/<uuid>, to = party ou character/<uuid>, quantity pour une partie de la pile). Un joueur prend dans le sac commun ou un butin trouvé et ne déplace que vers le sac ou son personnage. Si l'ajout fait dépasser un palier de charge, la réponse avertit (applied=false) et rien ne bouge sans confirm_over_capacity=true.")
+    async def move_party_item(campaign: CampaignSlug, operation_id: UUID, item_id: str, to: str, ctx: Context,
+                              quantity: Annotated[int, Field(strict=True, ge=1)] | None = None,
+                              confirm_over_capacity: bool = False, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'item_id': item_id, 'to': to, 'confirm_over_capacity': confirm_over_capacity}
+        if quantity is not None: body['quantity'] = quantity
+        return await bridge.invoke(ctx, 'move_party_item', 'POST', '/api/v1/campaigns/' + campaign + '/inventory/moves', body=body, lang=lang)
+
+    @server.tool(description="MJ ou MJ IA : achat (side=buy, item={ref: 'rules:equipment/<slug>'} ou {name, weight_lb, price}, to = qui le reçoit) ou vente (side=sell, item_id d'un objet du groupe, quantity) chez un marchand, au prix déjà fixé price_cp (moteur de règles, marchandage ou prix du MJ). payer = party (caisse commune) ou character/<uuid> (sa bourse). Les pièces données et la monnaie viennent du moteur de règles ; bourse, objet et journal changent ensemble.")
+    async def trade_with_merchant(campaign: CampaignSlug, operation_id: UUID, side: Literal['buy', 'sell'], payer: str,
+                                  price_cp: Annotated[int, Field(strict=True, ge=0)], merchant: str, ctx: Context,
+                                  item: dict | None = None, to: str | None = None, item_id: str | None = None,
+                                  quantity: Annotated[int, Field(strict=True, ge=1)] | None = None,
+                                  character_id: str | None = None, merchant_ref: str | None = None,
+                                  from_holder: str | None = None,
+                                  lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'side': side, 'payer': payer, 'price_cp': price_cp, 'merchant': merchant}
+        for key, value in (('item', item), ('to', to), ('item_id', item_id), ('quantity', quantity),
+                           ('character_id', character_id), ('merchant_ref', merchant_ref), ('from_holder', from_holder)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'trade_with_merchant', 'POST', '/api/v1/campaigns/' + campaign + '/inventory/trades', body=body, lang=lang)
+
+    @server.tool(description='Caisse commune : ajouter (amount > 0) ou retirer (amount < 0) un montant d’une monnaie (gp, sp…) ; jamais en dessous de zéro. character_id : pour qui la caisse paie ; transfer=true : l’argent passe entre la caisse et la bourse de ce personnage (part versée, dépôt).')
+    async def change_party_purse(campaign: CampaignSlug, operation_id: UUID, currency: str,
+                                 amount: Annotated[int, Field(strict=True)], ctx: Context, reason: str = '',
+                                 character_id: str | None = None, transfer: bool = False,
+                                 lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'currency': currency, 'amount': amount, 'reason': reason}
+        if character_id is not None: body['character_id'] = character_id
+        if transfer: body['transfer'] = True
+        return await bridge.invoke(ctx, 'change_party_purse', 'POST', '/api/v1/campaigns/' + campaign + '/purse', body=body, lang=lang)
+
+    @server.tool(description="Porteur du sac commun : kind=character (character_id, son propre personnage pour un joueur), mount (ref = rules:equipment/<monture>, capacité lue dans le moteur de règles ; ou, MJ seulement, name et carrying_capacity_lb) ou none. Sa charge compte le poids du sac.")
+    async def set_bag_carrier(campaign: CampaignSlug, operation_id: UUID, kind: Literal['character', 'mount', 'none'],
+                              ctx: Context, character_id: str | None = None, ref: str | None = None, name: str | None = None,
+                              carrying_capacity_lb: float | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'kind': kind}
+        for key, value in (('character_id', character_id), ('ref', ref), ('name', name), ('carrying_capacity_lb', carrying_capacity_lb)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'set_bag_carrier', 'PUT', '/api/v1/campaigns/' + campaign + '/inventory/carrier', body=body, lang=lang)
+
+    @server.tool(description="Identifier un objet inconnu (item = uuid sans le préfixe party-item/), tenu par son personnage ou dans le sac commun pour un joueur : method spell (Identification préparée ; ritual=true, sinon un emplacement de niveau 1 est dépensé, expected_version de la fiche), arcana_check (rolls=[{id, dice}] après roll_required), study (faits short_rest_completed, physical_contact attestés par le MJ) ou merchant. Le moteur de règles tranche ; le MJ peut confirmer lui-même (gm_confirmed=true). L'objet garde qui l'a identifié.")
+    async def identify_party_item(campaign: CampaignSlug, item: UUID, operation_id: UUID,
+                                  method: Literal['spell', 'study', 'arcana_check', 'merchant'], ctx: Context,
+                                  character_id: str | None = None, facts: dict[str, bool] | None = None,
+                                  rolls: list[dict] | None = None, dc: int | None = None, gm_confirmed: bool = False,
+                                  ritual: bool = False, expected_version: int | None = None,
+                                  lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'method': method, 'facts': facts or {}, 'rolls': rolls or [],
+                'gm_confirmed': gm_confirmed, 'ritual': ritual}
+        for key, value in (('character_id', character_id), ('dc', dc), ('expected_version', expected_version)):
+            if value is not None: body[key] = value
+        return await bridge.invoke(ctx, 'identify_party_item', 'POST', '/api/v1/campaigns/' + campaign + '/party-items/' + str(item) + '/identification', body=body, lang=lang)
+
+    @server.tool(description="Utiliser un objet porté par le personnage, même inconnu : ses effets s'appliquent à la fiche (expected_version de la fiche) sans que ses propriétés soient montrées.")
+    async def use_party_item(campaign: CampaignSlug, item: UUID, operation_id: UUID, character_id: str,
+                             expected_version: Annotated[int, Field(strict=True, ge=1)], ctx: Context,
+                             lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'use_party_item', 'POST', '/api/v1/campaigns/' + campaign + '/party-items/' + str(item) + '/use',
+                                   body={'operation_id': str(operation_id), 'character_id': character_id,
+                                         'expected_version': expected_version}, lang=lang)
+
+    @server.tool(description='Charge transportée d’un personnage : poids porté, capacité, palier et Vitesse imposée, calculés par le moteur de règles.')
+    async def get_character_load(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_character_load', 'GET', '/api/v1/characters/' + str(ident) + '/load', lang=lang)
 
     @server.tool(description='Lire les propositions du MJ sur une fiche (propriétaire/MJ, characters:read), filtrables par statut pending/applied/already_done/rejected.')
     async def list_proposals(ident: UUID, ctx: Context,

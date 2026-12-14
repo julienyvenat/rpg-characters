@@ -493,3 +493,30 @@ def test_long_proposal_renews_early_and_refuses_short_lifetime(tmp_path):
     short=Hub(expires_in=120)
     caller=tokens(tmp_path,short,Clock())
     with pytest.raises(ServiceTokenError):caller.token('rpg-gm-agents',['gm-agents:run'],min_validity=110)
+
+
+def test_codex_token_issued_before_a_new_campaign_is_renewed(tmp_path):
+    """Partie lancée à la volée par le hub (démo en deux clics) : la fiche est créée quelques secondes après la campagne,
+    alors que le jeton codex en cache a été émis avant ; le codex ne lit l'univers que pour une campagne du jeton."""
+    import base64
+    hub, issued = Hub(), []
+
+    def jwt(campaigns):
+        payload = base64.urlsafe_b64encode(json.dumps({"campaigns": campaigns}).encode()).rstrip(b"=").decode()
+        return "e30." + payload + ".sig"
+
+    def answer(request):
+        if request.url.path == "/api/v1/auth/service-token":
+            issued.append(request)
+            token = jwt({} if len(issued) == 1 else {CAMPAIGN: "gm"})
+            return httpx.Response(200, json={"access_token": token, "token_type": "Bearer", "expires_in": 300})
+        return hub(request)
+    gateway = AccessGateway(settings_with(tmp_path, hub_secret_file=secret_file(tmp_path)),
+                            transport=httpx.MockTransport(answer))
+    request_id = str(uuid4())
+    gateway.universe("codex:universe/test", "ed", request_id)
+    gateway.universe("codex:universe/test", "ed", request_id, campaign_ref=CAMPAIGN)
+    assert len(issued) == 2 and hub.reads[-1].headers["authorization"] == "Bearer " + jwt({CAMPAIGN: "gm"})
+    gateway.universe("codex:universe/test", "ed", request_id, campaign_ref=CAMPAIGN)
+    gateway.universe("codex:universe/test", "ed", request_id)
+    assert len(issued) == 2                           # le jeton qui porte la campagne reste en cache

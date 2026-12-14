@@ -1,11 +1,12 @@
 """R-1 to R-4 web path: hub context through the forms, portrait step, strict return to the hub."""
 from dataclasses import replace
 import json
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from rpg_characters.api.app import create_app
@@ -16,34 +17,33 @@ from test_skeleton import identity
 from test_text_sheet import TextAccess, HOMEBREW, campaign_with
 
 HUB = 'https://hub.jdr.yvenat.eu'
-SEAT = HUB + '/games/42/seat'
+SEAT = '/games/00000000-0000-4000-8000-000000000042/seat'
 
 
-def test_return_to_is_strictly_the_hub_origin():
-    for value in (SEAT, SEAT + '?tab=seat&x=1', HUB + '/'):
-        assert safe_return(value, HUB) == value
-    assert safe_return(SEAT, HUB + '/') == SEAT
-    for value in ('https://evil.test/games/42/seat', 'https://hub.jdr.yvenat.eu.evil.test/x', 'http://hub.jdr.yvenat.eu/x',
-                  'https://user@hub.jdr.yvenat.eu/x', 'https://user:pw@hub.jdr.yvenat.eu/x', 'https://evil.test@hub.jdr.yvenat.eu/x',
-                  'https://hub.jdr.yvenat.eu:443/x', 'https://hub.jdr.yvenat.eu:0/x', 'https://HUB.jdr.yvenat.eu/x',
-                  'https://hub.jdr.yvenat.eu', 'https://hub.jdr.yvenat.eu//evil.test/x', 'https://hub.jdr.yvenat.eu/x#frag',
-                  'https://hub.jdr.yvenat.eu/x#', '//evil.test/x', '/games/42/seat', 'games/42', 'javascript:alert(1)',
-                  'https://hub.jdr.yvenat.eu/x\\@evil.test', 'https://hub.jdr.yvenat.eu/a b', 'https://hub.jdr.yvenat.eu/\nx',
-                  'ftp://hub.jdr.yvenat.eu/x', 'https://hub.jdr.yvenat.eu/' + 'x' * 2000, '', None, ['x']):
-        assert safe_return(value, HUB) is None, value
+def back(ident):
+    return HUB + SEAT + '?character=' + quote('characters:character/' + ident, safe='')
+
+
+def test_return_to_is_strictly_a_hub_seat():
+    assert safe_return(SEAT) == SEAT
+    for value in ('https://evil.test' + SEAT, HUB + SEAT, '//evil.test' + SEAT, SEAT + '?x=1', SEAT + '/../../x',
+                  '/games/42/seat', SEAT + '#x', 'javascript:alert(1)', '', None, [SEAT]):
+        assert safe_return(value) is None, value
 
 
 def test_join_context_and_character_reference():
     campaign = 'campaign/' + str(uuid4())
     values = {'campaign_ref': campaign, 'universe_ref': 'codex:universe/test', 'edition_id': HOMEBREW,
               'return_to': SEAT, 'other': 'x'}
-    assert join_context(values, HUB) == {key: values[key] for key in ('campaign_ref', 'universe_ref', 'edition_id', 'return_to')}
-    assert join_context({'universe_ref': 'codex:universe/test', 'return_to': 'https://evil.test/x',
-                         'edition_id': 'Bad Edition', 'campaign_ref': 'campaign/../x'}, HUB) == {}
-    assert join_context({'campaign_ref': [campaign, campaign]}, HUB) == {}
-    ident = 'character/' + str(uuid4())
-    assert with_character(SEAT, ident) == SEAT + '?character=characters:' + ident
-    assert with_character(SEAT + '?tab=1&character=characters:old', ident) == SEAT + '?tab=1&character=characters:' + ident
+    assert join_context(values) == {key: values[key] for key in ('campaign_ref', 'universe_ref', 'edition_id', 'return_to')}
+    assert join_context({'universe_ref': 'codex:universe/test', 'edition_id': 'Bad Edition', 'campaign_ref': 'campaign/../x',
+                         'return_to': ''}) == {}
+    assert join_context({'campaign_ref': [campaign, campaign]}) == {}
+    with pytest.raises(HTTPException) as refused:
+        join_context({'return_to': 'https://evil.test/x'})
+    assert refused.value.status_code == 422
+    ident = str(uuid4())
+    assert with_character(HUB, SEAT, 'character/' + ident) == back(ident)
 
 
 @pytest.fixture
@@ -111,9 +111,9 @@ def test_step_by_step_carries_context_then_portrait_step_and_return(join_ui):
     assert 'Générer mon portrait' in portrait.text and 'Continuer sans portrait' in portrait.text
     skip = client.get('/characters/' + ident + '/portrait-step/continue?' + urlencode({'return_to': SEAT, 'lang': 'fr'}),
                       follow_redirects=False)
-    assert skip.status_code == 303 and skip.headers['location'] == SEAT + '?character=characters:character/' + ident
+    assert skip.status_code == 303 and skip.headers['location'] == back(ident)
     # Never redirect anywhere else, at any step.
-    for target in ('https://evil.test/x', '//evil.test', HUB + '//evil.test'):
+    for target in ('https://evil.test/x', '//evil.test', HUB + SEAT):
         for path in ('/portrait-step/continue', '/portrait-step'):
             response = client.get('/characters/' + ident + path + '?' + urlencode({'return_to': target}), follow_redirects=False)
             assert response.status_code == 303 and response.headers['location'] == '/characters/' + ident + '?lang=en'
@@ -125,13 +125,13 @@ def test_step_by_step_carries_context_then_portrait_step_and_return(join_ui):
 def test_portrait_generation_then_association_returns_to_hub(join_ui):
     client, token, access, state, job_id, asset_id = join_ui
     login(client, token)
-    form = creation_form(client.get('/characters/new?' + urlencode({'return_to': SEAT + '?x=1', 'lang': 'fr'})))
+    form = creation_form(client.get('/characters/new?' + urlencode({'return_to': SEAT, 'lang': 'fr'})))
     form['values'].update(name=['Portraitiste'], description=['Une archère au regard perçant.'])
     created = post(client, form['action'], form['values'])
     assert created.status_code == 303
     step = client.get(created.headers['location'])
     generate = next(f for f in Forms(step.text).forms if '/portrait-jobs?' in f['action'])
-    assert generate['values']['return_to'] == [SEAT + '?x=1']
+    assert generate['values']['return_to'] == [SEAT]
     assert 'Une archère au regard perçant.</textarea>' in step.text
     # R-5: the hub prefills a pregen's portrait prompt (escaped); an over-long one falls back to the description.
     prefilled = client.get(created.headers['location'] + '&' + urlencode({'prompt': ' Naine <b>en armure</b> '}))
@@ -142,18 +142,18 @@ def test_portrait_generation_then_association_returns_to_hub(join_ui):
     started = post(client, generate['action'], generate['values'])
     assert started.status_code == 303 and state['prompts'] == ['Archère, portrait peint']
     job = urlsplit(started.headers['location'])
-    assert job.path.endswith('/portrait-jobs/' + job_id) and parse_qs(job.query)['return_to'] == [SEAT + '?x=1']
+    assert job.path.endswith('/portrait-jobs/' + job_id) and parse_qs(job.query)['return_to'] == [SEAT]
     pending = client.get(started.headers['location'])
     assert 'Continuer sans portrait' in pending.text and 'return_to=' in pending.text
     state['status'] = 'done'
     ready = client.get(started.headers['location'])
     assert "form-action 'self' " + HUB in ready.headers['Content-Security-Policy']
     associate = next(f for f in Forms(ready.text).forms if '/portrait?' in f['action'])
-    assert associate['values']['return_to'] == [SEAT + '?x=1']
+    assert associate['values']['return_to'] == [SEAT]
     done = post(client, associate['action'], associate['values'])
     assert done.status_code == 303
     ident = job.path.split('/')[2]
-    assert done.headers['location'] == SEAT + '?x=1&character=characters:character/' + ident
+    assert done.headers['location'] == back(ident)
     assert client.get('/api/v1/characters/' + ident, headers=headers(token)).json()['portrait_asset'] == 'media:asset/' + asset_id
     # Without return_to the existing association flow is unchanged.
     plain = post(client, associate['action'], {**associate['values'], 'operation_id': [str(uuid4())], 'expected_version': ['2']}
@@ -202,7 +202,9 @@ def test_describe_page_context_dictation_and_mobile_css(join_ui):
     client, token, access, state, job_id, asset_id = join_ui
     campaign = campaign_with(access, 'dnd5e-srd-5.2.1')
     login(client, token, campaigns={campaign: 'player'})
-    page = client.get('/characters/describe?' + urlencode({'campaign_ref': campaign, 'return_to': 'https://evil.test/x', 'lang': 'fr'}))
+    refused = client.get('/characters/describe?' + urlencode({'campaign_ref': campaign, 'return_to': 'https://evil.test/x', 'lang': 'fr'}))
+    assert refused.status_code == 422 and 'evil.test' not in refused.text
+    page = client.get('/characters/describe?' + urlencode({'campaign_ref': campaign, 'lang': 'fr'}))
     assert page.status_code == 200
     form = next(f for f in Forms(page.text).forms if f['action'].startswith('/characters/describe'))
     assert form['values']['campaign_ref'] == [campaign] and 'return_to' not in form['values']
@@ -211,6 +213,6 @@ def test_describe_page_context_dictation_and_mobile_css(join_ui):
     script = client.get('/characters-static/characters.js').text
     assert 'webkitSpeechRecognition' in script and "'fr-FR'" in script
     css = client.get('/characters-static/characters.css').text
-    assert '--touch:2.75rem' in css and '.button.big' in css
+    assert '--touch:var(--da-touch)' in css and '.button.big' in css
     assert post(client, form['action'], form['values'] | {'description': ['Une idée bien assez longue.'],
                                                           'edition_id': [HOMEBREW]}).status_code == 422

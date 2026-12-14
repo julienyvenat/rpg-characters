@@ -1,6 +1,8 @@
 """« Rejoindre » (R-1 to R-3): hub context carried through the creation forms, then back to the hub."""
 import re
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode
+
+from fastapi import HTTPException
 
 from rpg_characters.core.mechanics import EDITION
 
@@ -9,27 +11,17 @@ PATTERNS = {'campaign_ref': r'campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*',
             'universe_ref': r'codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*',
             'edition_id': r'[a-z0-9]+(?:[-_.][a-z0-9]+)*'}
 LIMITS = {'campaign_ref': 128, 'universe_ref': 128, 'edition_id': 64}
+SEAT_RETURN = re.compile(r'/games/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/seat')
 
 
-def safe_return(value, hub_origin):
-    """Path (plus optional query) on the hub origin, exactly; anything else is ignored, never followed."""
-    if not isinstance(value, str) or not value or len(value) > 2000 or re.search(r'[\x00-\x20\x7f\\]', value):
-        return None
-    try:
-        url = urlsplit(value)
-        port = url.port
-    except ValueError:
-        return None
-    if (url.scheme not in ('http', 'https') or url.username is not None or url.password is not None
-            or '@' in url.netloc or url.fragment or '#' in value or port == 0
-            or url.scheme + '://' + url.netloc != hub_origin.rstrip('/')
-            or not url.path.startswith('/') or url.path.startswith('//')):
-        return None
-    return value
+def safe_return(value):
+    """PRS-10: the only return target is a seat of the hub, as a path; anything else is refused, never followed."""
+    return value if isinstance(value, str) and SEAT_RETURN.fullmatch(value) else None
 
 
-def join_context(values, hub_origin):
-    """Validated hub context from a query string or a submitted form; invalid entries are dropped."""
+def join_context(values):
+    """Validated hub context from a query string or a submitted form; invalid entries are dropped, except an invalid
+    return target, refused with 422 (PRS-10: no open redirect)."""
     context = {}
     for key in JOIN_KEYS:
         raw = values.get(key)
@@ -39,7 +31,7 @@ def join_context(values, hub_origin):
         if not raw:
             continue
         if key == 'return_to':
-            raw = safe_return(raw, hub_origin)
+            if safe_return(raw) is None: raise HTTPException(422)
         elif len(raw) > LIMITS[key] or not re.fullmatch(PATTERNS[key], raw):
             raw = None
         if raw:
@@ -53,12 +45,9 @@ def text_mode(context):
     return context.get('edition_id', EDITION) != EDITION
 
 
-def with_character(return_to, character_id):
-    """``return_to`` plus ``character=characters:character/<uuid>``, replacing any previous value."""
-    url = urlsplit(return_to)
-    query = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True) if key != 'character']
-    query.append(('character', 'characters:' + character_id))
-    return urlunsplit((url.scheme, url.netloc, url.path, urlencode(query, quote_via=quote, safe=':/'), ''))
+def with_character(hub_origin, return_to, character_id):
+    """The hub seat with ``character=characters:character/<uuid>`` preselected."""
+    return hub_origin + return_to + '?character=' + quote('characters:' + character_id, safe='')
 
 
 def query(context, **extra):

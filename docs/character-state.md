@@ -56,6 +56,17 @@ Opérations disponibles :
 - `spend_hit_die(die, rest_operation_id)` : un dé serveur à la fois, après un
   repos court terminé, avant toute autre opération terminant cette phase. Le
   jet est généré par `secrets`, conservé atomiquement et rejoué sans relancer.
+- `revert_state(target_version)` : « Annuler le dernier tour » de la table
+  (CDC Garde-fous de table, GF-14). Remet l'état de jeu exact de la version
+  `target_version` (PV, PV temporaires, conditions, épuisement, emplacements,
+  ressources, objets consommés) dans une nouvelle version ; le journal garde
+  tout. Réservé au MJ humain et aux services de la campagne (la table), jamais
+  au joueur (403). Refusé (422) si la cible n'est pas strictement dans le passé,
+  précède l'initialisation de l'état, ou si une révision intermédiaire n'est pas
+  un effet de table (repos, dés de vie, inventaire, capacités accordées,
+  progression ; les modifications de description ou de portrait passent) : ces
+  reçus serveur ne s’annulent pas par ce chemin. La barrière
+  « une fois par tour » d'une ressource déjà utilisée reste posée.
 
 `server_context` est une dépendance serveur **hors corps joueur**. Pour un repos,
 le fournisseur de temps de campagne livre exactement `rest_id` UUID,

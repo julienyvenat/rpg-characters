@@ -38,11 +38,11 @@ PORTRAIT_TEXT = {
 def register_portrait(app, *, principal, actor_or_login, form_data, one, rest, failure, render, language, headers,
                       hub_origin):
     def back_to(form_or_query):
-        """R-3 return target, re-validated at every step; an invalid one is silently dropped."""
+        """R-3 return target (a hub seat), re-validated at every step; an invalid one is silently dropped."""
         value = form_or_query.get('return_to')
         if isinstance(value, list):
             value = value[0] if len(value) == 1 else None
-        return safe_return(value, hub_origin)
+        return safe_return(value)
 
     def step_query(request, return_to):
         return urlencode({'lang': language(request), **({'return_to': return_to} if return_to else {})})
@@ -81,7 +81,7 @@ def register_portrait(app, *, principal, actor_or_login, form_data, one, rest, f
         status, character = await owned(request, ident, actor)
         if status != 200:
             return failure(request, status, actor)
-        return RedirectResponse(with_character(return_to, character['id']), 303, headers=headers)
+        return RedirectResponse(with_character(hub_origin(), return_to, character['id']), 303, headers=headers)
 
     @app.post('/characters/{ident}/portrait', include_in_schema=False)
     async def portrait(request: Request, ident: UUID):
@@ -101,7 +101,7 @@ def register_portrait(app, *, principal, actor_or_login, form_data, one, rest, f
             return failure(request, status, actor)
         return_to = back_to(form)
         if return_to:
-            return RedirectResponse(with_character(return_to, character['id']), 303, headers=headers)
+            return RedirectResponse(with_character(hub_origin(), return_to, character['id']), 303, headers=headers)
         return RedirectResponse('/characters/' + str(ident) + '?lang=' + language(request),
                                 303, headers=headers)
 

@@ -708,6 +708,12 @@ class RestOperation(Mutation):
     kind: Literal['short_rest', 'long_rest']
 
 
+class RevertStateOperation(Mutation):
+    """Game state back to a past version (« Annuler le dernier tour », GF-14) : MJ ou table seulement."""
+    kind: Literal['revert_state']
+    target_version: int = Field(ge=1)
+
+
 class HitDieOperation(Mutation):
     kind: Literal['spend_hit_die']
     die: int = Field(ge=6, le=12)
@@ -717,5 +723,5 @@ class HitDieOperation(Mutation):
 Operation = TypeAdapter(Annotated[Initialize | AmountOperation | SlotOperation | ConditionOperation |
                                   InventoryOperation | ConsumeItemOperation | EquipOperation | AbilityOperation | ItemGrantOperation |
                                   TransferLeg | ResourceOperation |
-                                  ExhaustionOperation | RestOperation | HitDieOperation,
+                                  ExhaustionOperation | RestOperation | HitDieOperation | RevertStateOperation,
                                   Field(discriminator='kind')])

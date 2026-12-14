@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from sqlmodel import Session
 
 from .mechanics import validate_snapshot
+from .observability import current_request_id
 from .rules import CachedRules, RulesError, encode
 
 RESOLUTION_LIMIT = 2 * 1024 * 1024
@@ -33,7 +34,7 @@ def _valid_resolution(payload, edition):
 def get_resolution(client, edition, *, request_id=None):
     """Resolution catalogue of the edition (abilities and their labels), cached like other rules reads."""
     try:
-        rid = str(UUID(request_id))
+        rid = str(UUID(request_id or current_request_id()))
     except (ValueError, TypeError, AttributeError):
         rid = str(uuid4())
     key = hashlib.sha256(encode([client.settings.rules_origin, edition, 'en', 'resolution'])).hexdigest()
@@ -125,6 +126,21 @@ def rules_context(character, snapshot, resolution):
     creature['skill_expertise'] = sorted(progression.get('expertise', []))
     if type(derived.get('total_level')) is int:
         creature['level'] = derived['total_level']
+    # Species, for the carrying capacity (CDC Butin, BU-10: a Goliath counts one size larger).
+    if isinstance(progression.get('species_ref'), str):
+        creature['species'] = progression['species_ref']
+    # Darkvision of the species, as the engine's catalogue gives it (CDC Murs, portes, vision et éclairage, MV-15).
+    darkvision = ((resolution['data'].get('light') or {}).get('species_darkvision_ft') or {}).get(progression.get('species_ref'))
+    if type(darkvision) is int:
+        creature['darkvision_ft'] = darkvision
+    # Passive Perception (SRD glossary: 10 + the Perception check bonus), for secret doors (MV-23).
+    from .checks import check_bonus
+    try:
+        perception = check_bonus(character, snapshot, 'skill/perception', envelope=envelope)['bonus']
+    except (ValueError, KeyError):
+        perception = None
+    if type(perception) is int:
+        creature['passive_perception'] = 10 + perception
     creature['classes'] = [{'class': ref, 'level': progression['class_levels'].count(ref)}
                            for ref in sorted(set(progression['class_levels']))]
     maxima, remaining = derived.get('spell_slots') or [0] * 9, state.get('spell_slots') or [0] * 9
@@ -145,6 +161,21 @@ def rules_context(character, snapshot, resolution):
         unavailable['state'] = 'game_state_not_initialized'
     # Conditions, concentration, free hands and position are held by the table (RM-2).
     return deepcopy(value)
+
+
+def inventory_weight(character, snapshot):
+    """Weight in pounds of the sheet's own inventory, from the pinned catalogue (CDC Butin, BU-10); unknown weights
+    count for nothing."""
+    entities = snapshot['data']['mechanics']['entities']
+    total = 0
+    for slot in (character.state or {}).get('inventory', []):
+        ref = slot['ref']
+        if ref.startswith('codex:item/'):
+            ref = ((slot.get('codex_item') or {}).get('rules_ref') or '').removeprefix('rules:')
+        weight = (entities.get(ref, {}).get('data') or {}).get('weight_lb')
+        if isinstance(weight, (int, float)):
+            total += weight * slot['quantity']
+    return round(total, 2)
 
 
 def inventory_slot(state, item_id):

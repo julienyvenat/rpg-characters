@@ -20,7 +20,8 @@ from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
-from rpg_characters.core.repository import CharacterRepository, CreateCharacter, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem, ContinueCharacter, ContinuationReceipt
+from rpg_characters.core.pregens import choices as pregen_choices, known as pregen_known
+from rpg_characters.core.repository import CharacterRepository, CreateCharacter, CreatePregen, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem, ContinueCharacter, ContinuationReceipt
 from rpg_characters.core.sso import csrf
 from rpg_characters.core.table_flow import CreateNote, CreateProposal, DecideProposal, RollRequest
 
@@ -61,7 +62,8 @@ def rules_operations(value):
     return operations
 
 
-def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None):
+def register_characters(app, settings, rules, *, access=None, media_transport=None, hub_transport=None,
+                        experience_rules=None, inventory_rules=None):
     # One token issuer (CHARACTERS_HUB_SECRET_FILE) shared by hub, codex and media callers: a single cache per audience.
     tokens = service_tokens(settings, hub_transport)
     access = access or AccessGateway(settings, tokens=tokens)
@@ -106,6 +108,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     register_portrait_jobs(app, settings, repository, mutation=mutation, media_transport=media_transport,
                            tokens=tokens)
+    from rpg_characters.api.experience import register_experience
+    register_experience(app, settings, repository, access, experience_rules, mutation=mutation)
 
     def authorize(request, principal, ident=None, scope='characters:write'):
         return repository.authorize_mutation(principal, request.state.request_id,
@@ -160,6 +164,17 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             authorize(request, principal)
             repository.authorize_creation(principal, value, request.state.request_id)
             return repository.create_http(principal, value, catalog)
+
+    @app.post('/api/v1/characters/pregen', status_code=201)
+    def create_pregen(request: Request, value: CreatePregen, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        """Personnage prêt (démo de recette) : fiche niveau 1 complète depuis un profil classe / espèce / historique."""
+        authorize(request, principal)
+        catalog, build = snapshot(request, lang), value.build.model_dump()
+        if not pregen_known(catalog, **build):
+            raise HTTPException(422)
+        built = pregen_choices(catalog, **build)
+        return create(request, CreateCharacter.model_validate({**value.model_dump(exclude={'build'}), 'choices': built}),
+                      lang, principal)
 
     @app.get('/api/v1/characters')
     def characters(request: Request, lang: Literal['en', 'fr'] = 'en',
@@ -313,11 +328,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         resolution = get_resolution(rules, character['edition_id'], request_id=request.state.request_id)
         return repository.rules_context(principal, 'character/' + str(ident), request.state.request_id, resolution)
 
-    @app.post('/api/v1/characters/{ident}/rules-effects')
-    def rules_effects(request: Request, ident: UUID, value: RulesEffects, lang: Literal['en', 'fr'] = 'en',
-                      principal=Depends(mutation)):
-        """Apply the sheet's share of a resolution: spent slots and confirmed consumed items (RM-14, RM-16)."""
+    def apply_effects(request, principal, ident, value, lang):
+        """Apply the sheet's share of a resolution: spent slots and confirmed consumed items (RM-14, RM-16).
+        Also applies the hidden effects of an item used blind (CDC Butin, BU-14)."""
         from uuid import uuid5
+        if isinstance(value, dict):
+            value = RulesEffects(**value)
         character_id = 'character/' + str(ident)
         value.operation()
         operations = rules_operations(value)
@@ -333,6 +349,20 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             result = repository.operate(principal, character_id, body, catalog, request_id=request.state.request_id)
             applied.append({key: body[key] for key in body if key not in ('operation_id', 'expected_version')})
         return {'id': character_id, 'version': result['version'], 'applied': applied, 'state': result.get('state')}
+
+    @app.post('/api/v1/characters/{ident}/rules-effects')
+    def rules_effects(request: Request, ident: UUID, value: RulesEffects, lang: Literal['en', 'fr'] = 'en',
+                      principal=Depends(mutation)):
+        """Apply the sheet's share of a resolution: spent slots and confirmed consumed items (RM-14, RM-16)."""
+        return apply_effects(request, principal, ident, value, lang)
+
+    def check_effects(effects):
+        rules_operations(RulesEffects(operation_id='00000000-0000-0000-0000-000000000000', expected_version=1,
+                                      effects=effects, confirmed=True))
+
+    from rpg_characters.api.party_inventory import register_party_inventory
+    register_party_inventory(app, settings, repository, rules, apply_effects, check_effects, inventory_rules,
+                             mutation=mutation)
 
     @app.post('/api/v1/characters/{ident}/abilities/operations')
     def ability_operation(request: Request, ident: UUID, value: AbilityOperation,

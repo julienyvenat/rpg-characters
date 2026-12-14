@@ -5,7 +5,7 @@ import re
 import socket
 import threading
 from time import monotonic, sleep
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import pytest
 import uvicorn
@@ -58,7 +58,8 @@ def join_server(api, identity):
     sock.bind(('127.0.0.1', 0))
     origin = 'http://127.0.0.1:' + str(sock.getsockname()[1])
     app = create_app(settings, rules_transport=CatalogTransport(snapshot), access_gateway=access,
-                     sso_settings=SSOSettings('characters', settings.data_dir, development=True, ui_origin=origin))
+                     sso_settings=SSOSettings('characters', settings.data_dir, development=True, ui_origin=origin,
+                                                  hub_origin=settings.hub_origin))
 
     class Proposals:
         calls = []
@@ -94,7 +95,7 @@ def small_targets(page):
 
 def test_describe_correct_create_skip_portrait_and_return_at_390px(join_server):
     origin, cookie_name, cookie, store, campaign, hub_origin, visits = join_server
-    seat = hub_origin + '/games/42/seat'
+    seat = '/games/00000000-0000-4000-8000-000000000042/seat'
     query = {'campaign_ref': campaign, 'universe_ref': 'codex:universe/test', 'edition_id': 'dnd5e-srd-5.2.1',
              'return_to': seat, 'lang': 'fr'}
     with playwright.sync_playwright() as pw:
@@ -144,9 +145,10 @@ def test_describe_correct_create_skip_portrait_and_return_at_390px(join_server):
             assert not small_targets(page), small_targets(page)
             ident = urlsplit(page.url).path.split('/')[2]
             skip.click()
-            page.wait_for_url(seat + '?character=characters:character/' + ident)
+            selected = '?character=' + quote('characters:character/' + ident, safe='')
+            page.wait_for_url(hub_origin + seat + selected)
             expect(page.get_by_role('heading', name='Siège')).to_be_visible()
-            assert visits == ['/games/42/seat?character=characters:character/' + ident]
+            assert visits == [seat + selected]
             with Session(store.engine) as db:
                 rows = db.exec(select(Character)).all()
                 assert len(rows) == 1 and rows[0].id == 'character/' + ident
