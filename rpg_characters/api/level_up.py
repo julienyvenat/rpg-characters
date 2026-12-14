@@ -8,6 +8,7 @@ from pydantic import Field
 from rpg_characters.core.auth import read_principal
 from rpg_characters.core.character import StrictModel
 from rpg_characters.core.level_up_assistant import LevelUpAssistant
+from rpg_characters.core.state_history import CancelLevelUp
 
 
 class StepBody(StrictModel):
@@ -58,3 +59,14 @@ def register_level_up(app, repository, *, mutation, snapshot):
                                                      character_id=ident_of(ident))
         return assistant.apply(principal, ident_of(ident), body.operation_id, request.state.request_id,
                                snapshot(request, lang, with_version), lang)
+
+    @app.post('/api/v1/characters/{ident}/level-up/cancel',
+              description="MJ humain de la campagne (characters:state) : annule la dernière montée de niveau de la fiche, "
+                          "qui revient à son niveau précédent ; la montée redevient en attente et le joueur la refait avec "
+                          "l'assistant (même dé de vie). 409 level_up_not_cancellable s'il n'y a pas de montée à annuler.")
+    def cancel_level_up(request: Request, ident: UUID, body: CancelLevelUp, lang: Literal['en', 'fr'] = 'en',
+                        principal=Depends(mutation)):
+        version = repository.authorize_mutation(principal, request.state.request_id, character_id=ident_of(ident),
+                                                scope='characters:state')
+        return repository.cancel_level_up(principal, ident_of(ident), body.model_dump(),
+                                          snapshot(request, lang, version), request.state.request_id)

@@ -17,6 +17,7 @@ from rpg_characters.core.observability import CONTEXT, LOGGER, begin
 
 TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_systems', 'get_character_schema', 'create_character',
          'list_characters', 'list_party', 'get_character', 'get_character_authority', 'set_character_campaign', 'detach_character_campaign', 'archive_character', 'restore_character', 'continue_character', 'set_character_portrait', 'update_choices', 'level_up',
+         'cancel_level_up', 'suggest_level_up',
          'update_state', 'apply_damage', 'heal', 'spend_slot', 'add_condition', 'rest',
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
@@ -204,6 +205,14 @@ def create_mcp(app, *, transport='http'):
     @server.tool(description='Avancer d’un niveau avec choix validés du catalogue épinglé ; propriétaire humain characters:write. body REST expected_version/operation_id/change.')
     async def level_up(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'level_up', 'POST', '/api/v1/characters/' + str(ident) + '/level-up', body=body, lang=lang)
+
+    @server.tool(description="MJ humain de la campagne (characters:state) : annuler la dernière montée de niveau d'une fiche, qui revient à son niveau précédent ; le joueur la refait avec l'assistant. body REST {expected_version, operation_id, reason}.")
+    async def cancel_level_up(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'cancel_level_up', 'POST', '/api/v1/characters/' + str(ident) + '/level-up/cancel', body=body, lang=lang)
+
+    @server.tool(description="Joueur propriétaire (characters:write) : suggestion de l'IA pour l'étape en cours de l'assistant de montée de niveau (ex. « quel sort pour un soigneur ? »), limitée aux choix valides publiés par le moteur de règles. body {question}.")
+    async def suggest_level_up(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'suggest_level_up', 'POST', '/api/v1/characters/' + str(ident) + '/level-up/assistant/suggestion', body=body, lang=lang)
 
     @server.tool(description='Appliquer une opération d’état contrôlée, body identique REST. characters:state ; initialisation exige aussi characters:write. Aucune donnée d’état libre ni grant arbitraire.')
     async def update_state(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

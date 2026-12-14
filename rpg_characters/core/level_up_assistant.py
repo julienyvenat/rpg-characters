@@ -82,11 +82,26 @@ class LevelUpAssistant:
         if draft is None:
             draft = LevelUpDraft(character_id=character.id, owner_sub=character.owner_sub, from_level=level,
                                  class_ref=state['class_levels'][-1], hit_points_method=method,
+                                 hit_points_roll=self._cancelled_roll(session, character) if method == 'roll' else None,
                                  operation_id=str(uuid4()))
             session.add(draft)
             session.commit()
             session.refresh(draft)
         return draft
+
+    @staticmethod
+    def _cancelled_roll(session, character):
+        """Dé de vie d'une montée annulée par le MJ (XP-12) : la refaire ne le relance pas."""
+        from sqlmodel import select
+        from .history import Revision
+        from .state_history import LevelUpCancellation
+        cancel = session.exec(select(LevelUpCancellation).where(LevelUpCancellation.character_id == character.id)
+                              .order_by(LevelUpCancellation.version.desc())).first()
+        if cancel is None or session.exec(select(Revision).where(
+                Revision.character_id == character.id, Revision.kind == 'level_up',
+                Revision.version > cancel.version)).first() is not None:
+            return None
+        return cancel.hit_points_roll
 
     def _options(self, character, draft, request_id, lang):
         body = {'state': character.data['progression'], 'class_ref': draft.class_ref, 'selections': draft.selections}

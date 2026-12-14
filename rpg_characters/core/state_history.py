@@ -8,14 +8,14 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 import secrets
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from sqlalchemy import Column, JSON, UniqueConstraint, update
 from sqlmodel import SQLModel, Field as SQLField, Session, select
 
 from .character import Character, UnsupportedMechanics, text_only
 from .creation import CreationValidationError
 from .game_state import Operation, StateAdapter, GameAbility
-from .history import Revision, VersionConflict, Rollback
+from .history import Revision, VersionConflict, Rollback, Mutation
 from .progression_history import ProgressionHistory, LevelUp
 from .progression_adapter import ProgressionAdapter
 from .mechanics import GAME_VERSION, PROGRESSION_VERSION
@@ -117,13 +117,31 @@ class QuestGiftApproval(SQLModel, table=True):
 
 
 
+class CancelLevelUp(Mutation):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class LevelUpCancellation(SQLModel, table=True):
+    """Trace d'une montée de niveau annulée par le MJ humain (CDC XP, XP-12) : qui, pourquoi, quelle montée."""
+    id: str = SQLField(primary_key=True)  # character_id/operation_id
+    character_id: str = SQLField(index=True)
+    operation_id: str
+    version: int
+    cancelled_version: int
+    actor_sub: str
+    request_id: str
+    reason: str | None = None
+    hit_points_roll: int | None = None  # dé de vie de la montée annulée, repris quand elle est refaite
+    created_at: datetime = SQLField(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class StateHistory(ProgressionHistory):
     def __init__(self, engine, *, state_authorizer=None):
         if state_authorizer is not None and not callable(state_authorizer):
             raise ValueError('Invalid state authorization provider')
         self.state_authorizer = state_authorizer
         super().__init__(engine)
-        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__])
+        SQLModel.metadata.create_all(engine, tables=[StateEvent.__table__, StateEvidence.__table__, CompletedRest.__table__, ResourceTurn.__table__, AbilityAudit.__table__, ItemAudit.__table__, ItemInstance.__table__, QuestGiftApproval.__table__, LevelUpCancellation.__table__])
 
     def _adapter(self, catalog, owner, character=None):
         if character is not None:
@@ -325,6 +343,7 @@ class StateHistory(ProgressionHistory):
         events = {event.version: event for event in session.exec(select(StateEvent).where(
             StateEvent.character_id == character.id, StateEvent.version <= limit)).all()}
         validated, cache = {}, {}
+        kinds = {row.version: row.kind for row in rows}
         previous = None
         previous_adapter = None
         for row in rows:
@@ -333,7 +352,8 @@ class StateHistory(ProgressionHistory):
                     or set(source) != set(self._payload(character))
                     or any(source[key] != getattr(character, key) for key in
                            ('edition_id', 'adapter_version', 'mechanics_sha256'))
-                    or (not row.kind.startswith('state:') and row.actor_sub != character.owner_sub)):
+                    or (not row.kind.startswith('state:') and row.kind != 'level_up_cancel'
+                        and row.actor_sub != character.owner_sub)):
                 raise ValueError('Invalid state revision')
             key = self._digest(source['data'])
             if key not in cache:
@@ -467,6 +487,18 @@ class StateHistory(ProgressionHistory):
                 if target is None or data != target['data'] or derived != target['derived']:
                     raise ValueError('Invalid rollback revision')
                 state = current_adapter.reconcile(previous['state'], previous_adapter) if previous['state'] else {}
+            elif row.kind == 'level_up_cancel':
+                # Retour au niveau d'avant la montée qui précède, par le MJ humain qui l'a annulée.
+                audit = session.get(LevelUpCancellation, character.id + '/' + row.operation_id)
+                target = validated.get(row.restored_version)
+                cancelled = validated.get(row.restored_version + 1)
+                if (audit is None or audit.version != row.version or audit.actor_sub != row.actor_sub
+                        or audit.cancelled_version != row.restored_version + 1 or not row.actor_sub.startswith('user/')
+                        or kinds.get(row.restored_version + 1) != 'level_up' or target is None or cancelled is None
+                        or previous['data'] != cancelled['data']
+                        or data != target['data'] or derived != target['derived']):
+                    raise ValueError('Invalid level-up cancellation')
+                state = current_adapter.reconcile(previous['state'], previous_adapter) if previous['state'] else {}
             elif row.kind == 'choices':
                 if previous['state'] or previous['data']['steps'] or data['steps']:
                     raise ValueError('Invalid choice revision')
@@ -541,6 +573,64 @@ class StateHistory(ProgressionHistory):
             if self._owned(session, character_id, principal, 'characters:write').campaign_ref is not None:
                 raise UnsupportedMechanics('campaign_rollback')
         return self._mutate(principal, character_id, Rollback.model_validate(value), catalog, 'rollback')
+
+    def cancel_level_up(self, principal, character_id, value, catalog, request_id):
+        """XP-12 : le MJ humain de la campagne annule la dernière montée de niveau d'une fiche.
+
+        La fiche revient aux données de la révision d'avant cette montée (rebâties par l'adaptateur) ; l'état de
+        table est gardé et réconcilié comme pour une montée. Seule la dernière montée s'annule, et seulement si la
+        fiche n'a pas changé de niveau ou de choix depuis. Le niveau redevient en attente : le joueur la refait avec
+        l'assistant. Journal : une révision ``level_up_cancel`` au nom du MJ et sa trace (raison, dé de vie)."""
+        request = CancelLevelUp.model_validate(value)
+        operation = request.operation()
+        request_hash = self._digest({'kind': 'level_up_cancel', **request.model_dump()})
+        with Session(self.engine) as session:
+            character, actor, source = self._state_owned(session, character_id, principal, 'characters:state')
+            if source != 'human_gm':
+                raise PermissionError('Human GM required')
+            adapter = self._trusted(character, catalog)
+            if character.state:
+                if adapter.game is None:
+                    raise UnsupportedMechanics('legacy_state_progression')
+                self._replay(session, character, adapter)
+            previous = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                          Revision.version <= character.version,
+                                                          Revision.operation_id == operation)).first()
+            if previous:
+                if previous.kind != 'level_up_cancel' or previous.request_sha256 != request_hash:
+                    raise VersionConflict('Conflicting operation')
+                return deepcopy(previous.snapshot) | {'id': character_id, 'version': previous.version}
+            if character.version != request.expected_version:
+                raise VersionConflict('Stale version')
+            last = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                      Revision.kind == 'level_up')
+                                .order_by(Revision.version.desc())).first()
+            if last is None or last.snapshot['data'] != character.data:
+                raise VersionConflict('No level-up to cancel', 'level_up_not_cancellable')
+            before = session.exec(select(Revision).where(Revision.character_id == character_id,
+                                                        Revision.version == last.version - 1)).first()
+            data, derived = adapter.adapter.rebuild(before.snapshot['data'])
+            if derived != before.snapshot['derived']:
+                raise ValueError('Invalid derived revision')
+            state = (StateAdapter(adapter.adapter, data, derived).reconcile(character.state, adapter)
+                     if character.state else {})
+            changed = session.execute(update(Character).where(Character.id == character_id,
+                                     Character.version == request.expected_version).values(
+                                         data=data, derived=derived, state=state,
+                                         version=request.expected_version + 1,
+                                         updated_at=datetime.now(timezone.utc)))
+            if changed.rowcount != 1:
+                raise VersionConflict('Stale version')
+            session.refresh(character)
+            self._append(session, character, actor, operation, 'level_up_cancel', request_hash, before.version)
+            roll = last.snapshot['data']['steps'][-1].get('hit_points', {}).get('roll')
+            session.add(LevelUpCancellation(id=character_id + '/' + operation, character_id=character_id,
+                                            operation_id=operation, version=character.version,
+                                            cancelled_version=last.version, actor_sub=actor, request_id=request_id,
+                                            reason=request.reason, hit_points_roll=roll))
+            result = self._payload(character) | {'id': character_id, 'version': character.version}
+            session.commit()
+            return result
 
     def operate(self, principal, character_id, value, catalog, *, server_context=None, require_sources=None,
                 request_id=None, before_commit=None, item_proposal=None):
