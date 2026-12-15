@@ -5,6 +5,7 @@ contrat réel est vérifié par rpg-rules tests/test_inventory_rules.py. Aucun b
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
+import re
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -191,7 +192,9 @@ def test_unknown_item_properties_never_reach_a_player_screen(party):
     for who in (player(token), player(token, 'user/carol')):
         seen = view(client, who)
         raw = json.dumps(seen, ensure_ascii=False)
-        assert 'Lame du serment' not in raw and '400' not in raw and 'Trésor du dragon' not in raw
+        # Le prix (400) est cherché comme nombre isolé : un UUID tiré au hasard peut contenir « 400 ».
+        assert 'Lame du serment' not in raw and not re.search(r'(?<![\w-])400(?![\w-])', raw)
+        assert 'Trésor du dragon' not in raw
         assert 'Couronne' not in raw and hidden['id'] not in raw
         [shown] = seen['loots']
         [item] = shown['items']
