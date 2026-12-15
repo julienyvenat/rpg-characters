@@ -1,6 +1,6 @@
 # rpg-characters
 
-[![tests](https://github.com/julienyvenat/rpg-characters/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-characters/actions/workflows/tests.yml)
+[![tests](https://github.com/julienyvenat/rpg-characters/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-characters/actions/workflows/tests.yml) [![verifications](https://github.com/julienyvenat/rpg-characters/actions/workflows/verifications.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-characters/actions/workflows/verifications.yml)
 
 Fiches et état persistant des personnages de la plateforme RPG.
 
