@@ -1,5 +1,7 @@
 # rpg-characters
 
+[![tests](https://github.com/julienyvenat/rpg-characters/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-characters/actions/workflows/tests.yml)
+
 Fiches et état persistant des personnages de la plateforme RPG.
 
 Contrat v1 : [spec](docs/spec-v1.md), [conventions plateforme](../docs/conventions-inter-services.md),
