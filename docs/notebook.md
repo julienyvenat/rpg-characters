@@ -22,9 +22,10 @@ la campagne perd aussitôt le carnet de groupe et les entrées qu'on lui a parta
   `automatic`, `gm`), `visibility` (`private`, `group`, `player`), `shared_with` (`character/<uuid>` quand
   `visibility = player`), `version`, `created_at`, `updated_at`.
   Idempotence : `operation_id` par auteur (même opération = même réponse, autres paramètres = 409
-  `operation_conflict`) ; entrée automatique unique par personnage et par `codex_ref`.
+  `operation_conflict`) ; entrée automatique unique par personnage, par campagne et par `codex_ref`.
 - `notebookdraft` : brouillon enregistré côté serveur, un pour la note en cours et un par entrée en cours de
-  modification. Effacé quand la note est enregistrée ; il survit à une coupure ou à un redémarrage.
+  modification. Il survit à une coupure ou à un redémarrage. Il est effacé quand la note est enregistrée avec
+  `from_draft: true` (création ou modification) ; une note écrite ailleurs (autre onglet, MCP) ne l'efface pas.
 
 Tables créées au démarrage (`create_all`), comme les autres tables du service.
 
@@ -63,8 +64,8 @@ l'archivage du personnage.
   n'est qu'un reçu (`id`, `character_id`, `kind`, `source`, `codex_ref`, `version`, `created_at`) : le MJ ne relit
   pas le carnet. Le joueur la partage ou la supprime ; il ne la réécrit pas.
 - **Entrée automatique (lot 2)** : `POST /characters/{id}/notebook/automatic` par `service/gm-agents`, corps
-  `{kind: npc|place|quest|item, codex_ref, title, content}`. Idempotente par `codex_ref` et par personnage : un appel
-  identique ne change rien, un appel différent met l'entrée à jour (nom révélé, faits appris ; `version` + 1).
+  `{kind: npc|place|quest|item, codex_ref, title, content}`. Idempotente par `codex_ref`, par personnage et par
+  campagne : un appel identique ne change rien, un appel différent met l'entrée à jour (nom révélé, faits appris ; `version` + 1).
   gm-agents n'y met que ce que le personnage sait : nom révélé, sinon sa description (« le marchand balafré »).
   Réponse : un reçu. Si le joueur a supprimé l'entrée, l'appel suivant la recrée. Si le joueur l'a partagée avec le
   groupe, la mise à jour y apparaît aussi : c'est ce que le personnage sait, et le joueur a choisi de le partager.

@@ -469,20 +469,20 @@ def create_mcp(app, *, transport='http'):
     async def get_notebook_entry(entry: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_notebook_entry', 'GET', '/api/v1/notebook/' + str(entry), lang=lang)
 
-    @server.tool(description="Écrire dans un carnet (characters:write, operation_id UUID idempotent). Joueur propriétaire : une note (kind note, npc, place, quest, item, document), visibility private (défaut), group (carnet de groupe) ou player (shared_with = character/<uuid> d'un autre joueur de la campagne). MJ humain ou MJ IA : remettre un document (kind=document, private) ; la réponse est un simple reçu.")
+    @server.tool(description="Écrire dans un carnet (characters:write, operation_id UUID idempotent). Joueur propriétaire : une note (kind note, npc, place, quest, item, document), visibility private (défaut), group (carnet de groupe) ou player (shared_with = character/<uuid> d'un autre joueur de la campagne). MJ humain ou MJ IA : remettre un document (kind=document, private) ; la réponse est un simple reçu. from_draft=true efface la note en cours (save_notebook_draft).")
     async def add_notebook_entry(ident: UUID, operation_id: UUID, title: str, ctx: Context, content: str = '',
                                  kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] = 'note',
                                  visibility: Literal['private', 'group', 'player'] = 'private',
                                  shared_with: str | None = None, codex_ref: str | None = None,
-                                 lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+                                 from_draft: bool = False, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {'operation_id': str(operation_id), 'kind': kind, 'title': title, 'content': content,
-                'visibility': visibility}
+                'visibility': visibility, 'from_draft': from_draft}
         if shared_with is not None: body['shared_with'] = shared_with
         if codex_ref is not None: body['codex_ref'] = codex_ref
         return await bridge.invoke(ctx, 'add_notebook_entry', 'POST', '/api/v1/characters/' + str(ident) + '/notebook',
                                    body=body, lang=lang)
 
-    @server.tool(description="MJ IA (service/gm-agents, characters:state) : entrée automatique du carnet d'un personnage (kind npc, place, quest, item ; codex_ref = référence codex de l'entité). Seulement ce que le personnage sait : nom révélé, sinon sa description (« le marchand balafré »). Idempotente par codex_ref et par personnage : un nouvel appel met l'entrée à jour.")
+    @server.tool(description="MJ IA (service/gm-agents, characters:state) : entrée automatique du carnet d'un personnage (kind npc, place, quest, item ; codex_ref = référence codex de l'entité). Seulement ce que le personnage sait : nom révélé, sinon sa description (« le marchand balafré »). Idempotente par codex_ref, par personnage et par campagne : un nouvel appel met l'entrée à jour.")
     async def record_notebook_entry(ident: UUID, kind: Literal['npc', 'place', 'quest', 'item'], codex_ref: str,
                                     title: str, ctx: Context, content: str = '',
                                     lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
@@ -491,18 +491,19 @@ def create_mcp(app, *, transport='http'):
                                    body={'kind': kind, 'codex_ref': codex_ref, 'title': title, 'content': content},
                                    lang=lang)
 
-    @server.tool(description="Joueur propriétaire : modifier une note (title, content, kind) ou la partager (visibility group, player avec shared_with = character/<uuid>, ou private). Un document du MJ ou une entrée automatique se partage sans se réécrire. expected_version obligatoire.")
+    @server.tool(description="Joueur propriétaire : modifier une note (title, content, kind) ou la partager (visibility group, player avec shared_with = character/<uuid>, ou private). Un document du MJ ou une entrée automatique se partage sans se réécrire. expected_version obligatoire ; from_draft=true efface le brouillon de cette entrée.")
     async def update_notebook_entry(entry: UUID, expected_version: Annotated[int, Field(strict=True, ge=1)], ctx: Context,
                                     title: str | None = None, content: str | None = None,
                                     kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] | None = None,
                                     visibility: Literal['private', 'group', 'player'] | None = None,
-                                    shared_with: str | None = None,
+                                    shared_with: str | None = None, from_draft: bool = False,
                                     lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {key: value for key, value in (('title', title), ('content', content), ('kind', kind),
                                               ('visibility', visibility), ('shared_with', shared_with))
                 if value is not None}
         return await bridge.invoke(ctx, 'update_notebook_entry', 'PATCH', '/api/v1/notebook/' + str(entry),
-                                   body={'expected_version': expected_version, **body}, lang=lang)
+                                   body={'expected_version': expected_version, 'from_draft': from_draft, **body},
+                                   lang=lang)
 
     @server.tool(description='Joueur propriétaire : supprimer une entrée de son carnet (expected_version obligatoire).')
     async def delete_notebook_entry(entry: UUID, expected_version: Annotated[int, Field(strict=True, ge=1)], ctx: Context,
@@ -510,7 +511,7 @@ def create_mcp(app, *, transport='http'):
         return await bridge.invoke(ctx, 'delete_notebook_entry', 'DELETE', '/api/v1/notebook/' + str(entry),
                                    params={'expected_version': expected_version}, lang=lang)
 
-    @server.tool(description="Joueur propriétaire : enregistrer le brouillon d'une note en cours (sans entry_id) ou d'une modification (entry_id = notebook-entry/<uuid>) ; il est effacé quand la note est enregistrée et se relit avec get_notebook_drafts.")
+    @server.tool(description="Joueur propriétaire : enregistrer le brouillon d'une note en cours (sans entry_id) ou d'une modification (entry_id = notebook-entry/<uuid>) ; il est effacé quand la note est enregistrée avec from_draft=true et se relit avec get_notebook_drafts.")
     async def save_notebook_draft(ident: UUID, ctx: Context, title: str = '', content: str = '',
                                   kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] = 'note',
                                   entry_id: str | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

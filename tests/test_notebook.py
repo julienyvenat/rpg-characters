@@ -118,11 +118,18 @@ def test_draft_is_kept_server_side_across_a_restart(carnet):
     with TestClient(restarted) as again:
         [draft] = read(again, player(token), book(alice) + '/drafts')['items']
         assert (draft['title'], draft['content']) == ('Incendie', 'Brann ment sur l’incen')
-        note = write(again, player(token), alice, title='Incendie', content=SECRET)
+        # Une note écrite ailleurs (autre onglet, MCP) n'efface pas la note en cours ; seule la note tirée du
+        # brouillon l'efface.
+        write(again, player(token), alice, title='Autre note')
+        assert titles(read(again, player(token), book(alice) + '/drafts')) == ['Incendie']
+        note = write(again, player(token), alice, title='Incendie', content=SECRET, from_draft=True)
         assert read(again, player(token), book(alice) + '/drafts')['items'] == []
         # Brouillon d'une modification, abandonné ensuite.
         again.put(book(alice) + '/drafts', headers=player(token),
                   json={'entry_id': note['id'], 'title': 'Incendie', 'content': 'En cours'})
+        assert [row['entry_id'] for row in read(again, player(token), book(alice) + '/drafts')['items']] == [note['id']]
+        assert again.patch(entry_path(note['id']), headers=player(token),
+                           json={'expected_version': 1, 'visibility': 'group'}).status_code == 200
         assert [row['entry_id'] for row in read(again, player(token), book(alice) + '/drafts')['items']] == [note['id']]
         discarded = again.delete(book(alice) + '/drafts', headers=player(token), params={'entry_id': note['id']})
         assert discarded.status_code == 200
@@ -279,6 +286,29 @@ def test_gm_document_and_automatic_entries_are_write_only(carnet):
     receipt = payload(tool(client, 'record_notebook_entry', {**body, 'ident': alice.split('/')[1],
                                                              'title': 'Brann'}, agent(token)))
     assert receipt['id'] == named['id'] and receipt['version'] == 2
+
+    # Même personnage, autre campagne : le MJ IA de la seconde campagne écrit une autre entrée, sans toucher à celle de
+    # la première (qu'il ne doit ni modifier ni faire réapparaître dans le groupe de la première).
+    second = 'campaign/second'
+    access.roles['service/gm-agents', second] = 'gm'
+    access.roles['user/alice', second] = 'player'
+
+    def move(campaign_ref):
+        with Session(client.app.state.notebook.engine) as session:
+            character = session.get(Character, alice)
+            character.campaign_ref = campaign_ref
+            session.add(character)
+            session.commit()
+
+    move(second)
+    other_agent = headers(token, sub='service/gm-agents', token_use='service', roles=['service'],
+                          campaigns={second: 'gm'})
+    there = client.post(path, headers=other_agent, json={**body, 'title': 'Brann de la seconde campagne'})
+    assert there.status_code == 200 and there.json()['id'] != named['id'], there.text
+    alice_there = headers(token, sub='user/alice', campaigns={second: 'player'})
+    assert titles(read(client, alice_there, book(alice), kind='npc')) == ['Brann de la seconde campagne']
+    move(CAMPAIGN)
+    assert titles(read(client, player(token), book(alice), kind='npc')) == ['Brann']
 
 
 def test_search_finds_a_note_and_a_document_by_word(carnet):

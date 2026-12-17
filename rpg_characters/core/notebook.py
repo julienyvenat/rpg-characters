@@ -38,7 +38,7 @@ def fold(text):
 
 
 class NotebookEntry(SQLModel, table=True):
-    __table_args__ = (UniqueConstraint('author_sub', 'operation_id'), UniqueConstraint('character_id', 'auto_key'))
+    __table_args__ = (UniqueConstraint('author_sub', 'operation_id'), UniqueConstraint('character_id', 'campaign_ref', 'auto_key'))
     id: str = SQLField(primary_key=True)
     campaign_ref: str = SQLField(index=True)
     # Carnet où l'entrée vit : le personnage et son joueur (seul lecteur d'une entrée privée).
@@ -54,7 +54,8 @@ class NotebookEntry(SQLModel, table=True):
     visibility: str = 'private'  # private | group | player
     shared_with: str | None = None  # character/<uuid> quand visibility = player
     shared_with_sub: str | None = SQLField(default=None, index=True)
-    # Clé d'idempotence d'une entrée automatique (sa référence codex) ; nulle sinon, donc jamais en collision.
+    # Clé d'idempotence d'une entrée automatique (sa référence codex, par personnage et par campagne) ; nulle sinon,
+    # donc jamais en collision.
     auto_key: str | None = None
     operation_id: str | None = None
     request_sha256: str | None = None
@@ -92,6 +93,8 @@ class NewEntry(Sharing):
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(default='', max_length=20_000)
     codex_ref: str | None = Field(default=None, pattern=CODEX, max_length=200)
+    # La note vient de la note en cours : son brouillon est effacé (une note écrite ailleurs ne l'efface pas).
+    from_draft: bool = False
 
     @model_validator(mode='after')
     def canonical(self):
@@ -107,6 +110,7 @@ class EntryChange(StrictModel):
     content: str | None = Field(default=None, max_length=20_000)
     visibility: Visibility | None = None
     shared_with: str | None = Field(default=None, pattern=CHARACTER)
+    from_draft: bool = False  # la modification vient du brouillon de cette entrée, qui est alors effacé
 
     @model_validator(mode='after')
     def target(self):
@@ -287,20 +291,21 @@ class Notebook:
                                   shared_with_sub=self._share_target(session, character, body.shared_with),
                                   operation_id=body.operation_id, request_sha256=sha)
             session.add(entry)
-            if source == 'player':
+            if source == 'player' and body.from_draft:
                 self._clear_draft(session, character_id, None)
             session.commit()
             session.refresh(entry)
             return self.view(entry, principal) if source == 'player' else self.receipt(entry)
 
     def automatic(self, principal, character_id, body: AutomaticEntry, request_id):
-        """Entrée automatique du MJ IA, idempotente par entité codex et par personnage : un nouvel appel met à jour
+        """Entrée automatique du MJ IA, idempotente par entité codex, par personnage et par campagne : un nouvel appel met à jour
         ce que le personnage sait (nom révélé, faits appris) ; un appel identique ne change rien."""
         with self.lock, Session(self.engine) as session:
             character = self._character(session, character_id)
             if self._role(principal, character.campaign_ref, request_id, 'characters:state') != 'agent':
                 raise PermissionError('Forbidden')
             entry = session.exec(select(NotebookEntry).where(NotebookEntry.character_id == character_id,
+                                                             NotebookEntry.campaign_ref == character.campaign_ref,
                                                              NotebookEntry.auto_key == body.codex_ref)).first()
             if entry is None:
                 entry = NotebookEntry(id='notebook-entry/' + str(uuid4()), campaign_ref=character.campaign_ref,
@@ -323,7 +328,7 @@ class Notebook:
             entry, role = self._readable(session, principal, entry_id, request_id, 'characters:write')
             if role != 'player' or entry.owner_sub != principal['sub']:
                 raise PermissionError('Forbidden')  # entrée du groupe d'un autre joueur : lisible, pas modifiable
-            values = body.model_dump(exclude_none=True, exclude={'expected_version', 'shared_with'})
+            values = body.model_dump(exclude_none=True, exclude={'expected_version', 'shared_with', 'from_draft'})
             if entry.source != 'player' and {'kind', 'title', 'content'} & set(values):
                 # Document du MJ, entrée automatique : le joueur les partage ou les supprime, sans les réécrire.
                 raise PermissionError('Forbidden')
@@ -341,7 +346,8 @@ class Notebook:
                                   .values(**values, version=body.expected_version + 1, updated_at=now()))
             if result.rowcount != 1:
                 raise VersionConflict('Stale version')
-            self._clear_draft(session, entry.character_id, entry_id)
+            if body.from_draft:
+                self._clear_draft(session, entry.character_id, entry_id)
             session.commit()
             session.refresh(entry)
             return self.view(entry, principal)

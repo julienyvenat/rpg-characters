@@ -52,7 +52,7 @@ def register_notebook(app, repository, *, mutation):
 
     @app.put('/api/v1/characters/{ident}/notebook/drafts',
              description='Enregistrer le brouillon d’une note en cours (sans entry_id) ou d’une modification ; '
-                         'effacé quand la note est enregistrée.')
+                         'effacé quand la note est enregistrée avec from_draft=true.')
     def save_draft(request: Request, ident: UUID, body: Draft, lang: Literal['en', 'fr'] = 'en',
                    principal=Depends(mutation)):
         return notebook.save_draft(principal, character(ident), body, request.state.request_id)
