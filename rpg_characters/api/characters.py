@@ -371,6 +371,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     from rpg_characters.api.party_inventory import register_party_inventory
     register_party_inventory(app, settings, repository, rules, apply_effects, check_effects, inventory_rules,
                              mutation=mutation)
+    from rpg_characters.api.notebook import register_notebook
+    register_notebook(app, repository, mutation=mutation)
 
     @app.post('/api/v1/characters/{ident}/abilities/operations')
     def ability_operation(request: Request, ident: UUID, value: AbilityOperation,

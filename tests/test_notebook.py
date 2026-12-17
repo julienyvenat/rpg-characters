@@ -1,0 +1,272 @@
+"""Carnet du joueur, lot 0 (CDC Carnet du joueur CJ-1, CJ-6 à CJ-8, CJ-10) : tests d'acceptation du lot.
+
+Rôles : Alice et Carol jouent dans la campagne, Bob en est le MJ humain, service/gm-agents le MJ IA ; Dave a un jeton
+qui prétend la campagne mais le hub ne l'y connaît pas (joueur hors campagne)."""
+from dataclasses import replace
+import json
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import pytest
+
+from rpg_characters.api.app import create_app
+from test_api_characters import CatalogTransport, create, headers
+from test_campaign_operations import CAMPAIGN, gm
+from test_experience import FakeExperienceRules, ProgressionAccess, agent
+from test_mcp_server import payload, tool
+from test_skeleton import identity  # noqa: F401  (fixture)
+
+SECRET = 'Brann ment sur l’incendie, à vérifier'
+GROUP = '/api/v1/campaigns/' + CAMPAIGN.split('/')[1] + '/notebook'
+
+
+@pytest.fixture
+def carnet(identity, game_snapshot):
+    settings, token = identity
+    settings = replace(settings, mechanics_version='1.3.1')
+    access = ProgressionAccess()
+    for sub, role in (('user/alice', 'player'), ('user/bob', 'gm'), ('service/gm-agents', 'gm'),
+                      ('service/table', 'gm'), ('user/carol', 'player')):
+        access.roles[sub, CAMPAIGN] = role
+    app = create_app(settings, rules_transport=CatalogTransport(game_snapshot), access_gateway=access,
+                     experience_rules=FakeExperienceRules())
+    with TestClient(app) as client:
+        ids = []
+        for sub in ('user/alice', 'user/carol'):
+            char, _ = create(client, lambda **c: token(**{'sub': sub, **c}), game_snapshot)
+            response = client.patch('/api/v1/characters/' + char['id'].split('/')[-1] + '/campaign',
+                                    headers=player(token, sub), json={'campaign_ref': CAMPAIGN, 'expected_version': 1,
+                                                                      'operation_id': str(uuid4())})
+            assert response.status_code == 200, response.text
+            ids.append(char['id'])
+        yield client, token, access, ids, (settings, game_snapshot)
+
+
+def player(token, sub='user/alice'):
+    return headers(token, sub=sub, campaigns={CAMPAIGN: 'player'})
+
+
+def book(character_id):
+    return '/api/v1/characters/' + character_id.split('/')[1] + '/notebook'
+
+
+def entry_path(entry_id):
+    return '/api/v1/notebook/' + entry_id.split('/')[1]
+
+
+def write(client, who, character_id, expect=201, **body):
+    response = client.post(book(character_id), headers=who,
+                           json={'operation_id': str(uuid4()), 'title': 'Note', **body})
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def read(client, who, path, expect=200, **params):
+    response = client.get(path, headers=who, params=params)
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def titles(view):
+    return [item['title'] for item in view['items']]
+
+
+def test_player_writes_edits_and_deletes_notes(carnet):
+    """CJ-1 : un joueur crée, modifie, supprime ses notes ; rejeu idempotent, version comparée."""
+    client, token, access, (alice, carol), _ = carnet
+    body = {'operation_id': str(uuid4()), 'title': 'Brann', 'content': SECRET}
+    first = client.post(book(alice), headers=player(token), json=body)
+    assert first.status_code == 201, first.text
+    note = first.json()
+    assert (note['kind'], note['source'], note['visibility'], note['version'], note['mine']) == (
+        'note', 'player', 'private', 1, True)
+    assert client.post(book(alice), headers=player(token), json=body).json() == note  # rejeu
+    conflict = client.post(book(alice), headers=player(token), json={**body, 'title': 'Autre'})
+    assert conflict.status_code == 409 and conflict.json()['error']['code'] == 'operation_conflict'
+    assert titles(read(client, player(token), book(alice))) == ['Brann']
+    # Un joueur n'écrit que dans son propre carnet.
+    write(client, player(token, 'user/carol'), alice, 404)
+
+    changed = client.patch(entry_path(note['id']), headers=player(token),
+                           json={'expected_version': 1, 'content': 'Brann dit vrai finalement'})
+    assert changed.status_code == 200 and changed.json()['version'] == 2
+    assert changed.json()['content'] == 'Brann dit vrai finalement' and changed.json()['title'] == 'Brann'
+    stale = client.patch(entry_path(note['id']), headers=player(token), json={'expected_version': 1, 'title': 'X'})
+    assert stale.status_code == 409
+    assert client.delete(entry_path(note['id']), headers=player(token), params={'expected_version': 1}).status_code == 409
+    deleted = client.delete(entry_path(note['id']), headers=player(token), params={'expected_version': 2})
+    assert deleted.status_code == 200 and deleted.json() == {'id': note['id'], 'deleted': True}
+    assert read(client, player(token), book(alice))['items'] == []
+    read(client, player(token), entry_path(note['id']), 404)
+
+
+def test_draft_is_kept_server_side_across_a_restart(carnet):
+    """Robustesse : une note en cours est enregistrée côté serveur ; une coupure (redémarrage) ne la perd pas, et
+    elle disparaît quand la note est enregistrée."""
+    client, token, access, (alice, carol), (settings, snapshot) = carnet
+    saved = client.put(book(alice) + '/drafts', headers=player(token),
+                       json={'title': 'Incendie', 'content': 'Brann ment sur l’incen'})
+    assert saved.status_code == 200 and saved.json()['entry_id'] is None
+    # Le MJ, le MJ IA et un autre joueur ne lisent ni n'écrasent le brouillon.
+    for other in (gm(token), agent(token), player(token, 'user/carol')):
+        read(client, other, book(alice) + '/drafts', 404)
+        assert client.put(book(alice) + '/drafts', headers=other, json={'content': 'x'}).status_code == 404
+    restarted = create_app(settings, rules_transport=CatalogTransport(snapshot), access_gateway=access,
+                           experience_rules=FakeExperienceRules())
+    with TestClient(restarted) as again:
+        [draft] = read(again, player(token), book(alice) + '/drafts')['items']
+        assert (draft['title'], draft['content']) == ('Incendie', 'Brann ment sur l’incen')
+        note = write(again, player(token), alice, title='Incendie', content=SECRET)
+        assert read(again, player(token), book(alice) + '/drafts')['items'] == []
+        # Brouillon d'une modification, abandonné ensuite.
+        again.put(book(alice) + '/drafts', headers=player(token),
+                  json={'entry_id': note['id'], 'title': 'Incendie', 'content': 'En cours'})
+        assert [row['entry_id'] for row in read(again, player(token), book(alice) + '/drafts')['items']] == [note['id']]
+        discarded = again.delete(book(alice) + '/drafts', headers=player(token), params={'entry_id': note['id']})
+        assert discarded.status_code == 200
+        assert read(again, player(token), book(alice) + '/drafts')['items'] == []
+
+
+def test_private_entry_is_refused_to_gm_agent_and_other_players_on_every_route(carnet):
+    """CJ-6 : le MJ, le MJ IA, un autre joueur et un joueur hors campagne reçoivent 404/403 sur une entrée privée, par
+    REST et par MCP ; aucune réponse ne contient son texte."""
+    client, token, access, (alice, carol), _ = carnet
+    note = write(client, player(token), alice, title='Mes soupçons', content=SECRET)
+    outsider = headers(token, sub='user/dave', campaigns={CAMPAIGN: 'player'})
+    uuid, ident = note['id'].split('/')[1], alice.split('/')[1]
+    others = {'MJ humain': gm(token), 'MJ IA': agent(token), 'table': gm(token, 'service/table', 'service'),
+              'autre joueur': player(token, 'user/carol'), 'hors campagne': outsider}
+    for role, who in others.items():
+        responses = [client.get(book(alice), headers=who), client.get(book(alice), headers=who, params={'q': 'Brann'}),
+                     client.get(entry_path(note['id']), headers=who),
+                     client.patch(entry_path(note['id']), headers=who, json={'expected_version': 1, 'title': 'X'}),
+                     client.patch(entry_path(note['id']), headers=who,
+                                  json={'expected_version': 1, 'visibility': 'group'}),
+                     client.delete(entry_path(note['id']), headers=who, params={'expected_version': 1}),
+                     client.get(book(alice) + '/drafts', headers=who),
+                     client.put(book(alice) + '/drafts', headers=who, json={'content': 'x'}),
+                     client.delete(book(alice) + '/drafts', headers=who)]
+        for response in responses:
+            assert response.status_code in (403, 404), (role, response.request.url, response.status_code)
+            assert 'Brann' not in response.text and 'soupçons' not in response.text
+        group = client.get(GROUP, headers=who)
+        assert group.status_code in ((404,) if role == 'hors campagne' else (200, 403)), (role, group.text)
+        assert 'soupçons' not in group.text
+        calls = [('list_notebook', {'ident': ident}), ('list_notebook', {'ident': ident, 'q': 'brann'}),
+                 ('get_notebook_entry', {'entry': uuid}),
+                 ('update_notebook_entry', {'entry': uuid, 'expected_version': 1, 'content': 'X'}),
+                 ('update_notebook_entry', {'entry': uuid, 'expected_version': 1, 'visibility': 'group'}),
+                 ('delete_notebook_entry', {'entry': uuid, 'expected_version': 1}),
+                 ('get_notebook_drafts', {'ident': ident}), ('save_notebook_draft', {'ident': ident, 'content': 'x'}),
+                 ('read_group_notebook', {'campaign': 'first'})]
+        for name, arguments in calls:
+            value = tool(client, name, arguments, who)
+            assert 'Brann' not in json.dumps(value, ensure_ascii=False), (role, name)
+            if name != 'read_group_notebook' or role == 'hors campagne':
+                assert value['isError'] and value['structuredContent']['error']['code'] in ('not_found', 'forbidden')
+    # L'entrée est intacte, son joueur la lit toujours et personne n'a écrit de brouillon dans son carnet.
+    assert read(client, player(token), entry_path(note['id']))['content'] == SECRET
+    assert read(client, player(token), book(alice) + '/drafts')['items'] == []
+    assert payload(tool(client, 'get_notebook_entry', {'entry': uuid}, player(token)))['version'] == 1
+
+
+def test_sharing_with_the_group_or_with_one_player(carnet):
+    """CJ-7, CJ-8 : une note partagée avec le groupe apparaît dans le carnet de groupe (joueurs, MJ, MJ IA) ; une note
+    partagée avec un joueur n'apparaît que chez lui ; un joueur hors campagne ne voit pas le carnet de groupe."""
+    client, token, access, (alice, carol), _ = carnet
+    theory = write(client, player(token), alice, title='Théorie', content='Le phare cache un culte')
+    for_carol = write(client, player(token), alice, title='Pour Carol', content='Rendez-vous à minuit',
+                      visibility='player', shared_with=carol)
+    # Carol complète le carnet de groupe.
+    write(client, player(token, 'user/carol'), carol, title='Plan', content='Fouiller la crypte', visibility='group')
+    shared = client.patch(entry_path(theory['id']), headers=player(token),
+                          json={'expected_version': 1, 'visibility': 'group'})
+    assert shared.status_code == 200 and shared.json()['visibility'] == 'group'
+    for who in (player(token), player(token, 'user/carol'), gm(token), agent(token)):
+        assert sorted(titles(read(client, who, GROUP))) == ['Plan', 'Théorie']
+    mcp = payload(tool(client, 'read_group_notebook', {'campaign': 'first'}, agent(token)))
+    assert sorted(titles(mcp)) == ['Plan', 'Théorie'] and 'minuit' not in json.dumps(mcp, ensure_ascii=False)
+    outsider = headers(token, sub='user/dave', campaigns={CAMPAIGN: 'player'})
+    read(client, outsider, GROUP, 404)
+    read(client, outsider, entry_path(theory['id']), 404)
+    # Un joueur exclu par le hub perd aussitôt le carnet de groupe.
+    access.roles['user/carol', CAMPAIGN] = None
+    read(client, player(token, 'user/carol'), GROUP, 404)
+    access.roles['user/carol', CAMPAIGN] = 'player'
+
+    # Partagée avec Carol : chez elle seulement.
+    assert 'Pour Carol' in titles(read(client, player(token, 'user/carol'), book(carol)))
+    seen = read(client, player(token, 'user/carol'), entry_path(for_carol['id']))
+    assert seen['mine'] is False and 'shared_with' not in seen
+    for who in (gm(token), agent(token)):
+        read(client, who, entry_path(for_carol['id']), 404)
+    # Carol lit mais ne réécrit pas les entrées d'Alice.
+    assert client.patch(entry_path(theory['id']), headers=player(token, 'user/carol'),
+                        json={'expected_version': 2, 'title': 'X'}).status_code == 403
+    assert client.patch(entry_path(for_carol['id']), headers=player(token, 'user/carol'),
+                        json={'expected_version': 1, 'title': 'X'}).status_code == 403
+    # Partage seulement avec un personnage de la même campagne, et shared_with va avec visibility=player.
+    assert client.patch(entry_path(theory['id']), headers=player(token),
+                        json={'expected_version': 2, 'visibility': 'player',
+                              'shared_with': 'character/' + str(uuid4())}).status_code == 422
+    write(client, player(token), alice, 422, visibility='group', shared_with=carol)
+    # Reprendre la note : elle quitte le carnet de groupe.
+    client.patch(entry_path(theory['id']), headers=player(token), json={'expected_version': 2, 'visibility': 'private'})
+    assert titles(read(client, gm(token), GROUP)) == ['Plan']
+    read(client, player(token, 'user/carol'), entry_path(theory['id']), 404)
+
+
+def test_gm_document_and_automatic_entries_are_write_only(carnet):
+    """Points d'écriture des lots suivants : (a) document remis par le MJ, sans relecture ; (b) entrée automatique du
+    MJ IA, idempotente par entité codex et par personnage."""
+    client, token, access, (alice, carol), _ = carnet
+    letter = write(client, gm(token), alice, kind='document', title='Lettre scellée',
+                   content='Retrouvez-moi après l’incendie. — B.')
+    assert letter['source'] == 'gm' and 'content' not in letter and 'title' not in letter
+    read(client, gm(token), entry_path(letter['id']), 404)
+    assert 'Lettre' not in client.get(book(alice), headers=gm(token)).text
+    write(client, gm(token), alice, 403, kind='note', title='Note du MJ')
+    write(client, gm(token), alice, 403, kind='document', title='Affiche', visibility='group')
+    received = read(client, player(token), entry_path(letter['id']))
+    assert (received['kind'], received['source'], received['content']) == (
+        'document', 'gm', 'Retrouvez-moi après l’incendie. — B.')
+    # Le joueur partage le document avec le groupe sans pouvoir le réécrire.
+    assert client.patch(entry_path(letter['id']), headers=player(token),
+                        json={'expected_version': 1, 'content': 'Faux'}).status_code == 403
+    client.patch(entry_path(letter['id']), headers=player(token), json={'expected_version': 1, 'visibility': 'group'})
+    assert titles(read(client, player(token, 'user/carol'), GROUP)) == ['Lettre scellée']
+
+    path = book(alice) + '/automatic'
+    body = {'kind': 'npc', 'codex_ref': 'codex:npc/brann', 'title': 'Le forgeron balafré', 'content': 'Forgeron du village'}
+    first = client.post(path, headers=agent(token), json=body)
+    assert first.status_code == 200, first.text
+    again = client.post(path, headers=agent(token), json=body)
+    assert again.json() == first.json() and first.json()['version'] == 1
+    named = client.post(path, headers=agent(token), json={**body, 'title': 'Brann'}).json()
+    assert (named['id'], named['version']) == (first.json()['id'], 2)
+    # Même entité, autre personnage : une autre entrée.
+    assert client.post(book(carol) + '/automatic', headers=agent(token), json=body).json()['id'] != named['id']
+    for denied in (gm(token), player(token), gm(token, 'service/table', 'service')):
+        assert client.post(path, headers=denied, json=body).status_code in (403, 404)
+    npcs = read(client, player(token), book(alice), kind='npc')
+    assert [(item['title'], item['source'], item['codex_ref']) for item in npcs['items']] == [
+        ('Brann', 'automatic', 'codex:npc/brann')]
+    receipt = payload(tool(client, 'record_notebook_entry', {**body, 'ident': alice.split('/')[1],
+                                                             'title': 'Brann'}, agent(token)))
+    assert receipt['id'] == named['id'] and receipt['version'] == 2
+
+
+def test_search_finds_a_note_and_a_document_by_word(carnet):
+    """CJ-10 : la recherche retrouve une note et un document par mot, sans casse ni accents ; filtre par type."""
+    client, token, access, (alice, carol), _ = carnet
+    write(client, player(token), alice, title='Brann', content=SECRET)
+    write(client, gm(token), alice, kind='document', title='Lettre scellée', content='Après l’INCENDIÉ, au phare.')
+    write(client, player(token), alice, title='Taverne', content='Bière tiède')
+    for query in ('incendie', 'Incendié', 'INCENDIE'):
+        assert sorted(titles(read(client, player(token), book(alice), q=query))) == ['Brann', 'Lettre scellée']
+    assert titles(read(client, player(token), book(alice), q='brann')) == ['Brann']
+    assert titles(read(client, player(token), book(alice), q='lettre scellee')) == ['Lettre scellée']
+    assert titles(read(client, player(token), book(alice), q='incendie', kind='document')) == ['Lettre scellée']
+    assert read(client, player(token), book(alice), q='dragon')['items'] == []
+    mcp = payload(tool(client, 'list_notebook', {'ident': alice.split('/')[1], 'q': 'incendie'}, player(token)))
+    assert sorted(titles(mcp)) == ['Brann', 'Lettre scellée']
