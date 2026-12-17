@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import Field, model_validator
+from rpg_kit.identity import require_scope
 from sqlalchemy import UniqueConstraint, update
 from sqlmodel import SQLModel, Field as SQLField, Session, select
 
@@ -145,7 +146,15 @@ class Notebook:
 
     # ---- rôles ----
     def _role(self, principal, campaign_ref, request_id, scope):
-        role = self.experience.role(principal, campaign_ref, request_id, scope)
+        if 'relayed_by' in principal:
+            # Humain relayé par la table (lot 1) : son jeton ne nous parvient pas, son rôle vient du hub seul.
+            require_scope(principal, scope)
+            role = {'player': 'player', 'gm': 'human_gm'}.get(
+                self.experience.access.check(principal, campaign_ref, request_id))
+            if role is None:
+                raise LookupError('Not found')
+        else:
+            role = self.experience.role(principal, campaign_ref, request_id, scope)
         if scope != 'characters:read' and self.experience.access.check(principal, None, request_id) != 'active':
             raise PermissionError('Forbidden')
         return role
