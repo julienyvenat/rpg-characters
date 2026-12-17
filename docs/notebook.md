@@ -51,8 +51,10 @@ un personnage de la même campagne (422 sinon) ; l'entrée apparaît dans le car
 
 Un partage ne vaut que tant que le personnage qui a écrit l'entrée (et, pour un partage avec un joueur, celui qui la
 reçoit) est dans la campagne, non archivé : détacher ou archiver un personnage retire ses entrées du carnet de groupe
-et des carnets où il les avait partagées. Le joueur peut toujours les reprendre (`visibility = private`) ou les
-supprimer.
+et des carnets où il les avait partagées. Tant qu'il reste joueur de la campagne, le joueur peut les reprendre
+(`visibility = private`) ou les supprimer. Un joueur retiré de la campagne par le hub, dont le personnage y reste
+rattaché, ne peut plus y toucher : ses entrées de groupe restent dans le carnet de groupe jusqu'au détachement ou à
+l'archivage du personnage.
 
 ## Points d'écriture des autres lots
 
