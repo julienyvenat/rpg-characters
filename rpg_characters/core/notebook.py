@@ -168,6 +168,13 @@ class Notebook:
             return True
         return entry.visibility == 'player' and role == 'player' and entry.shared_with_sub == principal['sub']
 
+    @staticmethod
+    def _in_campaign(campaign_ref):
+        """Personnages encore dans la campagne : une entrée n'est partagée que tant que son personnage, et pour un
+        partage avec un joueur celui qui la reçoit, y sont (détacher ou archiver le personnage reprend ses partages)."""
+        return select(Character.id).where(Character.campaign_ref == campaign_ref,
+                                          Character.archived_at.is_(None))  # type: ignore[union-attr]
+
     def _readable(self, session, principal, entry_id, request_id, scope='characters:read'):
         entry = session.get(NotebookEntry, entry_id)
         if entry is None:
@@ -175,6 +182,10 @@ class Notebook:
         role = self._role(principal, entry.campaign_ref, request_id, scope)
         if not self.readable(entry, principal, role):
             raise LookupError('Not found')
+        if role != 'player' or entry.owner_sub != principal['sub']:
+            present = set(session.exec(self._in_campaign(entry.campaign_ref)).all())
+            if entry.character_id not in present or (entry.visibility == 'player' and entry.shared_with not in present):
+                raise LookupError('Not found')
         return entry, role
 
     def _share_target(self, session, character, shared_with):
@@ -221,8 +232,10 @@ class Notebook:
             character = self._owner(session, principal, character_id, request_id, 'characters:read')
             rows = session.exec(select(NotebookEntry).where(
                 NotebookEntry.campaign_ref == character.campaign_ref,
+                NotebookEntry.character_id.in_(self._in_campaign(character.campaign_ref)),  # type: ignore[attr-defined]
                 ((NotebookEntry.character_id == character_id) & (NotebookEntry.owner_sub == principal['sub']))
-                | ((NotebookEntry.visibility == 'player') & (NotebookEntry.shared_with_sub == principal['sub'])))
+                | ((NotebookEntry.visibility == 'player') & (NotebookEntry.shared_with == character_id)
+                   & (NotebookEntry.shared_with_sub == principal['sub'])))
                 .order_by(NotebookEntry.updated_at.desc(), NotebookEntry.id)).all()
             items = [self.view(entry, principal) for entry in self.search(rows, q, kind)]
             return {'character_id': character_id, 'campaign_ref': character.campaign_ref,
@@ -233,8 +246,9 @@ class Notebook:
         aucune autre visibilité, si bien qu'aucune entrée privée ne peut en sortir."""
         self._role(principal, campaign_ref, request_id, 'characters:read')
         with Session(self.engine) as session:
-            rows = session.exec(select(NotebookEntry).where(NotebookEntry.campaign_ref == campaign_ref,
-                                                            NotebookEntry.visibility == 'group')
+            rows = session.exec(select(NotebookEntry).where(
+                NotebookEntry.campaign_ref == campaign_ref, NotebookEntry.visibility == 'group',
+                NotebookEntry.character_id.in_(self._in_campaign(campaign_ref)))  # type: ignore[attr-defined]
                                 .order_by(NotebookEntry.updated_at.desc(), NotebookEntry.id)).all()
             items = [self.view(entry, principal) for entry in self.search(rows, q, kind)]
             return {'campaign_ref': campaign_ref, **self.page(items, limit, offset)}
@@ -314,9 +328,10 @@ class Notebook:
                 # Document du MJ, entrée automatique : le joueur les partage ou les supprime, sans les réécrire.
                 raise PermissionError('Forbidden')
             if body.visibility is not None:
-                character = self._character(session, entry.character_id)
+                # Reprendre ou partager avec le groupe reste possible même si le personnage a quitté la campagne.
                 values['shared_with'] = body.shared_with
-                values['shared_with_sub'] = self._share_target(session, character, body.shared_with)
+                values['shared_with_sub'] = None if body.shared_with is None else self._share_target(
+                    session, self._character(session, entry.character_id), body.shared_with)
             if not values:
                 if entry.version != body.expected_version:
                     raise VersionConflict('Stale version')

@@ -46,7 +46,13 @@ Recherche (CJ-10) : `q` est une suite de mots, tous présents dans le titre ou l
 ancienne et paginées (`items`, `total`, `limit`, `offset`).
 
 Un joueur qui lit l'entrée d'un autre (`mine: false`) ne voit pas à qui elle est partagée. Il la lit, il ne la
-modifie pas (403). Partager avec un joueur exige un personnage de la même campagne (422 sinon).
+modifie pas (403) : compléter le carnet de groupe, c'est y ajouter ses propres entrées. Partager avec un joueur exige
+un personnage de la même campagne (422 sinon) ; l'entrée apparaît dans le carnet de ce personnage seulement.
+
+Un partage ne vaut que tant que le personnage qui a écrit l'entrée (et, pour un partage avec un joueur, celui qui la
+reçoit) est dans la campagne, non archivé : détacher ou archiver un personnage retire ses entrées du carnet de groupe
+et des carnets où il les avait partagées. Le joueur peut toujours les reprendre (`visibility = private`) ou les
+supprimer.
 
 ## Points d'écriture des autres lots
 
@@ -58,7 +64,8 @@ modifie pas (403). Partager avec un joueur exige un personnage de la même campa
   `{kind: npc|place|quest|item, codex_ref, title, content}`. Idempotente par `codex_ref` et par personnage : un appel
   identique ne change rien, un appel différent met l'entrée à jour (nom révélé, faits appris ; `version` + 1).
   gm-agents n'y met que ce que le personnage sait : nom révélé, sinon sa description (« le marchand balafré »).
-  Réponse : un reçu. Si le joueur a supprimé l'entrée, l'appel suivant la recrée.
+  Réponse : un reçu. Si le joueur a supprimé l'entrée, l'appel suivant la recrée. Si le joueur l'a partagée avec le
+  groupe, la mise à jour y apparaît aussi : c'est ce que le personnage sait, et le joueur a choisi de le partager.
 - **Lecture par le MJ IA (lot 3)** : outil MCP `read_group_notebook` (REST `GET /campaigns/{slug}/notebook`), qui ne
   renvoie que le carnet de groupe.
 

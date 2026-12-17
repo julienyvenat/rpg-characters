@@ -8,8 +8,10 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlmodel import Session
 
 from rpg_characters.api.app import create_app
+from rpg_characters.core.character import Character
 from test_api_characters import CatalogTransport, create, headers
 from test_campaign_operations import CAMPAIGN, gm
 from test_experience import FakeExperienceRules, ProgressionAccess, agent
@@ -214,6 +216,29 @@ def test_sharing_with_the_group_or_with_one_player(carnet):
     client.patch(entry_path(theory['id']), headers=player(token), json={'expected_version': 2, 'visibility': 'private'})
     assert titles(read(client, gm(token), GROUP)) == ['Plan']
     read(client, player(token, 'user/carol'), entry_path(theory['id']), 404)
+
+
+def test_shared_entries_follow_characters_that_leave_the_campaign(carnet):
+    """Une entrée partagée ne reste visible des autres que tant que le personnage qui l'a écrite (et, pour un partage
+    avec un joueur, celui qui la reçoit) est dans la campagne : détacher le personnage reprend ses partages."""
+    client, token, access, (alice, carol), _ = carnet
+    write(client, player(token), alice, title='Théorie', visibility='group')
+    for_carol = write(client, player(token), alice, title='Pour Carol', visibility='player', shared_with=carol)
+    plan = write(client, player(token, 'user/carol'), carol, title='Plan', visibility='group')
+    with Session(client.app.state.notebook.engine) as session:  # détachement (route couverte par ses propres tests)
+        character = session.get(Character, carol)
+        character.campaign_ref = None
+        session.add(character)
+        session.commit()
+    # Carol garde son rôle de joueuse dans la campagne (autre personnage à venir) : elle ne lit plus ce qu'on avait
+    # partagé avec son personnage détaché, et le groupe ne lit plus ce que ce personnage avait partagé.
+    read(client, player(token, 'user/carol'), entry_path(for_carol['id']), 404)
+    for who in (player(token), player(token, 'user/carol'), gm(token), agent(token)):
+        assert titles(read(client, who, GROUP)) == ['Théorie']
+    # Carol peut toujours reprendre sa note, même si son personnage a quitté la campagne.
+    taken = client.patch(entry_path(plan['id']), headers=player(token, 'user/carol'),
+                         json={'expected_version': 1, 'visibility': 'private'})
+    assert taken.status_code == 200 and taken.json()['visibility'] == 'private', taken.text
 
 
 def test_gm_document_and_automatic_entries_are_write_only(carnet):
