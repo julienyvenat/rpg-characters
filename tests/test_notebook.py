@@ -325,3 +325,82 @@ def test_search_finds_a_note_and_a_document_by_word(carnet):
     assert read(client, player(token), book(alice), q='dragon')['items'] == []
     mcp = payload(tool(client, 'list_notebook', {'ident': alice.split('/')[1], 'q': 'incendie'}, player(token)))
     assert sorted(titles(mcp)) == ['Brann', 'Lettre scellée']
+
+
+def relay(token, sub, caller='service/table', scope=('characters:read', 'characters:state'), use='service'):
+    """Appel de la table au nom d'un humain (lot 1) : son jeton de service, et le sujet relayé en en-tête."""
+    bearer = token(sub=caller, token_use=use, roles=['service'] if use == 'service' else ['user'], scope=list(scope),
+                   campaigns={CAMPAIGN: 'gm'})
+    return {'Authorization': 'Bearer ' + bearer, 'X-Acting-Sub': sub}
+
+
+def test_table_relays_the_player_on_their_own_notebook_only(carnet):
+    """Lot 1 : la table relaie le joueur connecté (X-Acting-Sub) sur son carnet, avec exactement ses droits ; relayer
+    un autre joueur, le MJ ou un inconnu ne donne jamais une entrée privée."""
+    client, token, access, (alice, carol), _ = carnet
+    as_alice = relay(token, 'user/alice')
+    note = write(client, as_alice, alice, title='Brann', content=SECRET)
+    assert note['mine'] is True and note['source'] == 'player'
+    assert titles(read(client, as_alice, book(alice), q='incendie')) == ['Brann']
+    assert client.put(book(alice) + '/drafts', headers=as_alice, json={'content': 'En cours'}).status_code == 200
+    assert [row['content'] for row in read(client, as_alice, book(alice) + '/drafts')['items']] == ['En cours']
+    shared = client.patch(entry_path(note['id']), headers=as_alice, json={'expected_version': 1, 'visibility': 'group'})
+    assert shared.status_code == 200, shared.text
+    assert titles(read(client, relay(token, 'user/carol'), GROUP)) == ['Brann']
+    client.patch(entry_path(note['id']), headers=as_alice, json={'expected_version': 2, 'visibility': 'private'})
+    # Ce qu'Alice a écrit par la table est à elle : elle le relit directement, et réciproquement.
+    assert read(client, player(token), entry_path(note['id']))['content'] == SECRET
+    direct = write(client, player(token), alice, title='Écrite ailleurs')
+    assert read(client, as_alice, entry_path(direct['id']))['title'] == 'Écrite ailleurs'
+
+    access.roles['user/dave', CAMPAIGN] = None
+    for other in ('user/carol', 'user/bob', 'user/dave'):
+        who = relay(token, other)
+        for response in (client.get(book(alice), headers=who), client.get(entry_path(note['id']), headers=who),
+                         client.patch(entry_path(note['id']), headers=who, json={'expected_version': 3, 'title': 'X'}),
+                         client.delete(entry_path(note['id']), headers=who, params={'expected_version': 3}),
+                         client.get(book(alice) + '/drafts', headers=who),
+                         client.put(book(alice) + '/drafts', headers=who, json={'content': 'x'})):
+            assert response.status_code in (403, 404), (other, response.request.url, response.status_code)
+            assert 'Brann' not in response.text
+        write(client, who, alice, 403 if other == 'user/bob' else 404, title='Intrus')
+    # Un joueur retiré par le hub, ou dont le compte est fermé, perd le carnet relayé aussitôt.
+    access.roles['user/alice', CAMPAIGN] = None
+    read(client, as_alice, book(alice), 404)
+    access.roles['user/alice', CAMPAIGN] = 'player'
+    access.active = False
+    write(client, as_alice, alice, 403, title='Compte fermé')
+    access.active = True
+
+
+def test_table_relays_the_human_gm_handing_a_document(carnet):
+    """CJ-4 par la table : le MJ humain relayé remet un document privé ; reçu seulement, lu par son seul joueur."""
+    client, token, access, (alice, carol), _ = carnet
+    as_bob = relay(token, 'user/bob')
+    letter = write(client, as_bob, alice, kind='document', title='Lettre scellée', content='Au phare, minuit.')
+    assert letter['source'] == 'gm' and 'content' not in letter
+    write(client, as_bob, alice, 403, kind='note', title='Note du MJ')
+    read(client, as_bob, entry_path(letter['id']), 404)
+    received = read(client, relay(token, 'user/alice'), entry_path(letter['id']))
+    assert (received['kind'], received['source'], received['content']) == ('document', 'gm', 'Au phare, minuit.')
+    for other in (relay(token, 'user/carol'), player(token, 'user/carol'), agent(token)):
+        read(client, other, entry_path(letter['id']), 404)
+
+
+def test_only_the_table_service_with_characters_state_may_relay(carnet):
+    """Le relais est réservé au service table muni de characters:state : le MJ IA, un humain, une table sans ce
+    scope ou un sujet relayé qui n'est pas un humain sont refusés (403), sans rien lire ni écrire."""
+    client, token, access, (alice, carol), _ = carnet
+    note = write(client, player(token), alice, title='Brann', content=SECRET)
+    denied = {'MJ IA': relay(token, 'user/alice', caller='service/gm-agents'),
+              'humain': relay(token, 'user/alice', caller='user/carol', use='user'),
+              'table sans state': relay(token, 'user/alice', scope=('characters:read', 'characters:write')),
+              'service relayé': relay(token, 'service/gm-agents'),
+              'sujet invalide': relay(token, 'user/alice x')}
+    for role, who in denied.items():
+        for response in (client.get(book(alice), headers=who), client.get(entry_path(note['id']), headers=who),
+                         client.post(book(alice), headers=who, json={'operation_id': str(uuid4()), 'title': 'X'}),
+                         client.get(GROUP, headers=who)):
+            assert response.status_code == 403, (role, response.request.url, response.status_code)
+            assert 'Brann' not in response.text
+    assert titles(read(client, player(token), book(alice))) == ['Brann']

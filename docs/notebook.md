@@ -57,9 +57,24 @@ et des carnets où il les avait partagées. Tant qu'il reste joueur de la campag
 rattaché, ne peut plus y toucher : ses entrées de groupe restent dans le carnet de groupe jusqu'au détachement ou à
 l'archivage du personnage.
 
+## Relais de la table (lot 1)
+
+Le navigateur d'un joueur n'a qu'un jeton d'audience `rpg-table` ; l'écran du carnet passe donc par le serveur de la
+table. Sur les routes REST du carnet, `service/table` muni de `characters:state` peut ajouter l'en-tête
+`X-Acting-Sub: user/<id>` (le sujet vérifié de l'humain connecté à son écran). L'appel est alors traité **comme si cet
+humain appelait lui-même** : `characters:read` et `characters:write`, rôle relu au hub pour ce sujet à chaque appel
+(`player`, ou `gm` traité en MJ humain), compte global actif exigé pour écrire. Toutes les règles ci-dessus
+s'appliquent à lui : un joueur relayé ne lit que son carnet, un MJ relayé ne fait que remettre un document.
+
+Tout autre appelant qui envoie cet en-tête (MJ IA, autre service, jeton humain, table sans `characters:state`) ou un
+sujet qui n'est pas `user/…` reçoit **403**. Le relais n'existe ni en MCP ni sur les autres routes du service. Sans
+l'en-tête, la table reste un service : 404 sur toute entrée privée. Précédent : `acting_sub` de la mémoire de campagne
+du hub (`rpg-hub/rpg_hub/core/memory.py`).
+
 ## Points d'écriture des autres lots
 
-- **Document du MJ (lot 1, CJ-4)** : `POST /characters/{id}/notebook` par le MJ humain ou le MJ IA, `kind = document`,
+- **Document du MJ (lot 1, CJ-4)** : `POST /characters/{id}/notebook` par le MJ humain (directement ou relayé par la
+  table) ou le MJ IA, `kind = document`,
   `visibility = private` (sinon 403). L'entrée arrive dans le carnet privé du joueur avec `source = gm`. La réponse
   n'est qu'un reçu (`id`, `character_id`, `kind`, `source`, `codex_ref`, `version`, `created_at`) : le MJ ne relit
   pas le carnet. Le joueur la partage ou la supprime ; il ne la réécrit pas.
