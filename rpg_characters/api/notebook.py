@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from rpg_characters.api.party_inventory import CAMPAIGN
 from rpg_characters.core.auth import read_principal
 from rpg_characters.core.notebook import AutomaticEntry, Draft, EntryChange, Kind, NewEntry, Notebook
+from rpg_characters.core.observability import bind
 
 ENTRY = 'notebook-entry/'
 ACTING = re.compile(r'user/[A-Za-z0-9_-]{1,64}')
@@ -19,10 +20,13 @@ def relayed(request: Request, principal: dict) -> dict:
     rôle lu au hub. Réservé au service table muni de characters:state ; tout autre appelant qui l'envoie : 403."""
     acting = request.headers.get('X-Acting-Sub')
     if acting is None:
+        if 'relayed_by' in principal:  # marqueur réservé au relais, jamais accepté d'un jeton
+            raise HTTPException(403)
         return principal
     if (principal.get('token_use') != 'service' or principal.get('sub') != 'service/table'
             or 'characters:state' not in principal.get('scope', []) or not ACTING.fullmatch(acting)):
         raise HTTPException(403)
+    bind(user_id=acting)  # le journal de l'action porte l'humain relayé
     return {'sub': acting, 'token_use': 'user', 'scope': ['characters:read', 'characters:write'],
             'relayed_by': principal['sub']}
 

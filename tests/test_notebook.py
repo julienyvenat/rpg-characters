@@ -396,7 +396,7 @@ def test_only_the_table_service_with_characters_state_may_relay(carnet):
               'humain': relay(token, 'user/alice', caller='user/carol', use='user'),
               'table sans state': relay(token, 'user/alice', scope=('characters:read', 'characters:write')),
               'service relayé': relay(token, 'service/gm-agents'),
-              'sujet invalide': relay(token, 'user/alice x')}
+              'sujet invalide': relay(token, 'user/alice x'), 'sujet vide': relay(token, '')}
     for role, who in denied.items():
         for response in (client.get(book(alice), headers=who), client.get(entry_path(note['id']), headers=who),
                          client.post(book(alice), headers=who, json={'operation_id': str(uuid4()), 'title': 'X'}),
@@ -404,3 +404,9 @@ def test_only_the_table_service_with_characters_state_may_relay(carnet):
             assert response.status_code == 403, (role, response.request.url, response.status_code)
             assert 'Brann' not in response.text
     assert titles(read(client, player(token), book(alice))) == ['Brann']
+    # Relayé, le MJ n'écrit pas d'entrée automatique (réservée au MJ IA), et un jeton ne se dit pas relayé lui-même.
+    automatic = {'kind': 'npc', 'codex_ref': 'codex:npc/brann', 'title': 'Brann', 'content': 'Forgeron'}
+    assert client.post(book(alice) + '/automatic', headers=relay(token, 'user/bob'), json=automatic).status_code == 403
+    forged = {'Authorization': 'Bearer ' + token(sub='user/carol', scope=['characters:read'],
+                                                 campaigns={CAMPAIGN: 'player'}, relayed_by='service/table')}
+    assert client.get(book(alice), headers=forged).status_code == 403
