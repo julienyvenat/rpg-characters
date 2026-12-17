@@ -25,7 +25,9 @@ TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_syste
          'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check',
          'get_campaign_progression', 'award_xp', 'award_milestone', 'decide_milestone', 'cancel_award',
          'get_party_inventory', 'prepare_loot', 'set_loot_found', 'share_loot', 'move_party_item', 'change_party_purse',
-         'set_bag_carrier', 'identify_party_item', 'use_party_item', 'get_character_load', 'trade_with_merchant'}
+         'set_bag_carrier', 'identify_party_item', 'use_party_item', 'get_character_load', 'trade_with_merchant',
+         'list_notebook', 'read_group_notebook', 'get_notebook_entry', 'add_notebook_entry', 'record_notebook_entry',
+         'update_notebook_entry', 'delete_notebook_entry', 'save_notebook_draft', 'get_notebook_drafts'}
 
 CampaignSlug = Annotated[str, Field(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)]
 
@@ -441,6 +443,86 @@ def create_mcp(app, *, transport='http'):
                                    lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'list_character_notes', 'GET', '/api/v1/characters/' + str(ident) + '/notes',
                                    params={'limit': limit, 'offset': offset}, lang=lang)
+
+    def notebook_query(q, kind, limit, offset):
+        return {'limit': limit, 'offset': offset, **({'q': q} if q else {}), **({'kind': kind} if kind else {})}
+
+    @server.tool(description="Carnet du joueur (joueur propriétaire seulement, characters:read) : ses entrées et celles qu'un autre joueur lui a partagées. q cherche des mots sans casse ni accents ; kind filtre (note, npc, place, quest, item, document). MJ et MJ IA : not_found, ils ne lisent pas les carnets privés.")
+    async def list_notebook(ident: UUID, ctx: Context, q: Annotated[str, Field(max_length=200)] = '',
+                            kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] | None = None,
+                            limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
+                            offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+                            lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'list_notebook', 'GET', '/api/v1/characters/' + str(ident) + '/notebook',
+                                   params=notebook_query(q, kind, limit, offset), lang=lang)
+
+    @server.tool(description="Carnet de groupe d'une campagne (joueur, MJ ou MJ IA de la campagne, characters:read) : seulement les entrées partagées avec le groupe, jamais une entrée privée. campaign = identifiant sans le préfixe campaign/. q et kind comme list_notebook.")
+    async def read_group_notebook(campaign: CampaignSlug, ctx: Context, q: Annotated[str, Field(max_length=200)] = '',
+                                  kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] | None = None,
+                                  limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
+                                  offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+                                  lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'read_group_notebook', 'GET', '/api/v1/campaigns/' + campaign + '/notebook',
+                                   params=notebook_query(q, kind, limit, offset), lang=lang)
+
+    @server.tool(description="Lire une entrée de carnet (entry = uuid sans le préfixe notebook-entry/) : son joueur, le groupe si elle lui est partagée, le joueur avec qui elle est partagée ; sinon not_found.")
+    async def get_notebook_entry(entry: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_notebook_entry', 'GET', '/api/v1/notebook/' + str(entry), lang=lang)
+
+    @server.tool(description="Écrire dans un carnet (characters:write, operation_id UUID idempotent). Joueur propriétaire : une note (kind note, npc, place, quest, item, document), visibility private (défaut), group (carnet de groupe) ou player (shared_with = character/<uuid> d'un autre joueur de la campagne). MJ humain ou MJ IA : remettre un document (kind=document, private) ; la réponse est un simple reçu. from_draft=true efface la note en cours (save_notebook_draft).")
+    async def add_notebook_entry(ident: UUID, operation_id: UUID, title: str, ctx: Context, content: str = '',
+                                 kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] = 'note',
+                                 visibility: Literal['private', 'group', 'player'] = 'private',
+                                 shared_with: str | None = None, codex_ref: str | None = None,
+                                 from_draft: bool = False, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'operation_id': str(operation_id), 'kind': kind, 'title': title, 'content': content,
+                'visibility': visibility, 'from_draft': from_draft}
+        if shared_with is not None: body['shared_with'] = shared_with
+        if codex_ref is not None: body['codex_ref'] = codex_ref
+        return await bridge.invoke(ctx, 'add_notebook_entry', 'POST', '/api/v1/characters/' + str(ident) + '/notebook',
+                                   body=body, lang=lang)
+
+    @server.tool(description="MJ IA (service/gm-agents, characters:state) : entrée automatique du carnet d'un personnage (kind npc, place, quest, item ; codex_ref = référence codex de l'entité). Seulement ce que le personnage sait : nom révélé, sinon sa description (« le marchand balafré »). Idempotente par codex_ref, par personnage et par campagne : un nouvel appel met l'entrée à jour.")
+    async def record_notebook_entry(ident: UUID, kind: Literal['npc', 'place', 'quest', 'item'], codex_ref: str,
+                                    title: str, ctx: Context, content: str = '',
+                                    lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'record_notebook_entry', 'POST',
+                                   '/api/v1/characters/' + str(ident) + '/notebook/automatic',
+                                   body={'kind': kind, 'codex_ref': codex_ref, 'title': title, 'content': content},
+                                   lang=lang)
+
+    @server.tool(description="Joueur propriétaire : modifier une note (title, content, kind) ou la partager (visibility group, player avec shared_with = character/<uuid>, ou private). Un document du MJ ou une entrée automatique se partage sans se réécrire. expected_version obligatoire ; from_draft=true efface le brouillon de cette entrée.")
+    async def update_notebook_entry(entry: UUID, expected_version: Annotated[int, Field(strict=True, ge=1)], ctx: Context,
+                                    title: str | None = None, content: str | None = None,
+                                    kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] | None = None,
+                                    visibility: Literal['private', 'group', 'player'] | None = None,
+                                    shared_with: str | None = None, from_draft: bool = False,
+                                    lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {key: value for key, value in (('title', title), ('content', content), ('kind', kind),
+                                              ('visibility', visibility), ('shared_with', shared_with))
+                if value is not None}
+        return await bridge.invoke(ctx, 'update_notebook_entry', 'PATCH', '/api/v1/notebook/' + str(entry),
+                                   body={'expected_version': expected_version, 'from_draft': from_draft, **body},
+                                   lang=lang)
+
+    @server.tool(description='Joueur propriétaire : supprimer une entrée de son carnet (expected_version obligatoire).')
+    async def delete_notebook_entry(entry: UUID, expected_version: Annotated[int, Field(strict=True, ge=1)], ctx: Context,
+                                    lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'delete_notebook_entry', 'DELETE', '/api/v1/notebook/' + str(entry),
+                                   params={'expected_version': expected_version}, lang=lang)
+
+    @server.tool(description="Joueur propriétaire : enregistrer le brouillon d'une note en cours (sans entry_id) ou d'une modification (entry_id = notebook-entry/<uuid>) ; il est effacé quand la note est enregistrée avec from_draft=true et se relit avec get_notebook_drafts.")
+    async def save_notebook_draft(ident: UUID, ctx: Context, title: str = '', content: str = '',
+                                  kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] = 'note',
+                                  entry_id: str | None = None, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        body = {'kind': kind, 'title': title, 'content': content, **({'entry_id': entry_id} if entry_id else {})}
+        return await bridge.invoke(ctx, 'save_notebook_draft', 'PUT',
+                                   '/api/v1/characters/' + str(ident) + '/notebook/drafts', body=body, lang=lang)
+
+    @server.tool(description='Joueur propriétaire : brouillons enregistrés de son carnet (note en cours, modifications en cours).')
+    async def get_notebook_drafts(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'get_notebook_drafts', 'GET',
+                                   '/api/v1/characters/' + str(ident) + '/notebook/drafts', lang=lang)
 
     @server.tool(description='Jet de d20 pour ability/<carac>, save/<carac>, skill/<compétence> ou initiative (propriétaire/MJ, characters:read). mode auto : tirage serveur ; mode manual : natural = résultat du vrai dé (1..20). Le modificateur du catalogue épinglé est toujours ajouté par le serveur ; modificateur indisponible = refus 422. operation_id UUID idempotent (pas de relance).')
     async def roll_check(ident: UUID, check: str, mode: Literal['auto', 'manual'], operation_id: UUID, ctx: Context,

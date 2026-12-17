@@ -37,6 +37,8 @@ rpg_characters/core/party_inventory.py:0: error: Item "None" of "NewItem | None"
 rpg_characters/core/party_inventory.py:0: error: Item "None" of "NewItem | None" has no attribute "quantity"  [union-attr]
 rpg_characters/core/party_inventory.py:0: error: Item "None" of "Any | None" has no attribute "id"  [union-attr]
 rpg_characters/core/party_inventory.py:0: error: Item "None" of "Any | None" has no attribute "id"  [union-attr]
+rpg_characters/core/notebook.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
+rpg_characters/core/notebook.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
 rpg_characters/api/frontend.py:0: error: "creation_form" gets multiple values for keyword argument "form"  [misc]
 rpg_characters/api/frontend.py:0: error: Need type annotation for "errors" (hint: "errors: dict[<type>, <type>] = ...")  [var-annotated]
 rpg_characters/core/state_history.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]

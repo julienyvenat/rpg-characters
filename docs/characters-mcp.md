@@ -57,6 +57,9 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
   `change_party_purse`, `set_bag_carrier`, `identify_party_item`, `use_party_item`, `get_character_load`,
   `trade_with_merchant` : butin, sac commun, caisse commune, identification, achat et vente chez un marchand
   (voir `docs/party-inventory.md`).
+- `list_notebook`, `read_group_notebook`, `get_notebook_entry`, `add_notebook_entry`, `record_notebook_entry`,
+  `update_notebook_entry`, `delete_notebook_entry`, `save_notebook_draft`, `get_notebook_drafts` : carnet du joueur,
+  privé par défaut, carnet de groupe, partage, recherche (voir `docs/notebook.md`).
 - `roll_check` : jet de d20 automatique ou saisi, modificateur ajouté par le serveur.
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
 - `grant_item`, `transfer_item`, `approve_quest_gift` : octroi/confiscation,
