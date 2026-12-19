@@ -5,11 +5,12 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from rpg_characters.core.access import AccessGateway, service_tokens
+from rpg_characters.core.access import AccessGateway, DependencyUnavailable, service_tokens
 from rpg_characters.core.auth import authenticated_principal, read_principal
 from rpg_characters.core.character import TEXT_ADAPTER
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
@@ -18,8 +19,12 @@ from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanic
 from rpg_characters.core.media import PortraitMedia
 from rpg_characters.core.media_jobs import CharacterPortraitMedia
 from rpg_characters.core.game_state import AbilityOperation, ItemGrantOperation
+from . import pdf_export
 from .portrait_jobs import register_portrait_jobs
 from rpg_characters.core.progression_history import LevelUp
+from rpg_characters.core.pdf.document import theme
+from rpg_characters.core.pdf.sheet import render_sheet
+from rpg_characters.core.pdf.style import universe_style
 from rpg_characters.core.pregens import choices as pregen_choices, known as pregen_known
 from rpg_characters.core.repository import CharacterRepository, CreateCharacter, CreatePregen, UpdateChoices, NewMutation, UpdateMetadata, UpdatePortrait, PortraitReceipt, SetCharacterCampaign, CampaignReceipt, DetachCharacterCampaign, DetachReceipt, ArchiveReceipt, RestoreCharacter, RestoreReceipt, CreationReceipt, RestDeclaration, ApproveAbilityRemoval, TransferItem, ContinueCharacter, ContinuationReceipt
 from rpg_characters.core.sso import csrf
@@ -577,3 +582,42 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def export(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         value = repository.visible(principal, 'character/' + str(ident), request.state.request_id, full=True)
         return {'schema_version': '1', 'character': value}
+
+    @app.get('/api/v1/characters/{ident}/pdf')
+    def pdf(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', ink: Literal['normal', 'light'] = 'normal',
+            principal=Depends(read_principal)):
+        """CDC Exports PDF, lot 0 (PDF-1, PDF-4, PDF-7): the sheet as a PDF, built in memory and never stored."""
+        character_id, request_id = 'character/' + str(ident), request.state.request_id
+        # Same reading as /export: the owner or the campaign GM (403 for another player, 404 otherwise).
+        character = repository.visible(principal, character_id, request_id, full=True)
+        labels, entities, bonuses, roll, attribution = {}, {}, None, None, None
+        if character['adapter_version'] != TEXT_ADAPTER:
+            catalog = snapshot(request, lang, character['adapter_version'])
+            labels, entities = catalog['data']['labels'], catalog['data']['mechanics']['entities']
+            attribution = '{}, {}'.format(catalog['attribution'], catalog['license'])
+            if character['data'].get('progression'):
+                bonuses = repository.check_bonuses(principal, character_id, request_id)
+                roll = repository.roll_options(principal, character_id, request_id, catalog=lambda _: catalog)
+        model = pdf_export.sheet_model(character, lang=lang, labels=labels, entities=entities, bonuses=bonuses,
+                                       roll=roll, portrait=pdf_portrait(principal, character, request_id),
+                                       attribution=attribution)
+        content = render_sheet(model, theme(universe_style(character.get('universe_ref')), ink))
+        name = pdf_export.filename(character.get('name'), lang, ink)
+        return Response(content, media_type='application/pdf', headers={
+            'Content-Disposition': f'attachment; filename="{name}"', 'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff'})
+
+    def pdf_portrait(principal, character, request_id):
+        """The portrait as the requester may see it: their own, or the one Media reveals to the GM; else none."""
+        asset, campaign = character.get('portrait_asset'), character.get('campaign_ref')
+        if not asset or principal.get('token_use') != 'user':
+            return None
+        try:
+            if principal['sub'] == character['owner_sub']:
+                return portrait_media.file(principal['sub'], campaign, asset, request_id)[0]
+            if campaign:
+                found = portrait_media.revealed_file(principal['sub'], campaign, asset, request_id)
+                return found[0] if found else None
+        except (DependencyUnavailable, ValueError):
+            return None  # a portrait is optional; a Media outage never blocks the export
+        return None
