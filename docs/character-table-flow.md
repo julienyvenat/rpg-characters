@@ -102,7 +102,9 @@ complète : propriétaire ou MJ ; MCP `list_roll_options`) :
   des deux pour une arme de finesse ; plus la maîtrise si la catégorie d'arme
   est dans `weapon_proficiencies` de la classe de départ, plus
   `ranged_weapon_attack_bonus` d'un style de combat (Archerie) pour une arme à
-  distance. Les dégâts ajoutent le modificateur de la caractéristique ;
+  distance. Les dégâts ajoutent le modificateur de la caractéristique. Un personnage
+  multiclassé reçoit `unavailable: unsupported_multiclass_weapon_training` (maîtrises
+  d'arme du multiclassage non modélisées) ;
 - `attacks[]`, `kind: "spell"` pour chaque classe d'incanteur
   (`rules.spellcasting.class_ability`) : `id` (`spell_attack:<classe>`),
   `class`, `ability`, `attack_bonus` (`attack_base` + maîtrise + test de la

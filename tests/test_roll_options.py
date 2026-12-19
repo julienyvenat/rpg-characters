@@ -103,3 +103,31 @@ def test_roll_with_advantage_keeps_the_right_die_and_refuses_impossible_dice(gam
     mcp = payload(tool(client, 'roll_check', {'ident': path.split('/')[-1], 'check': check, 'mode': 'manual',
                                                'roll_mode': 'disadvantage', 'dice': [9, 3], 'operation_id': str(uuid4())}, owner))
     assert mcp['natural'] == 3 and mcp['total'] == 3 + bonus
+
+
+def test_multiclass_weapon_attack_is_unavailable_rather_than_approximate(api):
+    client, token, store, snapshot, _ = api
+    fighter, path = initialized(client, token, snapshot, store, 'fighter')
+    from sqlmodel import Session
+    from rpg_characters.core.character import Character
+    with Session(store.engine) as session:
+        row = session.get(Character, fighter['id'])
+        data = dict(row.data)
+        progression = dict(data['progression'])
+        progression['classes'] = {**progression['classes'], 'class/wizard': {'choices': {}, 'spells': {'cantrips': [], 'prepared': []}}}
+        row.data = {**data, 'progression': progression}
+        session.add(row)
+        session.commit()
+    attacks = client.get(path + '/roll-options', headers=headers(token)).json()['attacks']
+    weapons = [a for a in attacks if a['kind'] == 'weapon']
+    assert weapons and all(a['attack_bonus'] is None and a['unavailable'] == 'unsupported_multiclass_weapon_training' for a in weapons)
+
+
+def test_normal_roll_keeps_the_request_hash_of_receipts_written_before_advantage():
+    """A receipt stored before roll_mode existed is replayed, not refused with 409: same hashed body for a normal roll."""
+    from rpg_characters.core.table_flow import RollRequest
+    operation = str(uuid4())
+    before = {'operation_id': operation, 'check': 'skill/perception', 'mode': 'manual', 'natural': 12}
+    assert RollRequest(**before).digest_body() == before
+    assert RollRequest(**before, roll_mode='normal').digest_body() == before
+    assert 'roll_mode' in RollRequest(operation_id=operation, check='skill/perception', mode='auto', roll_mode='advantage').digest_body()

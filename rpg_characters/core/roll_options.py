@@ -46,7 +46,10 @@ def roll_options(character, snapshot):
         attack = {'id': 'weapon:' + item['id'], 'kind': 'weapon', 'ref': item['ref'], 'name': name,
                   'equipped': bool(slot.get('equipped')), 'weapon_type': weapon.get('weapon_type'), 'ability': ability,
                   'range': next((prop['range'] for prop in properties.values() if prop.get('range')), None),
-                  'attack_bonus': None, 'damage': None, 'unavailable': bonus[ability]['unavailable']}
+                  'attack_bonus': None, 'damage': None,
+                  # Weapon training gained by multiclassing is not modelled: no approximate bonus.
+                  'unavailable': bonus[ability]['unavailable'] or ('unsupported_multiclass_weapon_training'
+                                                                   if len(progression['classes']) > 1 else None)}
         if attack['unavailable'] is None:
             attack['attack_bonus'] = (bonus[ability]['bonus'] + (proficiency if weapon.get('weapon_category') in trained else 0)
                                       + (ranged_bonus if ranged else 0))
