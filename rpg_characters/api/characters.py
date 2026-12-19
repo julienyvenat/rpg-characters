@@ -614,10 +614,14 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
             return None
         try:
             if principal['sub'] == character['owner_sub']:
-                return portrait_media.file(principal['sub'], campaign, asset, request_id)[0]
-            if campaign:
+                content = portrait_media.file(principal['sub'], campaign, asset, request_id)[0]
+            elif campaign:
                 found = portrait_media.revealed_file(principal['sub'], campaign, asset, request_id)
-                return found[0] if found else None
+                content = found[0] if found else None
+            else:
+                return None
         except (DependencyUnavailable, ValueError):
             return None  # a portrait is optional; a Media outage never blocks the export
-        return None
+        # As the image routes: a portrait or campaign changed during the Media call is left out.
+        current = repository.visible(principal, character['id'], request_id, full=True)
+        return content if (current['portrait_asset'], current['campaign_ref']) == (asset, campaign) else None

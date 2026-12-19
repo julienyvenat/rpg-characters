@@ -6,9 +6,12 @@ filtered by the caller (`rpg_characters.api.pdf_export`): this module never read
 """
 import io
 
+from PIL import Image
+
 from .document import PdfDocument, Theme, clean
 
 ROW = 5.0
+MAX_PIXELS = 16_000_000  # a 4000 × 4000 portrait at most
 
 
 def render_sheet(model: dict, theme: Theme) -> bytes:
@@ -39,7 +42,7 @@ def render_sheet(model: dict, theme: Theme) -> bytes:
 
 
 def _identity(pdf, model):
-    top, portrait = pdf.get_y(), model.get('portrait')
+    top, portrait = pdf.get_y(), _picture(model['portrait']) if model.get('portrait') else None
     width = pdf.epw - (34 if portrait else 0)
     pdf.font('title', 22)
     pdf.ink(pdf.theme.accent_text)
@@ -51,18 +54,26 @@ def _identity(pdf, model):
     bottom = pdf.get_y()
     if portrait:
         x = pdf.l_margin + pdf.epw - 30
-        try:
-            pdf.image(io.BytesIO(portrait), x=x, y=top, w=30, h=30, keep_aspect_ratio=True)
-        except Exception:  # an unreadable picture never prevents the sheet itself
-            pass
-        else:
-            pdf.draw(pdf.theme.accent)
-            pdf.rect(x, top, 30, 30, style='D')
-            bottom = max(bottom, top + 30)
+        pdf.image(portrait, x=x, y=top, w=30, h=30, keep_aspect_ratio=True)
+        pdf.draw(pdf.theme.accent)
+        pdf.rect(x, top, 30, 30, style='D')
+        bottom = max(bottom, top + 30)
     pdf.set_y(bottom + 2)
     pdf.draw(pdf.theme.accent)
     pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + pdf.epw, pdf.get_y())
     pdf.ln(3)
+
+
+def _picture(content):
+    """Only a PNG or JPEG of reasonable size is drawn; anything else leaves the frame out, never the sheet."""
+    try:
+        picture = Image.open(io.BytesIO(content), formats=('PNG', 'JPEG'))
+        if picture.width * picture.height > MAX_PIXELS:
+            return None
+        picture.load()
+        return picture
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
 
 
 def _boxes(pdf, boxes):

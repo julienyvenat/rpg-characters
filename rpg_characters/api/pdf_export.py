@@ -25,7 +25,7 @@ TEXT = {
            'conditions': 'Conditions', 'exhaustion': 'Exhaustion', 'story': 'Story', 'description': 'Description',
            'public_description': 'Public description', 'text_sheet': 'Sheet', 'gp': 'gp', 'sp': 'sp', 'cp': 'cp',
            'strength': 'Strength', 'dexterity': 'Dexterity', 'constitution': 'Constitution',
-           'intelligence': 'Intelligence', 'wisdom': 'Wisdom', 'charisma': 'Charisma', 'file': 'sheet',
+           'intelligence': 'Intelligence', 'wisdom': 'Wisdom', 'charisma': 'Charisma', 'file': 'sheet', 'unnamed': 'character',
            'file_light': 'light-ink'},
     'fr': {'lang': 'fr', 'colon': ' : ', 'level': 'Niveau', 'ac': 'Classe d’armure', 'initiative': 'Initiative',
            'speed': 'Vitesse', 'ft': 'pi', 'hp': 'Points de vie', 'hp_temp': 'PV temporaires', 'proficiency': 'Maîtrise',
@@ -41,10 +41,12 @@ TEXT = {
            'description': 'Description', 'public_description': 'Description publique', 'text_sheet': 'Fiche',
            'gp': 'po', 'sp': 'pa', 'cp': 'pc', 'strength': 'Force', 'dexterity': 'Dextérité',
            'constitution': 'Constitution', 'intelligence': 'Intelligence', 'wisdom': 'Sagesse', 'charisma': 'Charisme',
-           'file': 'fiche', 'file_light': 'encre-legere'},
+           'file': 'fiche', 'unnamed': 'personnage', 'file_light': 'encre-legere'},
 }
 SIZES = {'fr': {'tiny': 'très petite', 'small': 'petite', 'medium': 'moyenne', 'large': 'grande', 'huge': 'très grande',
                 'gargantuan': 'gigantesque'}}
+TRAINING = {'fr': {'light': 'légères', 'medium': 'intermédiaires', 'heavy': 'lourdes', 'shield': 'boucliers',
+                   'simple': 'armes courantes', 'martial': 'armes de guerre'}}
 DAMAGE = {'fr': {'acid': 'acide', 'bludgeoning': 'contondant', 'cold': 'froid', 'fire': 'feu', 'force': 'force',
                  'lightning': 'foudre', 'necrotic': 'nécrotique', 'piercing': 'perforant', 'poison': 'poison',
                  'psychic': 'psychique', 'radiant': 'radiant', 'slashing': 'tranchant', 'thunder': 'tonnerre'}}
@@ -55,6 +57,11 @@ def words(value):
     return str(value).replace('_', ' ').replace('-', ' ').strip().capitalize()
 
 
+def training(value, lang):
+    """Armour and weapon training keys have no catalogue label: translated here, like sizes and damage types."""
+    return TRAINING.get(lang, {}).get(value, words(value)).capitalize()
+
+
 def tool_label(ref, labels):
     base, _, variant = ref.partition('#')
     return label(base, labels) + (' (' + words(variant).lower() + ')' if variant else '')
@@ -63,8 +70,8 @@ def tool_label(ref, labels):
 def filename(name, lang, ink):
     """ASCII file name for Content-Disposition: `ysolde-brumecendre-fiche[-encre-legere].pdf`."""
     ascii_name = unicodedata.normalize('NFKD', name or '').encode('ascii', 'ignore').decode()
-    slug = re.sub(r'[^a-z0-9]+', '-', ascii_name.lower()).strip('-')[:60] or 'personnage'
     t = TEXT[lang]
+    slug = re.sub(r'[^a-z0-9]+', '-', ascii_name.lower()).strip('-')[:60] or t['unnamed']
     return slug + '-' + t['file'] + ('-' + t['file_light'] if ink == 'light' else '') + '.pdf'
 
 
@@ -137,8 +144,8 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
             (t['languages'], [words(value) for value in progression.get('languages') or origin.get('languages') or []]),
             (t['tools'], [tool_label(ref, labels) for ref in progression.get('tool_proficiencies')
                           or origin.get('tool_proficiencies') or []]),
-            (t['armor'], [words(value) for value in class_data.get('armor_training') or []]),
-            (t['weapons'], [words(value) for value in class_data.get('weapon_proficiencies') or []]),
+            (t['armor'], [training(value, lang) for value in class_data.get('armor_training') or []]),
+            (t['weapons'], [training(value, lang) for value in class_data.get('weapon_proficiencies') or []]),
         ] + ([(t['conditions'], conditions)] if conditions else [])
 
     model['attacks'] = [_attack(attack, t, lang, labels) for attack in (roll or {}).get('attacks', [])]

@@ -42,7 +42,8 @@ codex ; la police de titres doit alors être l'une des polices embarquées (`TIT
 ### Encre légère (PDF-7)
 
 `ink=light` ne peint aucun fond : papier blanc, surfaces crème très claires, texte presque noir, accent assombri pour
-le texte. Seuls l'accent (filets, hexagones de maîtrise) et le portrait sont colorés. Le test lit les opérations de
+le texte. Seuls l'accent (filets, hexagones de maîtrise) et le portrait sont colorés ; le remplissage des hexagones
+est l'accent éclairci jusqu'à une luminance de 0,6, si bien qu'un accent d'univers sombre (P13.6) reste clair. Le test lit les opérations de
 remplissage du PDF et refuse toute zone peinte de luminance inférieure à 0,5.
 
 ## Contenu et droits (PDF-1, PDF-4)
@@ -60,11 +61,14 @@ sorts mineurs et préparés par niveau, grimoire), capacités de classe, descrip
 
 Non inclus au lot 0 : les informations données par le MJ et les notes (export du carnet, lot 1), le journal des
 révisions. Les capacités de classe et les langues n'ont pas de libellé traduit dans le catalogue : elles s'affichent
-comme sur la fiche mobile, depuis leur identifiant.
+comme sur la fiche mobile, depuis leur identifiant. Tailles, types de dégâts et maîtrises d'armures et d'armes, sans
+libellé non plus, sont traduits dans `api/pdf_export.py`.
 
 ## Règles communes
 
 - Rien n'est conservé sur le serveur : le PDF est construit en mémoire et renvoyé `no-store`.
 - Mise en page originale, jamais copiée d'une maquette protégée : seuls l'ordre et la nature des informations suivent
   une fiche de personnage habituelle. Pied de page : attribution SRD 5.2.1 (CC BY 4.0) pour une fiche à règles.
+- Le portrait n'est dessiné que s'il s'ouvre en PNG ou JPEG de 16 millions de pixels au plus ; sinon la fiche sort
+  sans portrait. Comme les routes d'image, un portrait ou une campagne changé pendant l'appel à Media est écarté.
 - Un caractère absent des polices (hors sous-ensemble latin) s'imprime « ? » plutôt que de disparaître.

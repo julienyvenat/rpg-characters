@@ -19,6 +19,10 @@ from sqlmodel import Session
 from rpg_characters.api.app import create_app
 from rpg_characters.api.frontend_progression import progression_form, submitted_progression
 from rpg_characters.api.frontend_sheet import SKILL_NAMES
+from rpg_characters.api.pdf_export import TEXT
+from rpg_characters.core.pdf.document import luminance as luminance_of, theme
+from rpg_characters.core.pdf.sheet import render_sheet
+from rpg_characters.core.pdf.style import CHARTER, UniverseStyle
 from rpg_characters.core.character import Character
 from rpg_characters.core.mechanics import MAX_BYTES
 from test_api_characters import CurrentAccess, create, headers
@@ -198,6 +202,7 @@ def test_sheet_pdf_holds_every_part_of_the_sheet_in_english_and_french(pdf_api):
         assert 'Arcane recovery' in text and 'Ritual adept' in text  # class features
         assert ('Purse' if lang == 'en' else 'Bourse') in text and '105' in text
         assert ('Languages' if lang == 'en' else 'Langues').upper() in text and 'Draconic' in text
+        assert ('Simple' if lang == 'en' else 'Armes courantes') in text  # weapon training, translated here
         # Le portrait du propriétaire est intégré.
         assert images_of(response.content) == 1
     assert ('character-portrait-file', {'owner_sub': 'user/alice', 'campaign_ref': CAMPAIGN}) in calls
@@ -228,6 +233,12 @@ def test_only_the_owner_and_the_campaign_gm_export_a_sheet(pdf_api):
     # The GM gets the portrait only as Media reveals it to him, like on the sheet.
     assert ('character-revealed-portrait-file', {'viewer_sub': 'user/bob', 'campaign_ref': CAMPAIGN}) in calls
     assert 'Cicatrice au front' in text_of(response.content)
+    before = len(calls)
+    service = {'Authorization': 'Bearer ' + token(sub='service/table', token_use='service', roles=['service'],
+                                                  campaigns={CAMPAIGN: 'gm'}, scope=['characters:read'])}
+    response = client.get(path + '/pdf', headers=service)
+    # The GM service gets the sheet, never a portrait: Media reveals portraits to people only.
+    assert response.status_code == 200 and images_of(response.content) == 0 and len(calls) == before
     refused = client.get(path + '/pdf', headers=other_player)
     assert refused.status_code == 403 and refused.headers['content-type'].startswith('application/json')
     assert client.get(path + '/pdf', headers=stranger).status_code == 404
@@ -256,3 +267,17 @@ def test_text_only_sheet_exports_its_text(pdf_api):
     text = text_of(exported.content)
     for expected in ('Mirelle', 'Voleuse des quais.', 'Couteau, grappin.', 'Œil de verre.'):
         assert expected in text
+
+
+def test_light_ink_keeps_a_dark_universe_accent_off_the_fills():
+    dark = theme(UniverseStyle(accent='#202a60'), 'light')
+    assert dark.page is None and luminance_of(dark.mark) >= 0.6 and dark.accent == '#202a60'
+    assert theme(CHARTER, 'normal').mark == CHARTER.accent
+    with pytest.raises(ValueError):
+        theme(CHARTER, 'dark')
+
+
+def test_only_png_or_jpeg_portraits_are_drawn():
+    model = {'lang': 'en', 't': TEXT['en'], 'name': 'Ysolde', 'footer': '', 'story': []}
+    for content, drawn in ((portrait_png(), 1), (b'<svg xmlns="http://www.w3.org/2000/svg"/>', 0), (b'not an image', 0)):
+        assert images_of(render_sheet(model | {'portrait': content}, theme(CHARTER, 'light'))) == drawn

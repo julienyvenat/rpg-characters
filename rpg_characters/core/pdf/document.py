@@ -27,12 +27,28 @@ class Theme:
     line: str
     accent: str
     accent_text: str
+    mark: str  # fill of the proficiency hexagons
     title_font: str
 
 
 def mix(colour, other, share):
     a, b = rgb(colour), rgb(other)
     return '#' + ''.join(f'{round(x + (y - x) * share):02x}' for x, y in zip(a, b))
+
+
+def luminance(colour):
+    red, green, blue = (value / 255 for value in rgb(colour))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def light_enough(colour, floor=0.6):
+    """The accent, lightened toward white until a filled mark stays light: a dark universe accent never paints
+    a dark area in light ink (PDF-7)."""
+    for step in range(11):
+        candidate = mix(colour, '#ffffff', step / 10)
+        if luminance(candidate) >= floor:
+            return candidate
+    return '#ffffff'
 
 
 def rgb(colour):
@@ -42,10 +58,10 @@ def rgb(colour):
 def theme(style: UniverseStyle, ink: str) -> Theme:
     if ink == 'normal':  # DA-1 anthracite, as on screen
         return Theme('normal', '#16161a', '#1f1f25', '#ecebf1', '#a3a2ad', '#3a3944', style.accent, style.accent,
-                     style.title_font)
+                     style.accent, style.title_font)
     if ink == 'light':  # white paper, dark text; the accent darkens for text so it stays readable
         return Theme('light', None, '#f7f4ec', '#1b1b1f', '#5a5862', '#cfc8b6', style.accent,
-                     mix(style.accent, '#000000', 0.45), style.title_font)
+                     mix(style.accent, '#000000', 0.45), light_enough(style.accent), style.title_font)
     raise ValueError('Unknown ink')
 
 
@@ -155,7 +171,7 @@ class PdfDocument(FPDF):
         points = [(x + half, y), (x + size, y + size * 0.25), (x + size, y + size * 0.75),
                   (x + half, y + size), (x, y + size * 0.75), (x, y + size * 0.25)]
         self.draw(self.theme.accent)
-        self.fill(self.theme.accent)
+        self.fill(self.theme.mark)
         self.polygon(points, style='DF' if filled else 'D')
 
     def checkboxes(self, x, y, count, size=2.6):
