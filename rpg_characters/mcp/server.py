@@ -22,7 +22,7 @@ TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_syste
          'check_bonus', 'equip_item', 'get_inventory', 'get_history', 'export_character',
          'operate_ability', 'get_abilities', 'approve_ability_removal',
          'grant_item', 'transfer_item', 'approve_quest_gift',
-         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check',
+         'propose_change', 'list_proposals', 'decide_proposal', 'add_character_note', 'list_character_notes', 'roll_check', 'list_roll_options',
          'get_campaign_progression', 'award_xp', 'award_milestone', 'decide_milestone', 'cancel_award',
          'get_party_inventory', 'prepare_loot', 'set_loot_found', 'share_loot', 'move_party_item', 'change_party_purse',
          'set_bag_carrier', 'identify_party_item', 'use_party_item', 'get_character_load', 'trade_with_merchant',
@@ -524,13 +524,21 @@ def create_mcp(app, *, transport='http'):
         return await bridge.invoke(ctx, 'get_notebook_drafts', 'GET',
                                    '/api/v1/characters/' + str(ident) + '/notebook/drafts', lang=lang)
 
-    @server.tool(description='Jet de d20 pour ability/<carac>, save/<carac>, skill/<compétence> ou initiative (propriétaire/MJ, characters:read). mode auto : tirage serveur ; mode manual : natural = résultat du vrai dé (1..20). Le modificateur du catalogue épinglé est toujours ajouté par le serveur ; modificateur indisponible = refus 422. operation_id UUID idempotent (pas de relance).')
+    @server.tool(description='Jet de d20 pour ability/<carac>, save/<carac>, skill/<compétence> ou initiative (propriétaire/MJ, characters:read). mode auto : tirage serveur ; mode manual : natural = résultat du vrai dé (1..20), ou dice = les deux dés lus en avantage/désavantage (roll_mode). Le modificateur du catalogue épinglé est toujours ajouté par le serveur ; modificateur indisponible ou dé impossible = refus 422. Pas de critique sur un test. operation_id UUID idempotent (pas de relance).')
     async def roll_check(ident: UUID, check: str, mode: Literal['auto', 'manual'], operation_id: UUID, ctx: Context,
                          natural: Annotated[int, Field(strict=True, ge=1, le=20)] | None = None,
+                         roll_mode: Literal['normal', 'advantage', 'disadvantage'] = 'normal',
+                         dice: list[int] | None = None,
                          lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
-        body = {'operation_id': str(operation_id), 'check': check, 'mode': mode}
+        body: dict = {'operation_id': str(operation_id), 'check': check, 'mode': mode}
         if natural is not None: body['natural'] = natural
+        if roll_mode != 'normal': body['roll_mode'] = roll_mode
+        if dice is not None: body['dice'] = dice
         return await bridge.invoke(ctx, 'roll_check', 'POST', '/api/v1/characters/' + str(ident) + '/rolls', body=body, lang=lang)
+
+    @server.tool(description='Jets disponibles d’une fiche en un geste (propriétaire/MJ, characters:read) : tests, sauvegardes, compétences et initiative avec leur bonus, attaques des armes de l’inventaire (bonus d’attaque, dés de dégâts, portée) et attaque de sort par classe d’incanteur. Bonus calculés depuis le catalogue épinglé ; effet non modélisé = bonus null avec la raison dans unavailable.')
+    async def list_roll_options(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
+        return await bridge.invoke(ctx, 'list_roll_options', 'GET', '/api/v1/characters/' + str(ident) + '/roll-options', lang=lang)
 
     @server.tool(description='Équiper/déséquiper un item connu de l’inventaire ; propriétaire characters:write. body REST kind=equip avec ref/equipped/version/operation_id.')
     async def equip_item(ident: UUID, body: dict, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

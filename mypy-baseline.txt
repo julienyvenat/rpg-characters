@@ -8,7 +8,6 @@ rpg_characters/mcp/server.py:0: error: Incompatible types in assignment (express
 rpg_characters/mcp/server.py:0: error: Incompatible types in assignment (expression has type "str | float", target has type "str")  [assignment]
 rpg_characters/mcp/server.py:0: error: Incompatible types in assignment (expression has type "Literal['pending', 'applied', 'already_done', 'rejected']", target has type "int")  [assignment]
 rpg_characters/mcp/server.py:0: error: Incompatible types in assignment (expression has type "int", target has type "str")  [assignment]
-rpg_characters/mcp/server.py:0: error: Incompatible types in assignment (expression has type "int", target has type "str")  [assignment]
 rpg_characters/core/rules.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
 rpg_characters/core/mechanics.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
 rpg_characters/core/character.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]

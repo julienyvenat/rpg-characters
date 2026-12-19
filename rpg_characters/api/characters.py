@@ -210,6 +210,12 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def check_bonuses(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.check_bonuses(principal, 'character/' + str(ident), request.state.request_id)
 
+    @app.get('/api/v1/characters/{ident}/roll-options')
+    def roll_options(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+        return repository.roll_options(principal, 'character/' + str(ident), request.state.request_id,
+                                       catalog=lambda character: get_mechanics(rules, character.edition_id, lang,
+                                                                               version=character.adapter_version))
+
     @app.patch('/api/v1/characters/{ident}')
     def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
         version = authorize(request, principal, ident)

@@ -229,15 +229,15 @@ def test_skill_modifier_and_both_dice_modes(game_api):
     carol = headers(token, sub='user/carol', campaigns={CAMPAIGN: 'player'})
     assert client.post(path + '/rolls', headers=carol, json={'operation_id': str(uuid4()), 'check': check, 'mode': 'auto'}).status_code == 403
     gm_roll = client.post(path + '/rolls', headers=gm(token), json={'operation_id': str(uuid4()), 'check': check, 'mode': 'manual', 'natural': 20})
-    assert gm_roll.json()['crit'] == 'crit'
+    assert gm_roll.json()['total'] == 20 + modifier and 'crit' not in gm_roll.json()
     mcp = tool(client, 'roll_check', {'ident': path.split('/')[-1], 'check': check, 'mode': 'manual', 'natural': 1,
                                       'operation_id': str(uuid4())}, owner)
-    assert payload(mcp)['crit'] == 'fumble' and payload(mcp)['total'] == 1 + modifier
+    assert payload(mcp)['dice'] == [1] and payload(mcp)['total'] == 1 + modifier
 
 
 def test_modifier_arithmetic_and_pinned_skill_table():
-    assert d20_total(20, 5) == {'natural': 20, 'modifier': 5, 'total': 25, 'crit': 'crit'}
-    assert d20_total(1, -1) == {'natural': 1, 'modifier': -1, 'total': 0, 'crit': 'fumble'}
-    assert d20_total(10, 0)['crit'] is None
+    # A check never crits (SRD 5.2.1): a natural 20 or 1 is just its total.
+    assert d20_total(20, 5) == {'natural': 20, 'modifier': 5, 'total': 25}
+    assert d20_total(1, -1) == {'natural': 1, 'modifier': -1, 'total': 0}
     assert len(SKILL_ABILITIES) == 18 and check_rules_digest() == CHECK_RULES_SHA256
     assert check_rules_digest({**SKILL_ABILITIES, 'stealth': 'wisdom'}) != CHECK_RULES_SHA256

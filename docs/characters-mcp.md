@@ -60,7 +60,9 @@ Les outils ne possèdent aucune politique d'autorisation alternative.
 - `list_notebook`, `read_group_notebook`, `get_notebook_entry`, `add_notebook_entry`, `record_notebook_entry`,
   `update_notebook_entry`, `delete_notebook_entry`, `save_notebook_draft`, `get_notebook_drafts` : carnet du joueur,
   privé par défaut, carnet de groupe, partage, recherche (voir `docs/notebook.md`).
-- `roll_check` : jet de d20 automatique ou saisi, modificateur ajouté par le serveur.
+- `roll_check` : jet de d20 automatique ou saisi, avec avantage ou désavantage (deux dés), modificateur
+  ajouté par le serveur ; `list_roll_options` : jets disponibles de la fiche, attaques d'arme et de sort comprises
+  (voir `docs/character-table-flow.md`).
 - `rest` : repos déclaré par le MJ (REST `/rest`) ; refusé au joueur.
 - `grant_item`, `transfer_item`, `approve_quest_gift` : octroi/confiscation,
   don immédiat/force/annulation auditée, approbation préalable d'un don `quest`.

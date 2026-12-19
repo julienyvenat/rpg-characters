@@ -8,7 +8,7 @@ it. Every write is idempotent by operation id and refuses a conflicting replay.
 from copy import deepcopy
 from datetime import datetime, timezone
 import secrets
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import Field, model_validator
@@ -72,13 +72,29 @@ class RollRequest(StrictModel):
     check: str = Field(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$')
     mode: Literal['auto', 'manual']
     natural: int | None = Field(default=None, ge=1, le=20)
+    # Advantage or disadvantage (CDC Jets en un clic, JU-4): two real dice are typed, the right one is kept.
+    roll_mode: Literal['normal', 'advantage', 'disadvantage'] = 'normal'
+    dice: list[Annotated[int, Field(ge=1, le=20)]] | None = Field(default=None, min_length=2, max_length=2)
 
     @model_validator(mode='after')
     def manual_result(self):
         _uuid(self.operation_id)
-        if (self.mode == 'manual') != (self.natural is not None):
-            raise ValueError('A manual roll needs the die result, an automatic one must not send it')
+        two = self.roll_mode != 'normal'
+        if self.mode == 'auto' and (self.natural is not None or self.dice is not None):
+            raise ValueError('An automatic roll must not send its dice')
+        if self.mode == 'manual' and (self.natural is None if not two else self.dice is None):
+            raise ValueError('A manual roll needs the die result, two dice with advantage or disadvantage')
+        if (two and self.natural is not None) or (not two and self.dice is not None):
+            raise ValueError('One die for a normal roll, two with advantage or disadvantage')
         return self
+
+    def digest_body(self):
+        # Receipts of normal rolls keep the hash they had before advantage existed.
+        body = self.model_dump()
+        for key, default in (('roll_mode', 'normal'), ('dice', None)):
+            if body[key] == default:
+                del body[key]
+        return body
 
 
 class Proposal(SQLModel, table=True):
@@ -126,9 +142,9 @@ class RollReceipt(SQLModel, table=True):
 
 
 def d20_total(natural, modifier):
-    """The modifier is always added by the server, whichever way the die was rolled."""
-    return {'natural': natural, 'modifier': modifier, 'total': natural + modifier,
-            'crit': {20: 'crit', 1: 'fumble'}.get(natural)}
+    """The modifier is always added by the server, whichever way the die was rolled. A check or a save never
+    crits (SRD 5.2.1, as rpg-rules resolves it)."""
+    return {'natural': natural, 'modifier': modifier, 'total': natural + modifier}
 
 
 class TableFlow:
@@ -276,7 +292,7 @@ class TableFlow:
     def roll(self, principal, character_id, value, request_id, *, randbelow=None):
         from .checks import check_bonus
         actor = principal.get('sub') if isinstance(principal, dict) else None
-        request_hash = self._digest({'kind': 'roll', 'character': character_id, **value.model_dump()})
+        request_hash = self._digest({'kind': 'roll', 'character': character_id, **value.digest_body()})
         with Session(self.engine) as session:
             character = session.get(Character, character_id)
             permission = self.permission(character, principal, request_id) if character else None
@@ -294,9 +310,15 @@ class TableFlow:
             bonus = check_bonus(character, self.combat_catalog(character), value.check)
             if bonus['bonus'] is None:
                 raise UnsupportedMechanics(bonus['unavailable'])
-            natural = value.natural if value.mode == 'manual' else (randbelow or secrets.randbelow)(20) + 1
+            count = 1 if value.roll_mode == 'normal' else 2
+            if value.mode == 'manual':
+                dice = value.dice or [value.natural]
+            else:
+                dice = [(randbelow or secrets.randbelow)(20) + 1 for _ in range(count)]
+            natural = min(dice) if value.roll_mode == 'disadvantage' else max(dice)
             result = {'id': 'roll/' + str(uuid4()), 'character_id': character_id, 'check': value.check,
-                      'mode': value.mode, 'die': 'd20', **d20_total(natural, bonus['bonus']),
+                      'mode': value.mode, 'roll_mode': value.roll_mode, 'dice': dice, 'die': 'd20',
+                      **d20_total(natural, bonus['bonus']),
                       'character_version': character.version, 'sources': bonus['sources'],
                       'license': bonus['license'], 'attribution': bonus['attribution']}
             session.add(RollReceipt(id=result['id'], character_id=character_id, actor_sub=actor,

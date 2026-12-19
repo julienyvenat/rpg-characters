@@ -794,12 +794,13 @@ def register_frontend(app, settings):
     async def roll(request: Request, ident: UUID):
         actor = principal(request)
         form = await form_data(request)
-        if set(form) - {'csrf_token', 'operation_id', 'check', 'mode', 'natural'}: return failure(request, 422, actor)
+        if set(form) - {'csrf_token', 'operation_id', 'check', 'mode', 'roll_mode', 'natural', 'natural_2'}: return failure(request, 422, actor)
         try:
-            mode = one(form, 'mode')
-            if mode not in ('auto', 'manual'): raise ValueError()
-            body = {'operation_id': one(form, 'operation_id'), 'check': one(form, 'check'), 'mode': mode}
-            if mode == 'manual': body['natural'] = int(one(form, 'natural'))
+            mode, roll_mode = one(form, 'mode'), one(form, 'roll_mode') if 'roll_mode' in form else 'normal'
+            if mode not in ('auto', 'manual') or roll_mode not in ('normal', 'advantage', 'disadvantage'): raise ValueError()
+            body = {'operation_id': one(form, 'operation_id'), 'check': one(form, 'check'), 'mode': mode, 'roll_mode': roll_mode}
+            if mode == 'manual' and roll_mode == 'normal': body['natural'] = int(one(form, 'natural'))
+            elif mode == 'manual': body['dice'] = [int(one(form, 'natural')), int(one(form, 'natural_2'))]
         except ValueError: return failure(request, 422, actor)
         status, result = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/rolls', body=body, form=form)
         if status != 201: return failure(request, status, actor)
