@@ -90,7 +90,8 @@ GET /api/v1/characters/{id}/roll-options?lang=fr
 Ce que la fiche lance en un geste, pour les boutons de la table (lecture
 complète : propriétaire ou MJ ; MCP `list_roll_options`) :
 
-- `checks[]` : `{check, bonus, unavailable}`, les mêmes que `check-bonuses` ;
+- `checks[]` : `{check, ability, bonus, unavailable}`, les mêmes que `check-bonuses`
+  (`ability` : caractéristique du test, `null` pour l'initiative) ;
 - `attacks[]`, `kind: "weapon"` pour chaque arme de l'inventaire : `id`
   (`weapon:<ref>[#instance]`), `ref`, `name` (libellé du catalogue dans la
   langue demandée), `equipped`, `weapon_type`, `ability`, `range`

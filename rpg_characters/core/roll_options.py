@@ -19,7 +19,7 @@ def roll_options(character, snapshot):
     rules, entities = catalog['mechanics']['rules'], catalog['mechanics']['entities']
     checks = check_bonuses(character, snapshot)['items']
     value = {'character_id': character.id, 'character_version': character.version,
-             'checks': [{key: check[key] for key in ('check', 'bonus', 'unavailable')} for check in checks],
+             'checks': [{key: check.get(key) for key in ('check', 'ability', 'bonus', 'unavailable')} for check in checks],
              'attacks': [], 'catalog': {key: catalog[key] for key in ('version', 'sha256')},
              'license': envelope['license'], 'attribution': envelope['attribution']}
     progression = character.data.get('progression')

@@ -38,6 +38,8 @@ def test_roll_options_list_checks_weapon_attacks_and_spell_attack(api):
     bonuses = client.get(path + '/check-bonuses', headers=headers(token)).json()['items']
     assert [(c['check'], c['bonus']) for c in options['checks']] == [(c['check'], c['bonus']) for c in bonuses]
     assert {'skill/perception', 'save/dexterity', 'ability/strength', 'initiative'} <= {c['check'] for c in options['checks']}
+    # The ability of a skill goes with it: the engine rolls Perception as a Wisdom check.
+    assert next(c for c in options['checks'] if c['check'] == 'skill/perception')['ability'] == 'wisdom'
     attacks = {attack['ref']: attack for attack in options['attacks']}
     # Starting weapons, plus a ranged one (Archery) and a finesse one.
     entities = snapshot['data']['mechanics']['entities']
