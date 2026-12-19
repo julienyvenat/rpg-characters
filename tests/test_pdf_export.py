@@ -82,6 +82,8 @@ def pdf_api(identity, tmp_path):
     app = create_app(settings, rules_transport=catalog, access_gateway=access, media_transport=httpx.MockTransport(media))
     with TestClient(app) as client:
         yield client, token, app, catalog.snapshot('en'), calls
+    # Nothing is kept on the server after the download (CDC § 7, sécurité).
+    assert not [path for path in settings.data_dir.rglob('*') if path.suffix == '.pdf']
 
 
 def level_ten_wizard(client, token, app, snapshot):

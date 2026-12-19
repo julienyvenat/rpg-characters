@@ -427,3 +427,14 @@ Lorsqu'une fiche privée rejoint une campagne, son association à un portrait
 Media privé est retirée atomiquement avec le rattachement : un asset sans
 campagne ne peut pas être lu sous la nouvelle campagne. Le propriétaire peut
 ensuite associer un portrait de campagne dont Media confirme la propriété.
+
+## Export PDF de la fiche (CDC Exports PDF, lot 0)
+
+`GET /api/v1/characters/{uuid}/pdf?lang=fr|en&ink=normal|light` (scope read, JWT ou cookie SSO) renvoie
+`application/pdf` en `Content-Disposition: attachment` (`<nom>-fiche.pdf`, `<nom>-fiche-encre-legere.pdf` en anglais
+`-sheet` / `-light-ink`), `Cache-Control: no-store`, `nosniff`. Mêmes droits que l'export JSON : propriétaire, MJ
+humain de la campagne ou service MJ ; un autre joueur de la campagne reçoit 403, un inconnu 404 ; `ink` inconnu : 422.
+Le portrait n'est intégré que comme sur la fiche : le sien pour le propriétaire, celui que Media révèle pour le MJ
+humain, aucun pour un service ; Media indisponible donne une fiche sans portrait, jamais une erreur. Le PDF est
+construit en mémoire et rien n'est écrit sur le serveur. Décision technique, gabarits et style :
+[`pdf-export.md`](pdf-export.md).
