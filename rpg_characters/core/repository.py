@@ -440,6 +440,19 @@ class CharacterRepository(StateHistory, TableFlow):
             text_only(character)
             return check_bonuses(character, self.combat_catalog(character))
 
+    def roll_options(self, principal, character_id, request_id, catalog=None):
+        """`catalog` reads the pinned catalogue in the caller's language, for weapon names."""
+        from .roll_options import roll_options
+        with Session(self.engine) as session:
+            character = session.get(Character, character_id)
+            permission = self.permission(character, principal, request_id) if character else None
+            if permission is None:
+                raise LookupError('Not found')
+            if permission != 'full':
+                raise PermissionError('Forbidden')
+            text_only(character)
+            return roll_options(character, (catalog or self.combat_catalog)(character))
+
     def archived_page(self, principal, request_id, *, limit, offset, universe_ref=None, campaign_ref=None):
         """The human owner's own tombstones, so one can be chosen for restore.
 

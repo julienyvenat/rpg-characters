@@ -61,10 +61,16 @@ POST /api/v1/characters/{id}/rolls
 
 `check` : `ability/<a>`, `save/<a>`, `skill/<compétence>`, `initiative`. `mode`
 `auto` : le serveur tire le d20 (`secrets`) ; `manual` : `natural` (1..20) est la
-face du vrai dé, obligatoire et interdite en mode auto. Le modificateur est celui
-de `check-bonus`, toujours ajouté par le serveur (jamais fourni par le client) ;
-s'il est indisponible, le jet est refusé (422). Réponse : `natural`, `modifier`,
-`total`, `crit` (`crit`/`fumble`/`null`), `mode`, version et sources. Lecture
+face du vrai dé, obligatoire et interdite en mode auto. `roll_mode`
+(`normal` par défaut, `advantage`, `disadvantage`, CDC Jets en un clic, JU-4) :
+avec avantage ou désavantage, le serveur tire deux d20 en mode auto, et le
+joueur tape les deux faces dans `dice` (exactement deux, 1..20) en mode manual,
+à la place de `natural` ; le plus haut ou le plus bas est gardé. Un dé impossible
+est refusé (422, JU-8). Le modificateur est celui de `check-bonus`, toujours
+ajouté par le serveur (jamais fourni par le client) ; s'il est indisponible, le
+jet est refusé (422). Réponse : `dice`, `natural` (dé gardé), `modifier`,
+`total`, `mode`, `roll_mode`, version et sources. Un test ou une sauvegarde n'a
+pas de critique (SRD 5.2.1, comme dans rpg-rules) : plus de champ `crit`. Lecture
 complète requise (propriétaire ou MJ). Un même `operation_id` restitue le même
 jet sans relancer ; une requête différente donne 409. MCP : `roll_check`.
 
@@ -74,6 +80,40 @@ Compétences : table SRD 5.2.1 compétence→caractéristique (`SKILL_ABILITIES`
 viennent de la progression, Touche-à-tout (barde) et les ordres Thaumaturge /
 Magicien du catalogue épinglé ; états et dons non modélisés rendent le
 modificateur indisponible, comme pour les autres checks.
+
+## Jets disponibles de la fiche (CDC Jets en un clic, lot 1, JU-1)
+
+```http
+GET /api/v1/characters/{id}/roll-options?lang=fr
+```
+
+Ce que la fiche lance en un geste, pour les boutons de la table (lecture
+complète : propriétaire ou MJ ; MCP `list_roll_options`) :
+
+- `checks[]` : `{check, ability, bonus, unavailable}`, les mêmes que `check-bonuses`
+  (`ability` : caractéristique du test, `null` pour l'initiative) ;
+- `attacks[]`, `kind: "weapon"` pour chaque arme de l'inventaire : `id`
+  (`weapon:<ref>[#instance]`), `ref`, `name` (libellé du catalogue dans la
+  langue demandée), `equipped`, `weapon_type`, `ability`, `range`
+  (`{normal, long}` d'une arme à distance ou de lancer, sinon `null`),
+  `attack_bonus` et `damage` (`[{dice, bonus, damage_type}]`). Le bonus part du
+  test de caractéristique (`check-bonus`, donc épuisement et effets non
+  modélisés compris) : Force, Dextérité pour une arme à distance, la meilleure
+  des deux pour une arme de finesse ; plus la maîtrise si la catégorie d'arme
+  est dans `weapon_proficiencies` de la classe de départ, plus
+  `ranged_weapon_attack_bonus` d'un style de combat (Archerie) pour une arme à
+  distance. Les dégâts ajoutent le modificateur de la caractéristique. Un personnage
+  multiclassé reçoit `unavailable: unsupported_multiclass_weapon_training` (maîtrises
+  d'arme du multiclassage non modélisées) ;
+- `attacks[]`, `kind: "spell"` pour chaque classe d'incanteur
+  (`rules.spellcasting.class_ability`) : `id` (`spell_attack:<classe>`),
+  `class`, `ability`, `attack_bonus` (`attack_base` + maîtrise + test de la
+  caractéristique).
+
+Tout vient du catalogue épinglé ; un effet non modélisé rend `attack_bonus`
+`null` avec sa raison dans `unavailable`. La table envoie `attack_bonus` à
+rpg-rules comme `modifier` du lanceur, et `damage` tel quel : le moteur résout
+le jet (avantage, critiques, dégâts).
 
 Le mode de dés choisi dans l'interface est mémorisé par appareil (FP-9, cookie
 `characters_dice_mode`). Les jets de session publiés à toute la table restent

@@ -111,6 +111,13 @@ def test_two_dice_modes_and_mode_is_remembered(game_api):
     assert '<strong data-field="total">%d</strong>' % (15 + bonus) in result.text
     assert DICE_COOKIE + '=manual' in result.headers['set-cookie']
     assert post(client, form['action'], {**form['values'], 'natural': ['25']}).status_code == 422
+    # Advantage with real dice (CDC Jets en un clic, JU-4): both faces typed, the highest kept.
+    form = next(f for f in Forms(client.get(web + '/roll?check=skill/' + skill + '&lang=fr').text).forms
+                if f['action'].startswith(web + '/roll'))
+    assert form['values']['roll_mode'] == ['normal']
+    advantage = post(client, form['action'], {**form['values'], 'roll_mode': ['advantage'], 'natural': ['4'], 'natural_2': ['17']})
+    assert advantage.status_code == 200 and '<strong data-field="total">%d</strong>' % (17 + bonus) in advantage.text
+    assert 'Avantage · 4, 17' in advantage.text
     assert post(client, form['action'], {**form['values'], 'natural': ['15'], 'modifier': ['99']}).status_code == 422
 
 
