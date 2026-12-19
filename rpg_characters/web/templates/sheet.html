@@ -4,6 +4,7 @@
 {% set full_sheet = character.get('owner_sub') and (owner or (character.campaign_ref and actor.campaigns.get(character.campaign_ref) == 'gm')) %}
 {% include 'character_nav.html' %}
 <div class="heading"><h2 class="tab-title">{{ t.stats }}</h2><button class="no-print secondary" type="button" data-print>{{ t.print }}</button></div>
+{% if full_sheet %}<p class="pdf-export no-print"><a class="da-button da-primary" href="/api/v1/characters/{{ ident }}/pdf?lang={{ lang }}" download hx-boost="false">{{ t.export_pdf }}</a> <a class="da-button" href="/api/v1/characters/{{ ident }}/pdf?lang={{ lang }}&amp;ink=light" download hx-boost="false">{{ t.export_pdf_light }}</a></p>{% endif %}
 {% if not character.get('owner_sub') %}<p class="muted">{{ t.public }}</p><p>{{ character.description_public }}</p><dl><dt>{{ t.level }}</dt><dd>{{ character.level }}</dd><dt>{{ t.class }}</dt><dd>{{ label(character.class_ref, labels) }}</dd><dt>{{ t.species }}</dt><dd>{{ label(character.species_ref, labels) }}</dd></dl>
 {% else %}
 {% set data = character.data %}{% set derived = character.derived %}{% set state = character.state %}{% set origin = data.get('creation', data) %}{% set by_check = stats.by_check %}
