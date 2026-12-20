@@ -410,3 +410,49 @@ def test_only_the_table_service_with_characters_state_may_relay(carnet):
     forged = {'Authorization': 'Bearer ' + token(sub='user/carol', scope=['characters:read'],
                                                  campaigns={CAMPAIGN: 'player'}, relayed_by='service/table')}
     assert client.get(book(alice), headers=forged).status_code == 403
+
+
+PIN = {'map': 'codex:map/mappemonde', 'x': 0.42, 'y': 0.18}
+
+
+def test_map_pin_goes_into_the_notebook_private_then_shared(carnet):
+    """CDC Carte du monde MO-14, MO-15 (CJ-5) : une épingle posée sur une carte est une entrée « lieu » du carnet, avec sa
+    position ; privée par défaut (invisible des autres joueurs, du MJ et du MJ IA), partagée elle rejoint le carnet de
+    groupe. `map` filtre les épingles d'une carte."""
+    client, token, access, (alice, carol), _ = carnet
+    as_alice = relay(token, 'user/alice')
+    dragon = write(client, as_alice, alice, kind='place', title='Rumeur de dragon', content='Vers les pics', pin=PIN)
+    assert dragon['pin'] == PIN and dragon['visibility'] == 'private'
+    write(client, as_alice, alice, kind='place', title='Taverne sympa', pin=PIN | {'map': 'codex:map/royaume'})
+    write(client, as_alice, alice, title='Sans épingle')
+    assert titles(read(client, as_alice, book(alice), map=PIN['map'])) == ['Rumeur de dragon']
+    assert len(read(client, as_alice, book(alice))['items']) == 3
+    # Privée : ni Carol, ni le MJ, ni le MJ IA ne la voient, sur aucune route.
+    for who in (relay(token, 'user/carol'), player(token, 'user/carol'), gm(token), agent(token)):
+        read(client, who, entry_path(dragon['id']), 404)
+        assert 'dragon' not in json.dumps(read(client, who, GROUP, map=PIN['map']), ensure_ascii=False)
+    assert read(client, player(token, 'user/carol'), book(carol), map=PIN['map'])['items'] == []
+    # Partagée avec le groupe : visible du groupe, avec sa position.
+    shared = client.patch(entry_path(dragon['id']), headers=as_alice, json={'expected_version': 1, 'visibility': 'group'})
+    assert shared.status_code == 200, shared.text
+    seen = read(client, relay(token, 'user/carol'), GROUP, map=PIN['map'])['items']
+    assert [(e['title'], e['pin'], e['mine']) for e in seen] == [('Rumeur de dragon', PIN, False)]
+    assert read(client, relay(token, 'user/carol'), GROUP, map='codex:map/royaume')['items'] == []
+    mcp = payload(tool(client, 'read_group_notebook', {'campaign': 'first', 'map': PIN['map']}, agent(token)))
+    assert [e['pin'] for e in mcp['items']] == [PIN]
+
+
+def test_map_pin_is_validated(carnet):
+    client, token, access, (alice, carol), _ = carnet
+    as_alice = relay(token, 'user/alice')
+    for pin in (PIN | {'x': 1.5}, PIN | {'y': -0.1}, PIN | {'map': 'map/mappemonde'}, PIN | {'map': 'codex:npc/brann'},
+                {'map': PIN['map'], 'x': 0.5}, PIN | {'extra': 1}):
+        write(client, as_alice, alice, 422, kind='place', title='X', pin=pin)
+    write(client, as_alice, alice, 422, kind='note', title='Épingle hors lieu', pin=PIN)
+    read(client, as_alice, book(alice), 422, map='map/mappemonde')
+    # Une entrée épinglée reste un lieu.
+    pinned = write(client, as_alice, alice, kind='place', title='Gué', pin=PIN)
+    assert client.patch(entry_path(pinned['id']), headers=as_alice, json={'expected_version': 1, 'kind': 'note'}).status_code == 422
+    assert client.patch(entry_path(pinned['id']), headers=as_alice, json={'expected_version': 1, 'title': 'Gué sûr'}).status_code == 200
+    # Le MJ ne remet pas un document épinglé.
+    write(client, relay(token, 'user/bob'), alice, 422, kind='document', title='Lettre', pin=PIN)

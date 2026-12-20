@@ -30,6 +30,9 @@ TOOLS = {'service_info', 'get_rules_context', 'apply_rules_effects', 'list_syste
          'update_notebook_entry', 'delete_notebook_entry', 'save_notebook_draft', 'get_notebook_drafts'}
 
 CampaignSlug = Annotated[str, Field(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)]
+MapRef = Annotated[str | None, Field(max_length=200, description='Épingles d’une carte seulement (codex:map/<slug>).')]
+PinArg = Annotated[dict | None, Field(description='Épingle de carte d’une entrée « place » : '
+                                                  '{map: codex:map/<slug>, x, y} en fractions 0..1.')]
 
 
 def envelope(code, request_id, lang='en'):
@@ -444,41 +447,46 @@ def create_mcp(app, *, transport='http'):
         return await bridge.invoke(ctx, 'list_character_notes', 'GET', '/api/v1/characters/' + str(ident) + '/notes',
                                    params={'limit': limit, 'offset': offset}, lang=lang)
 
-    def notebook_query(q, kind, limit, offset):
-        return {'limit': limit, 'offset': offset, **({'q': q} if q else {}), **({'kind': kind} if kind else {})}
+    def notebook_query(q, kind, limit, offset, pin_map=None):
+        return {'limit': limit, 'offset': offset, **({'q': q} if q else {}), **({'kind': kind} if kind else {}),
+                **({'map': pin_map} if pin_map else {})}
 
-    @server.tool(description="Carnet du joueur (joueur propriétaire seulement, characters:read) : ses entrées et celles qu'un autre joueur lui a partagées. q cherche des mots sans casse ni accents ; kind filtre (note, npc, place, quest, item, document). MJ et MJ IA : not_found, ils ne lisent pas les carnets privés.")
+
+    @server.tool(description="Carnet du joueur (joueur propriétaire seulement, characters:read) : ses entrées et celles qu'un autre joueur lui a partagées. q cherche des mots sans casse ni accents ; kind filtre (note, npc, place, quest, item, document) ; map garde les épingles d'une carte. MJ et MJ IA : not_found, ils ne lisent pas les carnets privés.")
     async def list_notebook(ident: UUID, ctx: Context, q: Annotated[str, Field(max_length=200)] = '',
                             kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] | None = None,
+                            map: MapRef = None,
                             limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
                             offset: Annotated[int, Field(strict=True, ge=0)] = 0,
                             lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'list_notebook', 'GET', '/api/v1/characters/' + str(ident) + '/notebook',
-                                   params=notebook_query(q, kind, limit, offset), lang=lang)
+                                   params=notebook_query(q, kind, limit, offset, map), lang=lang)
 
-    @server.tool(description="Carnet de groupe d'une campagne (joueur, MJ ou MJ IA de la campagne, characters:read) : seulement les entrées partagées avec le groupe, jamais une entrée privée. campaign = identifiant sans le préfixe campaign/. q et kind comme list_notebook.")
+    @server.tool(description="Carnet de groupe d'une campagne (joueur, MJ ou MJ IA de la campagne, characters:read) : seulement les entrées partagées avec le groupe, jamais une entrée privée. campaign = identifiant sans le préfixe campaign/. q, kind et map comme list_notebook.")
     async def read_group_notebook(campaign: CampaignSlug, ctx: Context, q: Annotated[str, Field(max_length=200)] = '',
                                   kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] | None = None,
+                                  map: MapRef = None,
                                   limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
                                   offset: Annotated[int, Field(strict=True, ge=0)] = 0,
                                   lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'read_group_notebook', 'GET', '/api/v1/campaigns/' + campaign + '/notebook',
-                                   params=notebook_query(q, kind, limit, offset), lang=lang)
+                                   params=notebook_query(q, kind, limit, offset, map), lang=lang)
 
     @server.tool(description="Lire une entrée de carnet (entry = uuid sans le préfixe notebook-entry/) : son joueur, le groupe si elle lui est partagée, le joueur avec qui elle est partagée ; sinon not_found.")
     async def get_notebook_entry(entry: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_notebook_entry', 'GET', '/api/v1/notebook/' + str(entry), lang=lang)
 
-    @server.tool(description="Écrire dans un carnet (characters:write, operation_id UUID idempotent). Joueur propriétaire : une note (kind note, npc, place, quest, item, document), visibility private (défaut), group (carnet de groupe) ou player (shared_with = character/<uuid> d'un autre joueur de la campagne). MJ humain ou MJ IA : remettre un document (kind=document, private) ; la réponse est un simple reçu. from_draft=true efface la note en cours (save_notebook_draft).")
+    @server.tool(description="Écrire dans un carnet (characters:write, operation_id UUID idempotent). Joueur propriétaire : une note (kind note, npc, place, quest, item, document), visibility private (défaut), group (carnet de groupe) ou player (shared_with = character/<uuid> d'un autre joueur de la campagne). MJ humain ou MJ IA : remettre un document (kind=document, private) ; la réponse est un simple reçu. from_draft=true efface la note en cours (save_notebook_draft). pin = épingle posée sur une carte (kind=place).")
     async def add_notebook_entry(ident: UUID, operation_id: UUID, title: str, ctx: Context, content: str = '',
                                  kind: Literal['note', 'npc', 'place', 'quest', 'item', 'document'] = 'note',
                                  visibility: Literal['private', 'group', 'player'] = 'private',
-                                 shared_with: str | None = None, codex_ref: str | None = None,
+                                 shared_with: str | None = None, codex_ref: str | None = None, pin: PinArg = None,
                                  from_draft: bool = False, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         body = {'operation_id': str(operation_id), 'kind': kind, 'title': title, 'content': content,
                 'visibility': visibility, 'from_draft': from_draft}
         if shared_with is not None: body['shared_with'] = shared_with
         if codex_ref is not None: body['codex_ref'] = codex_ref
+        if pin is not None: body['pin'] = pin
         return await bridge.invoke(ctx, 'add_notebook_entry', 'POST', '/api/v1/characters/' + str(ident) + '/notebook',
                                    body=body, lang=lang)
 

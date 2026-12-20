@@ -9,7 +9,7 @@ from fastapi import Depends, HTTPException, Query, Request, Response
 from rpg_characters.api import pdf_export
 from rpg_characters.api.party_inventory import CAMPAIGN
 from rpg_characters.core.auth import read_principal
-from rpg_characters.core.notebook import AutomaticEntry, Draft, EntryChange, Kind, NewEntry, Notebook
+from rpg_characters.core.notebook import MAP, AutomaticEntry, Draft, EntryChange, Kind, NewEntry, Notebook
 from rpg_characters.core.observability import bind
 from rpg_characters.core.pdf.document import theme
 from rpg_characters.core.pdf.notebook import render_notebook
@@ -51,12 +51,13 @@ def register_notebook(app, repository, *, mutation):
     @app.get('/api/v1/characters/{ident}/notebook',
              description='Carnet du joueur (CJ-1, CJ-6, CJ-10) : ses entrées et celles qu’un autre joueur lui a '
                          'partagées. Joueur propriétaire seulement : MJ, MJ IA et autres joueurs reçoivent 404. '
-                         'q : mots cherchés (sans casse ni accents) ; kind : filtre par type.')
+                         'q : mots cherchés (sans casse ni accents) ; kind : filtre par type ; map : épingles '
+                         'd’une carte (codex:map/<slug>).')
     def personal(request: Request, ident: UUID, q: str | None = Query(None, max_length=200), kind: Kind | None = None,
-                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                 pin_map: str | None = Query(None, alias='map', pattern=MAP, max_length=200), limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                  lang: Literal['en', 'fr'] = 'en', principal=Depends(reader)):
         return notebook.personal(principal, character(ident), request.state.request_id, q=q, kind=kind,
-                                 limit=limit, offset=offset)
+                                 pin_map=pin_map, limit=limit, offset=offset)
 
     @app.get('/api/v1/characters/{ident}/notebook/pdf',
              description='CDC Exports PDF, lot 1 (PDF-3, PDF-4) : le carnet du joueur en PDF, construit en mémoire et '
@@ -109,12 +110,13 @@ def register_notebook(app, repository, *, mutation):
 
     @app.get('/api/v1/campaigns/{campaign}/notebook',
              description='Carnet de groupe (CJ-7, CJ-12) : entrées partagées avec le groupe, lisibles des joueurs, '
-                         'du MJ et du MJ IA de la campagne ; jamais une entrée privée.')
+                         'du MJ et du MJ IA de la campagne ; jamais une entrée privée. q, kind, map comme le carnet.')
     def group(request: Request, campaign: str = CAMPAIGN, q: str | None = Query(None, max_length=200),
-              kind: Kind | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+              kind: Kind | None = None, pin_map: str | None = Query(None, alias='map', pattern=MAP, max_length=200),
+              limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
               lang: Literal['en', 'fr'] = 'en', principal=Depends(reader)):
         return notebook.group(principal, 'campaign/' + campaign, request.state.request_id, q=q, kind=kind,
-                              limit=limit, offset=offset)
+                              pin_map=pin_map, limit=limit, offset=offset)
 
     @app.get('/api/v1/notebook/{entry}', description='Lire une entrée : son joueur, le groupe si elle est partagée '
                                                      'avec lui, le joueur avec qui elle est partagée ; sinon 404.')

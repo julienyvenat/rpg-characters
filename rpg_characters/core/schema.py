@@ -89,3 +89,19 @@ def optional_character_archive(engine):
         columns = {column['name'] for column in inspect(connection).get_columns('character')}
         if 'archived_at' not in columns:
             connection.exec_driver_sql('ALTER TABLE character ADD COLUMN archived_at DATETIME')
+
+
+def notebook_pin(engine):
+    """Épingle de carte des entrées du carnet (CDC Carte du monde, lot 4) sur une base créée avant elle (SQLite, PostgreSQL) :
+    trois colonnes nullables, sans valeur par défaut."""
+    if engine.dialect.name not in ('postgresql', 'sqlite'):
+        return
+    with engine.begin() as connection:
+        if engine.dialect.name == 'postgresql':
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+        columns = {column['name'] for column in inspect(connection).get_columns('notebookentry')}
+        for name, kind in (('pin_map', 'VARCHAR'), ('pin_x', 'FLOAT'), ('pin_y', 'FLOAT')):
+            if name not in columns:
+                connection.exec_driver_sql(f'ALTER TABLE notebookentry ADD COLUMN {name} {kind}')
+        if 'pin_map' not in columns:
+            connection.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_notebookentry_pin_map ON notebookentry (pin_map)')
