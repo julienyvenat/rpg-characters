@@ -254,6 +254,18 @@ class Notebook:
             return {'character_id': character_id, 'campaign_ref': character.campaign_ref,
                     **self.page(items, limit, offset)}
 
+    def export(self, principal, character_id, request_id):
+        """Tout le carnet du joueur pour son export PDF (PDF-3, PDF-4) : la lecture de `personal`, sans pagination.
+        Un appelant qui n'est pas le joueur propriétaire reçoit 403 (404 si le personnage n'existe pas)."""
+        with Session(self.engine) as session:
+            character = self._character(session, character_id)
+            name = character.name
+        try:
+            book = self.personal(principal, character_id, request_id, limit=10 ** 6)
+        except LookupError:
+            raise PermissionError('Forbidden') from None
+        return {'character_name': name, **book}
+
     def group(self, principal, campaign_ref, request_id, *, q=None, kind=None, limit=50, offset=0):
         """Carnet de groupe (CJ-7, CJ-12) : seulement les entrées partagées avec le groupe ; la requête ne lit
         aucune autre visibilité, si bien qu'aucune entrée privée ne peut en sortir."""

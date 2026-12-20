@@ -4,12 +4,16 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request, Response
 
+from rpg_characters.api import pdf_export
 from rpg_characters.api.party_inventory import CAMPAIGN
 from rpg_characters.core.auth import read_principal
 from rpg_characters.core.notebook import AutomaticEntry, Draft, EntryChange, Kind, NewEntry, Notebook
 from rpg_characters.core.observability import bind
+from rpg_characters.core.pdf.document import theme
+from rpg_characters.core.pdf.notebook import render_notebook
+from rpg_characters.core.pdf.style import universe_style
 
 ENTRY = 'notebook-entry/'
 ACTING = re.compile(r'user/[A-Za-z0-9_-]{1,64}')
@@ -53,6 +57,20 @@ def register_notebook(app, repository, *, mutation):
                  lang: Literal['en', 'fr'] = 'en', principal=Depends(reader)):
         return notebook.personal(principal, character(ident), request.state.request_id, q=q, kind=kind,
                                  limit=limit, offset=offset)
+
+    @app.get('/api/v1/characters/{ident}/notebook/pdf',
+             description='CDC Exports PDF, lot 1 (PDF-3, PDF-4) : le carnet du joueur en PDF, construit en mémoire et '
+                         'jamais conservé. Joueur propriétaire seulement (403 sinon) : une note privée n’apparaît que '
+                         'dans son propre export. ink : normal ou light (encre légère).')
+    def pdf(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
+            ink: Literal['normal', 'light'] = 'normal', principal=Depends(reader)):
+        book = notebook.export(principal, character(ident), request.state.request_id)
+        model = pdf_export.notebook_model(book, lang=lang)
+        content = render_notebook(model, theme(universe_style(None), ink))
+        return Response(content, media_type='application/pdf', headers={
+            'Content-Disposition': 'attachment; filename="' + pdf_export.filename(book['character_name'], lang, ink,
+                                                                                   'notebook') + '"',
+            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @app.post('/api/v1/characters/{ident}/notebook', status_code=201,
               description='Joueur : écrire une entrée dans son carnet (privée par défaut, ou partagée avec le groupe '

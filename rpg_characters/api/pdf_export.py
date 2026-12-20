@@ -67,12 +67,48 @@ def tool_label(ref, labels):
     return label(base, labels) + (' (' + words(variant).lower() + ')' if variant else '')
 
 
-def filename(name, lang, ink):
-    """ASCII file name for Content-Disposition: `ysolde-brumecendre-fiche[-encre-legere].pdf`."""
+NOTEBOOK_TEXT = {
+    'en': {'lang': 'en', 'title': 'Notebook', 'file': 'notebook', 'empty': 'The notebook is empty.',
+           'note': 'Notes', 'npc': 'People', 'place': 'Places', 'quest': 'Quests', 'item': 'Items',
+           'document': 'Documents', 'gm': 'Handed over by the GM', 'automatic': 'Added automatically',
+           'shared': 'Shared with another player', 'private': 'Private', 'group': 'Shared with the group',
+           'player': 'Shared with one player', 'untitled': 'Untitled', 'updated': 'Updated', 'count': 'entries'},
+    'fr': {'lang': 'fr', 'title': 'Carnet', 'file': 'carnet', 'empty': 'Le carnet est vide.',
+           'note': 'Notes', 'npc': 'Personnages', 'place': 'Lieux', 'quest': 'Quêtes', 'item': 'Objets',
+           'document': 'Documents', 'gm': 'Remis par le MJ', 'automatic': 'Ajouté automatiquement',
+           'shared': 'Partagé par un autre joueur', 'private': 'Privé', 'group': 'Partagé avec le groupe',
+           'player': 'Partagé avec un joueur', 'untitled': 'Sans titre', 'updated': 'Mis à jour', 'count': 'entrées'},
+}
+KIND_ORDER = ('note', 'npc', 'place', 'quest', 'item', 'document')
+
+
+def notebook_model(book, *, lang):
+    """The player's whole notebook as translated sections for `core.pdf.notebook.render_notebook`. `book` is what
+    `Notebook.export` read for this player: the model adds nothing and filters nothing, so the PDF never shows
+    more than the notebook screen. Oldest entry first inside a section, so a story reads in order."""
+    t = NOTEBOOK_TEXT[lang]
+    sections = []
+    for kind in KIND_ORDER:
+        entries = sorted((item for item in book['items'] if item['kind'] == kind), key=lambda item: item['created_at'])
+        if entries:
+            sections.append({'title': t[kind], 'entries': [{
+                'title': item['title'] or t['untitled'], 'content': item['content'],
+                'meta': ' · '.join((t['shared'] if not item['mine'] else t['private'] if item['visibility'] == 'private'
+                                    else t[item['visibility']],
+                                    *([t['gm']] if item['source'] == 'gm' else [t['automatic']] if item['source'] == 'automatic' else []),
+                                    t['updated'] + ' ' + item['updated_at'][:10]))} for item in entries]})
+    name = book['character_name']
+    return {'lang': lang, 't': t, 'name': name, 'sections': sections, 'total': len(book['items']),
+            'footer': ' · '.join((name, 'JDR 4.0'))}
+
+
+def filename(name, lang, ink, document='sheet'):
+    """ASCII file name for Content-Disposition: `ysolde-brumecendre-fiche[-encre-legere].pdf` (`-carnet` for the
+    notebook)."""
     ascii_name = unicodedata.normalize('NFKD', name or '').encode('ascii', 'ignore').decode()
     t = TEXT[lang]
     slug = re.sub(r'[^a-z0-9]+', '-', ascii_name.lower()).strip('-')[:60] or t['unnamed']
-    return slug + '-' + t['file'] + ('-' + t['file_light'] if ink == 'light' else '') + '.pdf'
+    return slug + '-' + (NOTEBOOK_TEXT[lang] if document == 'notebook' else t)['file'] + ('-' + t['file_light'] if ink == 'light' else '') + '.pdf'
 
 
 def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, attribution):
