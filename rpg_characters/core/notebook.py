@@ -375,6 +375,8 @@ class Notebook:
             if entry.source != 'player' and {'kind', 'title', 'content'} & set(values):
                 # Document du MJ, entrée automatique : le joueur les partage ou les supprime, sans les réécrire.
                 raise PermissionError('Forbidden')
+            if values.get('kind', 'place') != 'place' and entry.pin_map is not None:
+                raise ValueError('A map pin is a place entry')  # l'épingle reste sur un lieu : la supprimer d'abord
             if body.visibility is not None:
                 # Reprendre ou partager avec le groupe reste possible même si le personnage a quitté la campagne.
                 values['shared_with'] = body.shared_with

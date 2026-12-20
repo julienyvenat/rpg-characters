@@ -450,5 +450,9 @@ def test_map_pin_is_validated(carnet):
         write(client, as_alice, alice, 422, kind='place', title='X', pin=pin)
     write(client, as_alice, alice, 422, kind='note', title='Épingle hors lieu', pin=PIN)
     read(client, as_alice, book(alice), 422, map='map/mappemonde')
+    # Une entrée épinglée reste un lieu.
+    pinned = write(client, as_alice, alice, kind='place', title='Gué', pin=PIN)
+    assert client.patch(entry_path(pinned['id']), headers=as_alice, json={'expected_version': 1, 'kind': 'note'}).status_code == 422
+    assert client.patch(entry_path(pinned['id']), headers=as_alice, json={'expected_version': 1, 'title': 'Gué sûr'}).status_code == 200
     # Le MJ ne remet pas un document épinglé.
     write(client, relay(token, 'user/bob'), alice, 422, kind='document', title='Lettre', pin=PIN)
