@@ -20,9 +20,11 @@ from sqlmodel import SQLModel, Field as SQLField, Session, select
 from .character import Character, StrictModel
 from .experience import digest
 from .history import VersionConflict
+from .schema import notebook_pin
 
 CHARACTER = r'^character/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 CODEX = r'^codex:[a-z_]+/[a-z0-9]+(?:[-_][a-z0-9]+)*(?:#[a-z0-9]+(?:[-_][a-z0-9]+)*)?$'
+MAP = r'^codex:map/[a-z0-9]+(?:[-_][a-z0-9]+)*$'
 KINDS = ('note', 'npc', 'place', 'quest', 'item', 'document')
 Kind = Literal['note', 'npc', 'place', 'quest', 'item', 'document']
 Visibility = Literal['private', 'group', 'player']
@@ -58,6 +60,11 @@ class NotebookEntry(SQLModel, table=True):
     # Clé d'idempotence d'une entrée automatique (sa référence codex, par personnage et par campagne) ; nulle sinon,
     # donc jamais en collision.
     auto_key: str | None = None
+    # Épingle posée sur une carte du codex (CDC Carte du monde MO-14, CJ-5) : la carte et la position en fractions de
+    # l'image ; nulles pour une entrée sans épingle.
+    pin_map: str | None = SQLField(default=None, index=True)
+    pin_x: float | None = None
+    pin_y: float | None = None
     operation_id: str | None = None
     request_sha256: str | None = None
     version: int = 1
@@ -77,6 +84,12 @@ class NotebookDraft(SQLModel, table=True):
     updated_at: datetime = SQLField(default_factory=now)
 
 
+class Pin(StrictModel):
+    map: str = Field(pattern=MAP, max_length=200)
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+
+
 class Sharing(StrictModel):
     visibility: Visibility = 'private'
     shared_with: str | None = Field(default=None, pattern=CHARACTER)
@@ -94,6 +107,7 @@ class NewEntry(Sharing):
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(default='', max_length=20_000)
     codex_ref: str | None = Field(default=None, pattern=CODEX, max_length=200)
+    pin: Pin | None = None  # épingle d'une carte : entrée de type « lieu » seulement
     # La note vient de la note en cours : son brouillon est effacé (une note écrite ailleurs ne l'efface pas).
     from_draft: bool = False
 
@@ -101,6 +115,8 @@ class NewEntry(Sharing):
     def canonical(self):
         if str(UUID(self.operation_id)) != self.operation_id:
             raise ValueError('Invalid operation')
+        if self.pin is not None and self.kind != 'place':
+            raise ValueError('A map pin is a place entry')
         return self
 
 
@@ -143,6 +159,7 @@ class Notebook:
         # Un seul processus : les écritures sont sérialisées et la version est comparée dans l'UPDATE.
         self.lock = Lock()
         SQLModel.metadata.create_all(engine, tables=[NotebookEntry.__table__, NotebookDraft.__table__])
+        notebook_pin(engine)
 
     # ---- rôles ----
     def _role(self, principal, campaign_ref, request_id, scope):
@@ -218,6 +235,8 @@ class Notebook:
                  'source': entry.source, 'visibility': entry.visibility, 'version': entry.version,
                  'mine': entry.owner_sub == principal['sub'],
                  'created_at': entry.created_at.isoformat(), 'updated_at': entry.updated_at.isoformat()}
+        if entry.pin_map is not None:
+            value['pin'] = {'map': entry.pin_map, 'x': entry.pin_x, 'y': entry.pin_y}
         if entry.owner_sub == principal['sub']:
             value['shared_with'] = entry.shared_with
         return value
@@ -229,9 +248,10 @@ class Notebook:
                 'codex_ref': entry.codex_ref, 'version': entry.version, 'created_at': entry.created_at.isoformat()}
 
     @staticmethod
-    def search(entries, q, kind):
+    def search(entries, q, kind, pin_map=None):
         words = fold(q or '').split()
         return [entry for entry in entries if (kind is None or entry.kind == kind)
+                and (pin_map is None or entry.pin_map == pin_map)
                 and all(word in fold(entry.title + '\n' + entry.content) for word in words)]
 
     @staticmethod
@@ -239,7 +259,7 @@ class Notebook:
         return {'items': items[offset:offset + limit], 'total': len(items), 'limit': limit, 'offset': offset}
 
     # ---- lectures ----
-    def personal(self, principal, character_id, request_id, *, q=None, kind=None, limit=50, offset=0):
+    def personal(self, principal, character_id, request_id, *, q=None, kind=None, pin_map=None, limit=50, offset=0):
         """Carnet d'un joueur : ses entrées (privées ou partagées) et celles qu'un autre joueur lui a partagées."""
         with Session(self.engine) as session:
             character = self._owner(session, principal, character_id, request_id, 'characters:read')
@@ -250,7 +270,7 @@ class Notebook:
                 | ((NotebookEntry.visibility == 'player') & (NotebookEntry.shared_with == character_id)
                    & (NotebookEntry.shared_with_sub == principal['sub'])))
                 .order_by(NotebookEntry.updated_at.desc(), NotebookEntry.id)).all()
-            items = [self.view(entry, principal) for entry in self.search(rows, q, kind)]
+            items = [self.view(entry, principal) for entry in self.search(rows, q, kind, pin_map)]
             return {'character_id': character_id, 'campaign_ref': character.campaign_ref,
                     **self.page(items, limit, offset)}
 
@@ -266,7 +286,7 @@ class Notebook:
             raise PermissionError('Forbidden') from None
         return {'character_name': name, **book}
 
-    def group(self, principal, campaign_ref, request_id, *, q=None, kind=None, limit=50, offset=0):
+    def group(self, principal, campaign_ref, request_id, *, q=None, kind=None, pin_map=None, limit=50, offset=0):
         """Carnet de groupe (CJ-7, CJ-12) : seulement les entrées partagées avec le groupe ; la requête ne lit
         aucune autre visibilité, si bien qu'aucune entrée privée ne peut en sortir."""
         self._role(principal, campaign_ref, request_id, 'characters:read')
@@ -275,7 +295,7 @@ class Notebook:
                 NotebookEntry.campaign_ref == campaign_ref, NotebookEntry.visibility == 'group',
                 NotebookEntry.character_id.in_(self._in_campaign(campaign_ref)))  # type: ignore[attr-defined]
                                 .order_by(NotebookEntry.updated_at.desc(), NotebookEntry.id)).all()
-            items = [self.view(entry, principal) for entry in self.search(rows, q, kind)]
+            items = [self.view(entry, principal) for entry in self.search(rows, q, kind, pin_map)]
             return {'campaign_ref': campaign_ref, **self.page(items, limit, offset)}
 
     def entry(self, principal, entry_id, request_id):
@@ -310,6 +330,8 @@ class Notebook:
                                   content=body.content, codex_ref=body.codex_ref, source=source,
                                   visibility=body.visibility, shared_with=body.shared_with,
                                   shared_with_sub=self._share_target(session, character, body.shared_with),
+                                  pin_map=body.pin.map if body.pin else None, pin_x=body.pin.x if body.pin else None,
+                                  pin_y=body.pin.y if body.pin else None,
                                   operation_id=body.operation_id, request_sha256=sha)
             session.add(entry)
             if source == 'player' and body.from_draft:

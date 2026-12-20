@@ -87,13 +87,23 @@ du hub (`rpg-hub/rpg_hub/core/memory.py`).
 - **Lecture par le MJ IA (lot 3)** : outil MCP `read_group_notebook` (REST `GET /campaigns/{slug}/notebook`), qui ne
   renvoie que le carnet de groupe.
 
+## Épingles de carte (CDC Carte du monde, lot 4 : MO-14, MO-15, CJ-5)
+
+Une entrée `place` peut porter `pin = {map: "codex:map/<slug>", x, y}` (fractions 0..1 de l'image de la carte),
+posée à la création (`POST /characters/{id}/notebook`). Elle suit les règles de visibilité de toute entrée : privée par
+défaut (ni les autres joueurs, ni le MJ, ni le MJ IA ne la voient), partagée avec le groupe elle apparaît dans le carnet
+de groupe avec sa position. `?map=codex:map/<slug>` sur le carnet et le carnet de groupe ne garde que les épingles de
+cette carte (la table les affiche sur la carte). Colonnes `pin_map`, `pin_x`, `pin_y` ajoutées au démarrage sur une base
+existante (nullables, sans valeur par défaut).
+
 ## MCP
 
 `list_notebook`, `read_group_notebook`, `get_notebook_entry`, `add_notebook_entry`, `record_notebook_entry`,
 `update_notebook_entry`, `delete_notebook_entry`, `save_notebook_draft`, `get_notebook_drafts` : mêmes règles que
-les routes REST qu'ils appellent ; une entrée privée d'un autre renvoie `not_found`.
+les routes REST qu'ils appellent ; une entrée privée d'un autre renvoie `not_found`. `pin` (ajout) et `map` (lectures)
+comme en REST.
 
 ## Hors de ce lot
 
-Écran du carnet (rpg-table, lot 1), écriture automatique côté gm-agents (lot 2), épingles de la carte du monde (CJ-5,
-CDC Carte du monde), export PDF, croquis.
+Écran du carnet (rpg-table, lot 1), écriture automatique côté gm-agents (lot 2), export PDF, croquis. Les épingles de la carte
+du monde (CJ-5) sont décrites plus haut.
