@@ -438,3 +438,5 @@ Le portrait n'est intégré que comme sur la fiche : le sien pour le propriétai
 humain, aucun pour un service ; Media indisponible donne une fiche sans portrait, jamais une erreur. Le PDF est
 construit en mémoire et rien n'est écrit sur le serveur. Décision technique, gabarits et style :
 [`pdf-export.md`](pdf-export.md).
+
+`GET /api/v1/characters/{uuid}/notebook/pdf?lang=fr|en&ink=normal|light` : le carnet entier du joueur propriétaire en PDF (403 pour tout autre appelant), voir [`pdf-export.md`](pdf-export.md).

@@ -72,3 +72,19 @@ libellé non plus, sont traduits dans `api/pdf_export.py`.
 - Le portrait n'est dessiné que s'il s'ouvre en PNG ou JPEG de 16 millions de pixels au plus ; sinon la fiche sort
   sans portrait. Comme les routes d'image, un portrait ou une campagne changé pendant l'appel à Media est écarté.
 - Un caractère absent des polices (hors sous-ensemble latin) s'imprime « ? » plutôt que de disparaître.
+
+## Carnet du joueur (lot 1, YVE-421 : PDF-3, PDF-4, PDF-7, PDF-8, PDF-10)
+
+`GET /api/v1/characters/{uuid}/notebook/pdf?lang=en|fr&ink=normal|light` (scope read) renvoie le carnet entier du
+joueur : `Notebook.export` relit `personal` sans pagination, donc exactement ce que l'écran du carnet montre (ses
+entrées privées, celles qu'il a partagées, celles que d'autres lui ont partagées, documents du MJ et entrées
+automatiques). Seul le joueur propriétaire l'obtient ; le MJ, le MJ IA et un autre joueur reçoivent 403, un
+personnage inconnu 404. Le relais de la table (`X-Acting-Sub`) fonctionne comme sur les autres routes du carnet.
+Une note privée n'apparaît donc que dans l'export de son auteur.
+
+Gabarit `core/pdf/notebook.py` (flux de texte, une section par type, entrées de la plus ancienne à la plus récente,
+ligne discrète visibilité · origine · date) ; modèle traduit `notebook_model` dans `api/pdf_export.py`. Fichiers
+`<nom>-carnet[-encre-legere].pdf` / `<nom>-notebook[-light-ink].pdf`. Un carnet de 120 longues entrées sort en moins
+de 5 s (test).
+
+Non fait ici : le bouton « Exporter en PDF » de l'écran du carnet, qui est dans rpg-table (relais du navigateur).
