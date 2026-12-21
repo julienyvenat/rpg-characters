@@ -92,17 +92,32 @@ def bounded_read(origin, path, token, request_id, transport, *, params=None):
         raise DependencyUnavailable() from None
 
 
+class KeepAlive(httpx.BaseTransport):
+    """One connection pool for every hub/codex call of the gateway. Each call opens its own ``httpx.Client`` (here and
+    in ``rpg_kit.hub``) and closing it would close a plain transport: without this, every call paid a new TCP + TLS
+    handshake through the proxy, ~0.1 to 1 s on the NAS (YVE-449)."""
+
+    def __init__(self):
+        self._pool = httpx.HTTPTransport(trust_env=False)
+
+    def handle_request(self, request):
+        return self._pool.handle_request(request)
+
+    def close(self):
+        pass  # the per-call Client closes its transport on exit; the pool lives as long as the gateway
+
+
 class AccessGateway:
     def __init__(self, settings, *, transport=None, tokens=None):
         self.hub_origin = trusted_origin(settings.hub_origin, settings.development)
         self.codex_origin = trusted_origin(settings.codex_origin, settings.development)
         self.hub_token_file = settings.hub_token_file
         self.codex_token_file = settings.codex_token_file
-        self.transport = transport
-        self.tokens = tokens if tokens is not None else service_tokens(settings, transport)
+        self.transport = transport if transport is not None else KeepAlive()
+        self.tokens = tokens if tokens is not None else service_tokens(settings, self.transport)
         self.hub = HubClient(self.hub_origin,
                              lambda: resolve_token(self.tokens, self.hub_token_file, HUB, HUB_MEMBERSHIP),
-                             development=settings.development, transport=transport)
+                             development=settings.development, transport=self.transport)
 
     def _hub_token(self):
         return resolve_token(self.tokens, self.hub_token_file, HUB, HUB_READ)

@@ -869,8 +869,8 @@ class CharacterRepository(StateHistory, TableFlow):
         self._replay(session, character, self._trusted(character, catalog))
 
     def create_http(self, principal, value, catalog):
-        universe = self.authorize_creation(principal, value, str(uuid4()))
-        value = value.model_copy(update={'universe_ref': universe})
+        """`value.universe_ref` is the universe the caller resolved with authorize_creation; it is checked again, once,
+        before the receipt or the new sheet is returned (each full check costs five hub/codex reads)."""
         operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
         # Unused variant fields stay out of the hash: receipts written before R-4 still replay.
         creation_payload = value.model_dump(exclude={'description', 'text_sheet' if value.text_sheet is None else 'choices'})
@@ -886,7 +886,7 @@ class CharacterRepository(StateHistory, TableFlow):
                 created = session.get(Character, previous.result.get('id'))
                 if created is None or created.archived_at is not None:
                     raise LookupError('Not found')
-                self.authorize_creation(principal, value, str(uuid4()))
+                self._authorize_target(principal, value)
                 return deepcopy(previous.result)
             if value.text_sheet is None:
                 adapter = self._adapter(catalog, actor)
@@ -897,7 +897,7 @@ class CharacterRepository(StateHistory, TableFlow):
                 versions = {'adapter_version': TEXT_ADAPTER, 'mechanics_sha256': ''}
             # Creation may perform substantial catalogue validation. Refresh
             # target authority at the write boundary, including retries above.
-            self.authorize_creation(principal, value, str(uuid4()))
+            self._authorize_target(principal, value)
             character = Character(id='character/' + str(uuid4()), owner_sub=actor,
                                   name=value.name, description=value.description, universe_ref=value.universe_ref, campaign_ref=value.campaign_ref, data=data,
                                   derived=derived, edition_id=value.edition_id, **versions)
@@ -972,6 +972,10 @@ class CharacterRepository(StateHistory, TableFlow):
                      'operation_id': value.operation_id}
         return self.operate(principal, character_id, operation, catalog,
                             server_context=value.server_context(), require_sources=('human_gm', 'agent'))
+
+    def _authorize_target(self, principal, value):
+        if self.authorize_creation(principal, value, str(uuid4())) != value.universe_ref:
+            raise ValueError('Incompatible campaign universe')
 
     def authorize_creation(self, principal, value, request_id):
         self.authorize_mutation(principal, request_id)
