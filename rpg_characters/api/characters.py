@@ -162,16 +162,14 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     @app.post('/api/v1/characters', status_code=201)
     def create(request: Request, value: CreateCharacter, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
-        authorize(request, principal)
+        # authorize_creation starts with the account check of authorize(); create_http checks again before writing.
         universe = repository.authorize_creation(principal, value, request.state.request_id)
         value = value.model_copy(update={'universe_ref': universe})
         catalog = snapshot(request, lang) if value.text_sheet is None else None
         try:
             return repository.create_http(principal, value, catalog)
         except IntegrityError:
-            # A concurrent identical creation may have committed its unique receipt.
-            authorize(request, principal)
-            repository.authorize_creation(principal, value, request.state.request_id)
+            # A concurrent identical creation may have committed its unique receipt: create_http replays it.
             return repository.create_http(principal, value, catalog)
 
     @app.post('/api/v1/characters/pregen', status_code=201)
