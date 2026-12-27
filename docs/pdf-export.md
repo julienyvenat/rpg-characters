@@ -8,7 +8,7 @@ joueur, même dépôt) et le lot 2 (journal de campagne).
 
 | Critère | fpdf2 (retenu) | WeasyPrint (HTML/CSS) |
 |---|---|---|
-| Image Docker | roues Python seules (fpdf2, fontTools, Pillow, defusedxml) : rien à ajouter à `python:3.10-slim` | Pango, HarfBuzz, cairo/GDK via apt : image plus lourde, mises à jour système à suivre |
+| Image Docker | roues Python seules (fpdf2, fontTools, Pillow, defusedxml) : rien à ajouter à `python:3.12-slim` | Pango, HarfBuzz, cairo/GDK via apt : image plus lourde, mises à jour système à suivre |
 | Polices de la charte | TrueType embarquées et sous-ensemblées | idem (`@font-face`) |
 | Temps de rendu | fiche de niveau 10 en ~0,2 s sur le NAS (test < 5 s) | ~1 s et plus, mémoire plus élevée |
 | Licence | LGPL-3.0 (bibliothèque utilisée telle quelle) | BSD |
