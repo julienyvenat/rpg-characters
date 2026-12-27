@@ -43,7 +43,9 @@ MCP : `get_rules_context`.
   10 + DEX, barbare, moine (perdue avec un bouclier) et ensorcellement draconique, jamais deux à la fois. Absente avec sa
   raison dans `unavailable.armor_class` : `game_state_not_initialized`, `missing_armor_rule`, ou
   `unsupported_equipped_item` (objet porté du codex sans équivalent `rules:equipment/…`, par exemple un objet magique).
-  Les effets temporaires (Armure du mage, Bouclier, abri) ne sont pas comptés : ils relèvent de la table.
+  Les effets temporaires (Armure du mage, Bouclier, abri) ne sont pas comptés, et ni la table ni le moteur ne les ajoutent
+  aujourd'hui : le MJ donne alors la bonne valeur dans `ac` de l'action. Le butin du groupe tenu par un personnage n'est pas
+  lu non plus. L'équipement d'un personnage neuf n'est pas porté tant qu'il ne l'équipe pas.
 - États, concentration, mains libres, position et éclairage de la case sont tenus par la table (RM-2).
 
 ## Écriture : `POST /api/v1/characters/{id}/rules-effects`
@@ -68,5 +70,5 @@ Toute autre brique est refusée (422) sans rien appliquer. Chaque brique devient
 
 ## Vérification
 
-`tests/test_rules_context.py` (projection, libellés, cache, refus, idempotence, MCP) et, dans rpg-table,
+`tests/test_armor_class.py` (classe d'armure), `tests/test_rules_context.py` (projection, libellés, cache, refus, idempotence, MCP) et, dans rpg-table,
 `tests/test_rules_engine_real.py` (vraie pile : la Boule de feu retire l'emplacement de niveau 4).

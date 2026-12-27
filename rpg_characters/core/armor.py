@@ -4,7 +4,7 @@ The SRD lets a character use one base formula at a time: the worn armour, or the
 unarmoured formula its classes grant. Everything comes from `rules.armor`, the equipment
 entries and the effect tables; a value that depends on something the catalogue does not
 describe (a worn magic item) is reported as unavailable instead of being approximated.
-Temporary effects (Mage Armor, Shield, cover) belong to the table, not to the sheet.
+Temporary effects (Mage Armor, Shield, cover) are not on the sheet and are not counted.
 """
 
 
