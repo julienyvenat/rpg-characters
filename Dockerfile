@@ -1,11 +1,11 @@
-FROM python:3.10-slim AS builder
+FROM python:3.12-slim AS builder
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY rpg_characters ./rpg_characters
 RUN pip wheel --wheel-dir /wheels .
 
-FROM python:3.10-slim AS runtime
+FROM python:3.12-slim AS runtime
 ARG CHARACTERS_UID=10001
 ARG CHARACTERS_GID=10001
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
