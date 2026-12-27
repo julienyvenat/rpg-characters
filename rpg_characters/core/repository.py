@@ -1,4 +1,6 @@
 """Authorization before serialization/pagination, and atomic HTTP creations."""
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from copy import deepcopy
 import json
 import secrets
@@ -17,11 +19,14 @@ from .access import CampaignIncompatible, DependencyNotFound, DependencyUnavaila
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
 from rpg_kit.identity import require_scope
-from .mechanics import EDITION
+from .mechanics import EDITION, validate_snapshot
 from .observability import current_request_id
 from .state_history import StateHistory, StateEvent, ItemInstance, QuestGiftApproval, ItemAudit
 from .game_state import TransferLeg
 from .table_flow import TableFlow
+
+# Hub checks at the same time for one listing: enough for an account with 100 campaigns, without flooding the hub.
+MEMBERSHIP_CHECKS = 8
 
 
 class NewMutation(StrictModel):
@@ -311,11 +316,20 @@ class CharacterRepository(StateHistory, TableFlow):
             return 'human_gm' if principal['token_use'] == 'user' else 'agent'
         return None
 
-    def full(self, character):
+    def full(self, character, catalogs=None):
+        """``catalogs``: shared by the sheets of one listing, so the same large catalogue is read and validated once."""
         result = deepcopy(character.model_dump(mode='json')) | {'sheet_mode': sheet_mode(character)}
         if self.combat_catalog is not None and result['sheet_mode'] == 'rules':
             from .combat import combat_snapshot
-            result['combat'] = combat_snapshot(character, self.combat_catalog(character))
+            if catalogs is None:
+                result['combat'] = combat_snapshot(character, self.combat_catalog(character))
+            else:
+                key = (character.edition_id, character.adapter_version)
+                if key not in catalogs:
+                    snapshot = self.combat_catalog(character)
+                    catalogs[key] = validate_snapshot(snapshot, character.edition_id, snapshot.get('lang', 'en'),
+                                                      version=character.adapter_version)
+                result['combat'] = combat_snapshot(character, catalogs[key], validated=True)
         return result
 
     def public(self, character, principal, request_id, *, portrait_revealed=None):
@@ -349,17 +363,33 @@ class CharacterRepository(StateHistory, TableFlow):
             result.pop('continued_from', None)
         return result
 
-    def view(self, character, permission, principal, request_id, *, portrait_revealed=None):
+    def view(self, character, permission, principal, request_id, *, portrait_revealed=None, catalogs=None):
         if permission != 'full':
             return self.public(character, principal, request_id, portrait_revealed=portrait_revealed)
-        result = self.owner_only(self.full(character), character, principal)
+        result = self.owner_only(self.full(character, catalogs), character, principal)
         if (character.owner_sub != principal['sub'] and
                 (self._portrait_revealed(character, principal, request_id)
                  if portrait_revealed is None else portrait_revealed)):
             result['portrait_revealed'] = True
         return result
 
-    def permission(self, character, principal, request_id):
+    def current_roles(self, principal, rows, request_id):
+        """Fresh role in each campaign of these sheets: one hub check per campaign, a few at a time. Any hub failure
+        refuses the whole listing, as a check per sheet did."""
+        campaigns = sorted({row.campaign_ref for row in rows if row.campaign_ref is not None
+                            and principal['campaigns'].get(row.campaign_ref) in ('player', 'gm')})
+        if len(campaigns) < 2:
+            return {ref: self.access.check(principal, ref, request_id) for ref in campaigns}
+        with ThreadPoolExecutor(min(MEMBERSHIP_CHECKS, len(campaigns)), 'membership') as pool:
+            checks = [pool.submit(copy_context().run, self.access.check, principal, ref, request_id) for ref in campaigns]
+            try:
+                return dict(zip(campaigns, [check.result() for check in checks]))
+            finally:
+                for check in checks:
+                    check.cancel()
+
+    def permission(self, character, principal, request_id, *, roles=None):
+        """``roles``: result of ``current_roles`` in this same request; without it, the hub is asked here."""
         require_scope(principal, 'characters:read')
         if character.archived_at is not None:
             return None
@@ -368,7 +398,8 @@ class CharacterRepository(StateHistory, TableFlow):
         claimed = principal['campaigns'].get(character.campaign_ref)
         if claimed not in ('player', 'gm'):
             return None
-        current = self.access.check(principal, character.campaign_ref, request_id)
+        current = (self.access.check(principal, character.campaign_ref, request_id) if roles is None
+                   else roles.get(character.campaign_ref))
         if current != claimed:
             return None
         if principal['token_use'] == 'service':
@@ -491,9 +522,11 @@ class CharacterRepository(StateHistory, TableFlow):
             campaigns = list(principal['campaigns'])
             own = Character.owner_sub == principal['sub'] if principal['token_use'] == 'user' else false()
             query = query.where(own | Character.campaign_ref.in_(campaigns))
+            rows = session.exec(query).all()
+            roles = self.current_roles(principal, rows, request_id)
             authorized = []
-            for row in session.exec(query):
-                permission = self.permission(row, principal, request_id)
+            for row in rows:
+                permission = self.permission(row, principal, request_id, roles=roles)
                 if permission:
                     authorized.append((row, permission))
             selected = authorized[offset:offset + limit]
@@ -507,7 +540,8 @@ class CharacterRepository(StateHistory, TableFlow):
                         visible_portraits = self.portrait_visibility_batch(principal['sub'], entries, request_id)
                     except DependencyUnavailable:
                         pass
-            items = [self.view(row, permission, principal, request_id,
+            catalogs = {}
+            items = [self.view(row, permission, principal, request_id, catalogs=catalogs,
                                portrait_revealed=(row.portrait_asset in visible_portraits
                                                   if self.portrait_visibility_batch else None))
                      for row, permission in selected]

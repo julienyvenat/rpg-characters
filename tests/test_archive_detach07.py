@@ -256,7 +256,7 @@ def test_listing_filters_archived_rows_in_sql_before_permission_and_pagination(a
     kept = sorted(ids[1:2] + ids[3:4])
     seen = []
     original = store.permission
-    store.permission = lambda row, principal, request_id: (seen.append(row.id), original(row, principal, request_id))[1]
+    store.permission = lambda row, *args, **kwargs: (seen.append(row.id), original(row, *args, **kwargs))[1]
     try:
         first = client.get('/api/v1/characters?limit=1&offset=0', headers=headers(token)).json()
         second = client.get('/api/v1/characters?limit=1&offset=1', headers=headers(token)).json()

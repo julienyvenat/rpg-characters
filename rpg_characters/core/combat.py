@@ -15,9 +15,11 @@ ORIGIN_FEATS = {'feat/alert', 'feat/skilled', 'feat/tough', 'feat/savage-attacke
                 'feat/tavern-brawler', 'feat/crafter'}
 
 
-def combat_snapshot(character, snapshot):
-    envelope = validate_snapshot(snapshot, character.edition_id, snapshot.get('lang', 'en'),
-                                 version=character.adapter_version)
+def combat_snapshot(character, snapshot, *, validated=False):
+    """``validated``: the caller already passed this very snapshot through ``validate_snapshot`` for the sheet's edition and
+    version (a listing shares one between its sheets). The snapshot is only read, never changed."""
+    envelope = snapshot if validated else validate_snapshot(
+        snapshot, character.edition_id, snapshot.get('lang', 'en'), version=character.adapter_version)
     catalog = envelope['data']
     if catalog['sha256'] != character.mechanics_sha256:
         raise ValueError('Wrong adopted combat catalogue')
