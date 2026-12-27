@@ -2,7 +2,7 @@
 
 rpg-rules resolves actions without memory: the table sends, with every request, the
 creature extract of each character involved. This module builds that extract from
-the server-owned sheet. It computes no game rule: identifiers come from the pinned
+the server-owned sheet. Apart from the armour class (armor.py), it computes no game rule: identifiers come from the pinned
 mechanics catalogue and from the rules engine's resolution catalogue, and the engine
 derives the save DC, the attack bonus and the real cost itself. Fields the adapter
 cannot map are listed in `unavailable` instead of being approximated.
@@ -159,6 +159,13 @@ def rules_context(character, snapshot, resolution):
                                       'temp': state.get('hp_temporary', 0)}
     else:
         unavailable['state'] = 'game_state_not_initialized'
+    # Armour class: what an attack roll against this character has to beat (YVE-325).
+    from .armor import armor_class
+    armor, reason = armor_class(progression, state, rules, entities)
+    if armor is None:
+        unavailable['armor_class'] = reason
+    else:
+        creature['armor_class'] = armor
     # Conditions, concentration, free hands and position are held by the table (RM-2).
     return deepcopy(value)
 
