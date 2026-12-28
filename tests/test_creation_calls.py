@@ -119,3 +119,19 @@ def test_gateway_reuses_its_connections_between_calls(hub_server, tmp_path):
     for _ in range(3):
         assert gateway.check({'sub': 'user/alice'}, None, str(uuid4())) == 'active'
     assert hub_server.connections == 1
+
+
+def test_keepalive_pool_expires_idle_connections_before_the_hub_closes_them(monkeypatch):
+    """YVE-491 : httpx garde une connexion inactive 5,0 s et uvicorn (hub) la ferme à 5 s : un appel arrivé à 5 s pile
+    réutilisait une connexion déjà fermée (503). Le pool doit donc l'abandonner nettement avant."""
+    from rpg_characters.core.access import KeepAlive
+    seen = {}
+    real = httpx.HTTPTransport
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, 'HTTPTransport', spy)
+    KeepAlive()
+    assert seen['limits'].keepalive_expiry <= 2.0, seen

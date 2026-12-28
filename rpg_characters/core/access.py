@@ -95,10 +95,13 @@ def bounded_read(origin, path, token, request_id, transport, *, params=None):
 class KeepAlive(httpx.BaseTransport):
     """One connection pool for every hub/codex call of the gateway. Each call opens its own ``httpx.Client`` (here and
     in ``rpg_kit.hub``) and closing it would close a plain transport: without this, every call paid a new TCP + TLS
-    handshake through the proxy, ~0.1 to 1 s on the NAS (YVE-449)."""
+    handshake through the proxy, ~0.1 to 1 s on the NAS (YVE-449).
+
+    Idle connections expire well before uvicorn's 5 s ``timeout_keep_alive`` (rpg-hub): with httpx's default 5.0 s, a
+    call arriving at 5 s reused a connection the hub had just closed, hence a 503 (YVE-491)."""
 
     def __init__(self):
-        self._pool = httpx.HTTPTransport(trust_env=False)
+        self._pool = httpx.HTTPTransport(trust_env=False, limits=httpx.Limits(keepalive_expiry=2.0))
 
     def handle_request(self, request):
         return self._pool.handle_request(request)
