@@ -143,7 +143,8 @@ class RulesClient:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.settings = settings
         self.transport = transport or (McpTransport(settings) if settings.rules_transport == 'mcp' else RestTransport(settings))
-        self.modules, self.module_failures = {}, {}
+        self.modules: dict = {}
+        self.module_failures: dict = {}
         self.engine = create_engine('sqlite:///' + str(settings.data_dir / 'rules-cache.sqlite'),
                                     connect_args={'check_same_thread': False})
         SQLModel.metadata.create_all(self.engine, tables=[CachedRules.__table__])
