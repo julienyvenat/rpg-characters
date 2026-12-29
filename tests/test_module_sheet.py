@@ -55,6 +55,28 @@ def test_heavy_armor_slows_unless_strong_enough():
     strong = SOLDIER | {'armor_ref': 'armor/aegis-series', 'free_boosts': ['con', 'dex', 'wis', 'str'],
                         'background_boosts': ['str', 'con'], 'ancestry_boosts': ['str', 'con']}
     assert built(strong)[1]['attributes']['str'] == 3 and built(strong)[1]['speed_ft'] == 25 - 5
+    # Malus d'armure aux tests (-3) sur les compétences de FOR et de DEX tant que la FOR n'atteint pas 3 (revue YVE-505).
+    light, heavy = built(SOLDIER | {'armor_ref': None})[1]['skills'], derived['skills']
+    for skill in ('acrobatics', 'athletics', 'stealth', 'thievery', 'piloting'):
+        assert heavy[skill]['bonus'] == light[skill]['bonus'] - 3, skill
+    assert heavy['intimidation'] == light['intimidation'] and heavy['computers'] == light['computers']
+    assert built(strong)[1]['skills']['stealth']['bonus'] == built(strong | {'armor_ref': None})[1]['skills']['stealth']['bonus']
+
+
+def test_flexible_armor_and_armor_without_strength_value():
+    creation = deepcopy(CREATION)
+    creation['armor']['armor/aegis-series'] |= {'flexible': True}
+    reply = deepcopy(REPLY)
+    reply['data']['data'] = creation
+    skills = built(SOLDIER | {'armor_ref': 'armor/aegis-series'}, reply)[1]['skills']
+    plain = built(SOLDIER | {'armor_ref': None})[1]['skills']
+    assert skills['athletics'] == plain['athletics'] and skills['stealth']['bonus'] == plain['stealth']['bonus'] - 3
+    creation['armor']['armor/aegis-series'] |= {'strength': None}
+    _, derived = built(SOLDIER | {'armor_ref': 'armor/aegis-series'}, reply)
+    assert derived['speed_ft'] == 15  # pas de FOR d'armure : aucun allègement, pas d'erreur
+    del creation['armor']['armor/aegis-series']['check_penalty']
+    _, derived = built(SOLDIER | {'armor_ref': 'armor/aegis-series'}, reply)
+    assert derived['skills'] is None and derived['unavailable'] == {'skills': UNCOMPUTED}
 
 
 @pytest.mark.parametrize('change', [
@@ -156,7 +178,12 @@ def test_campaign_sheet_with_combat_block(text_api):  # noqa: F811
     for reader in (alice, gm):
         assert accepted_by_the_table(client.get(path, headers=reader).json()) == (4, 25)
     public = client.get(path, headers=bob).json()
-    assert public['sheet_mode'] == 'rules' and 'derived' not in public
+    assert set(public) == {'id', 'name', 'description_public', 'level', 'class_ref', 'species_ref', 'sheet_mode'}
+    assert public['sheet_mode'] == 'rules' and 'SOLDIER' not in str(public).upper()
+    for wrong in (SOLDIER | {'skills': ['acrobatics']}, SOLDIER | {'heritage_ref': 'heritage/networked-android'},
+                  SOLDIER | {'class_feat': 'feat/unknown'}):
+        refused = client.post('/api/v1/characters', headers=alice, json=sf_body(campaign, module_choices=wrong))
+        assert refused.status_code == 422, refused.text
     patched = client.patch(path, headers=alice, json={'name': 'Nadia', 'expected_version': 1, 'operation_id': str(uuid4())})
     assert patched.status_code == 200, patched.text
     assert accepted_by_the_table(patched.json()) == (4, 25) and patched.json()['combat']['character_version'] == 2
@@ -246,6 +273,10 @@ def test_web_creation_in_two_steps_then_sheet_with_module_names(join_ui):  # noq
     values = form['values'] | {key: expected[key] for key in ('ancestry_boosts', 'background_boosts', 'free_boosts',
                                                                'skills')} | {'action': ['create']}
     values.pop('weapons', None)
+    # Une prime libre en INT de plus : une compétence de plus à choisir, annoncée par la page réaffichée.
+    boosted = values | {'free_boosts': ['con', 'dex', 'int', 'str'], 'skills': expected['skills']}
+    again = post(client, form['action'], boosted)
+    assert again.status_code == 422 and f"({len(expected['skills']) + 1})" in again.text
     wrong = post(client, form['action'], values | {'skills': expected['skills'][:-1]})
     assert wrong.status_code == 422 and 'compétences' in wrong.text and 'name="free_boosts"' in wrong.text
     created = post(client, form['action'], values)

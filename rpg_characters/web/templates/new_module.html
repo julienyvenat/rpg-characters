@@ -28,6 +28,7 @@
 </fieldset>
 {% for option in view.options %}<label>{{ option.name }}<select name="option.{{ option.key }}" required>{% for item in option['items'] %}<option value="{{ item.ref }}"{% if item.ref == chosen.class_options.get(option.key) %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>{% endfor %}
 <fieldset><legend>{{ word(view.steps.get('skills', t.skills)) }} ({{ view.skill_count }})</legend>
+<p class="muted">{{ ('Classe : %d, plus le modificateur d’Intelligence, plus une par compétence déjà qualifiée deux fois.' if lang == 'fr' else 'Class: %d, plus the Intelligence modifier, plus one per skill trained twice.')|format(view.additional) }}</p>
 <p class="muted">{{ 'Déjà qualifié' if lang == 'fr' else 'Already trained' }} : {% for item in view.skills if item.id in view.trained %}{{ item.label }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</p>
 {% for item in view.skills if item.id not in view.trained %}<label class="check"><input type="checkbox" name="skills" value="{{ item.id }}"{% if item.id in chosen.skills %} checked{% endif %}> {{ item.label }}</label>{% endfor %}
 </fieldset>

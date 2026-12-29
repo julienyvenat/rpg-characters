@@ -135,7 +135,7 @@
    "facet": "abilities_skills",
    "module": {
     "id": "sf2e-player-core",
-    "sha256": "31f419c0e86bb89bd681554a3ec39a35aeb063b77a1a82b7643a35ed44330d33",
+    "sha256": "bd6a572db45c6b99e0af5f87dfc093d9ffeed6d58350c6a85cbcf00ba71fdb84",
     "version": "1.1.0"
    },
    "name": "Abilities and skills",
@@ -287,7 +287,7 @@
    "facet": "abilities_skills",
    "module": {
     "id": "sf2e-player-core",
-    "sha256": "31f419c0e86bb89bd681554a3ec39a35aeb063b77a1a82b7643a35ed44330d33",
+    "sha256": "bd6a572db45c6b99e0af5f87dfc093d9ffeed6d58350c6a85cbcf00ba71fdb84",
     "version": "1.1.0"
    },
    "name": "Caractéristiques et compétences",
@@ -390,7 +390,9 @@
      "armor/aegis-series": {
       "ac_bonus": 6,
       "category": "heavy",
+      "check_penalty": -3,
       "dex_cap": 0,
+      "flexible": false,
       "price": 300,
       "speed_penalty": -10,
       "strength": 3
@@ -398,7 +400,9 @@
      "armor/armored-coat": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 2,
+      "flexible": true,
       "price": 20,
       "speed_penalty": 0,
       "strength": 2
@@ -406,7 +410,9 @@
      "armor/carbon-skin": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 4,
+      "flexible": false,
       "price": 30,
       "speed_penalty": 0,
       "strength": 0
@@ -414,7 +420,9 @@
      "armor/defiance-series": {
       "ac_bonus": 5,
       "category": "heavy",
+      "check_penalty": -3,
       "dex_cap": 1,
+      "flexible": false,
       "price": 200,
       "speed_penalty": -10,
       "strength": 3
@@ -422,7 +430,9 @@
      "armor/estex-suit": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 3,
+      "flexible": true,
       "price": 30,
       "speed_penalty": 0,
       "strength": 1
@@ -430,7 +440,9 @@
      "armor/freebooter-armor": {
       "ac_bonus": 4,
       "category": "medium",
+      "check_penalty": -2,
       "dex_cap": 1,
+      "flexible": false,
       "price": 65,
       "speed_penalty": -5,
       "strength": 3
@@ -438,7 +450,9 @@
      "armor/hardlight-series": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 3,
+      "flexible": true,
       "price": 50,
       "speed_penalty": 0,
       "strength": 1
@@ -446,7 +460,9 @@
      "armor/microcord-armor": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 3,
+      "flexible": false,
       "price": 25,
       "speed_penalty": 0,
       "strength": 1
@@ -454,7 +470,9 @@
      "armor/quilted-armor": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 2,
+      "flexible": false,
       "price": 15,
       "speed_penalty": 0,
       "strength": 1
@@ -462,7 +480,9 @@
      "armor/second-skin": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 4,
+      "flexible": true,
       "price": 20,
       "speed_penalty": 0,
       "strength": 0
@@ -470,7 +490,9 @@
      "armor/swarmsuit": {
       "ac_bonus": 4,
       "category": "medium",
+      "check_penalty": -2,
       "dex_cap": 1,
+      "flexible": true,
       "price": 75,
       "speed_penalty": -5,
       "strength": 3
@@ -478,7 +500,9 @@
      "armor/tempweave": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 4,
+      "flexible": false,
       "price": 45,
       "speed_penalty": 0,
       "strength": 0
@@ -486,13 +510,23 @@
      "armor/thinplate": {
       "ac_bonus": 5,
       "category": "heavy",
+      "check_penalty": -3,
       "dex_cap": 1,
+      "flexible": false,
       "price": 275,
       "speed_penalty": -10,
       "strength": 3
      }
     },
     "armor_rules": {
+     "check_penalty_attributes": [
+      "str",
+      "dex"
+     ],
+     "flexible_exempt_skills": [
+      "acrobatics",
+      "athletics"
+     ],
      "strength_reduces_speed_penalty_ft": 5
     },
     "attributes": {
@@ -2815,7 +2849,6 @@
      "weapon/polyglove": "Polyglove",
      "weapon/pulse-gauntlet": "Pulse Gauntlet",
      "weapon/pulsecaster-pistol": "Pulsecaster Pistol",
-     "weapon/puzzleblade": "Puzzleblade",
      "weapon/reaction-breacher": "Reaction Breacher",
      "weapon/rotating-pistol": "Rotating Pistol",
      "weapon/rotolaser": "Rotolaser",
@@ -2823,7 +2856,6 @@
      "weapon/screamer": "Screamer",
      "weapon/seeker-rifle": "Seeker Rifle",
      "weapon/semi-auto-pistol": "Semi-Auto Pistol",
-     "weapon/shirren-eye-rifle": "Shirren-eye Rifle",
      "weapon/shock-pad": "Shock Pad",
      "weapon/shock-truncheon": "Shock Truncheon",
      "weapon/shooting-starknife": "Shooting Starknife",
@@ -3140,10 +3172,6 @@
       "category": "simple",
       "price": 30
      },
-     "weapon/puzzleblade": {
-      "category": "simple",
-      "price": 15
-     },
      "weapon/reaction-breacher": {
       "category": "simple",
       "price": 45
@@ -3171,10 +3199,6 @@
      "weapon/semi-auto-pistol": {
       "category": "simple",
       "price": 30
-     },
-     "weapon/shirren-eye-rifle": {
-      "category": "martial",
-      "price": 80
      },
      "weapon/shock-pad": {
       "category": "simple",
@@ -3249,7 +3273,7 @@
    "facet": "character_creation",
    "module": {
     "id": "sf2e-player-core",
-    "sha256": "31f419c0e86bb89bd681554a3ec39a35aeb063b77a1a82b7643a35ed44330d33",
+    "sha256": "bd6a572db45c6b99e0af5f87dfc093d9ffeed6d58350c6a85cbcf00ba71fdb84",
     "version": "1.1.0"
    },
    "name": "Character creation",
@@ -3352,7 +3376,9 @@
      "armor/aegis-series": {
       "ac_bonus": 6,
       "category": "heavy",
+      "check_penalty": -3,
       "dex_cap": 0,
+      "flexible": false,
       "price": 300,
       "speed_penalty": -10,
       "strength": 3
@@ -3360,7 +3386,9 @@
      "armor/armored-coat": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 2,
+      "flexible": true,
       "price": 20,
       "speed_penalty": 0,
       "strength": 2
@@ -3368,7 +3396,9 @@
      "armor/carbon-skin": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 4,
+      "flexible": false,
       "price": 30,
       "speed_penalty": 0,
       "strength": 0
@@ -3376,7 +3406,9 @@
      "armor/defiance-series": {
       "ac_bonus": 5,
       "category": "heavy",
+      "check_penalty": -3,
       "dex_cap": 1,
+      "flexible": false,
       "price": 200,
       "speed_penalty": -10,
       "strength": 3
@@ -3384,7 +3416,9 @@
      "armor/estex-suit": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 3,
+      "flexible": true,
       "price": 30,
       "speed_penalty": 0,
       "strength": 1
@@ -3392,7 +3426,9 @@
      "armor/freebooter-armor": {
       "ac_bonus": 4,
       "category": "medium",
+      "check_penalty": -2,
       "dex_cap": 1,
+      "flexible": false,
       "price": 65,
       "speed_penalty": -5,
       "strength": 3
@@ -3400,7 +3436,9 @@
      "armor/hardlight-series": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 3,
+      "flexible": true,
       "price": 50,
       "speed_penalty": 0,
       "strength": 1
@@ -3408,7 +3446,9 @@
      "armor/microcord-armor": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 3,
+      "flexible": false,
       "price": 25,
       "speed_penalty": 0,
       "strength": 1
@@ -3416,7 +3456,9 @@
      "armor/quilted-armor": {
       "ac_bonus": 2,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 2,
+      "flexible": false,
       "price": 15,
       "speed_penalty": 0,
       "strength": 1
@@ -3424,7 +3466,9 @@
      "armor/second-skin": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 4,
+      "flexible": true,
       "price": 20,
       "speed_penalty": 0,
       "strength": 0
@@ -3432,7 +3476,9 @@
      "armor/swarmsuit": {
       "ac_bonus": 4,
       "category": "medium",
+      "check_penalty": -2,
       "dex_cap": 1,
+      "flexible": true,
       "price": 75,
       "speed_penalty": -5,
       "strength": 3
@@ -3440,7 +3486,9 @@
      "armor/tempweave": {
       "ac_bonus": 1,
       "category": "light",
+      "check_penalty": -1,
       "dex_cap": 4,
+      "flexible": false,
       "price": 45,
       "speed_penalty": 0,
       "strength": 0
@@ -3448,13 +3496,23 @@
      "armor/thinplate": {
       "ac_bonus": 5,
       "category": "heavy",
+      "check_penalty": -3,
       "dex_cap": 1,
+      "flexible": false,
       "price": 275,
       "speed_penalty": -10,
       "strength": 3
      }
     },
     "armor_rules": {
+     "check_penalty_attributes": [
+      "str",
+      "dex"
+     ],
+     "flexible_exempt_skills": [
+      "acrobatics",
+      "athletics"
+     ],
      "strength_reduces_speed_penalty_ft": 5
     },
     "attributes": {
@@ -5777,7 +5835,6 @@
      "weapon/polyglove": "Polyglove",
      "weapon/pulse-gauntlet": "Pulse Gauntlet",
      "weapon/pulsecaster-pistol": "Pulsecaster Pistol",
-     "weapon/puzzleblade": "Puzzleblade",
      "weapon/reaction-breacher": "Reaction Breacher",
      "weapon/rotating-pistol": "Rotating Pistol",
      "weapon/rotolaser": "Rotolaser",
@@ -5785,7 +5842,6 @@
      "weapon/screamer": "Screamer",
      "weapon/seeker-rifle": "Seeker Rifle",
      "weapon/semi-auto-pistol": "Semi-Auto Pistol",
-     "weapon/shirren-eye-rifle": "Shirren-eye Rifle",
      "weapon/shock-pad": "Shock Pad",
      "weapon/shock-truncheon": "Shock Truncheon",
      "weapon/shooting-starknife": "Shooting Starknife",
@@ -6102,10 +6158,6 @@
       "category": "simple",
       "price": 30
      },
-     "weapon/puzzleblade": {
-      "category": "simple",
-      "price": 15
-     },
      "weapon/reaction-breacher": {
       "category": "simple",
       "price": 45
@@ -6133,10 +6185,6 @@
      "weapon/semi-auto-pistol": {
       "category": "simple",
       "price": 30
-     },
-     "weapon/shirren-eye-rifle": {
-      "category": "martial",
-      "price": 80
      },
      "weapon/shock-pad": {
       "category": "simple",
@@ -6211,7 +6259,7 @@
    "facet": "character_creation",
    "module": {
     "id": "sf2e-player-core",
-    "sha256": "31f419c0e86bb89bd681554a3ec39a35aeb063b77a1a82b7643a35ed44330d33",
+    "sha256": "bd6a572db45c6b99e0af5f87dfc093d9ffeed6d58350c6a85cbcf00ba71fdb84",
     "version": "1.1.0"
    },
    "name": "Création de personnage",

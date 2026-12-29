@@ -37,7 +37,10 @@ signalé), les libellés de la page de `abilities_skills` et `character_creation
 ## Fiche
 
 `derived` : niveau, modificateurs de caractéristique, Perception, sauvegardes, PV, CA (armure portée, plafond de DEX,
-rang de défense), vitesse (malus d'armure réduit de 5 pi si la FOR suffit), compétences et Connaissances (Lore) avec
+rang de défense), vitesse (malus d'armure réduit de 5 pi si la FOR atteint celle de l'armure ; une armure sans valeur de
+FOR n'allège rien), malus d'armure aux tests sur les compétences de FOR et de DEX tant que la FOR n'atteint pas celle de
+l'armure (une armure flexible n'en donne pas en Acrobaties ni en Athlétisme ; un module qui ne le décrit pas rend les
+compétences indisponibles), compétences et Connaissances (Lore) avec
 rang et bonus, initiative (= la statistique que nomme la facette, Perception), aptitudes et dons accordés, noms anglais
 (`names`), licence et attribution du module (`provenance`).
 

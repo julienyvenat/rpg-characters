@@ -1,7 +1,7 @@
 """Web creation of a rules-module sheet (YVE-505): two steps, no script. Step 1 picks ancestry, heritage, background and
 class; step 2 shows what they leave to choose, prefilled with the ready-made choices (`default_choices`), so a player
 can create the character in one more click. The service validates everything again (`module_sheet.build`)."""
-from rpg_characters.core.module_sheet import default_choices
+from rpg_characters.core.module_sheet import default_choices, skill_choice
 
 PICKS = ('ancestry_ref', 'heritage_ref', 'background_ref', 'class_ref')
 LISTS = ('ancestry_boosts', 'background_boosts', 'free_boosts', 'skills', 'weapons')
@@ -49,15 +49,17 @@ def page(creation, abilities, chosen=None, picked=None):
     cls = creation['classes'][picked['class_ref']]
     defaults = default_choices(creation, abilities, **{key: picked[key] or None for key in PICKS})
     chosen = chosen or defaults
+    # Count and trained skills follow the current choices (an INT boost, a class option that trains a skill).
+    count, trained = skill_choice(chosen, creation, abilities) or skill_choice(defaults, creation, abilities)
     view.update({
-        'chosen': chosen, 'skill_count': len(defaults['skills']),
+        'chosen': chosen, 'skill_count': count, 'additional': cls['skills'].get('additional', 0),
         'ancestry_groups': ancestry['boosts'], 'background_groups': background['boosts'],
         'free_count': creation['attributes']['free_boosts'], 'key_attributes': cls['key_attributes'],
         'flaws': [group[0] for group in ancestry.get('flaws') or [] if len(group) == 1],
         'options': [{'key': key, 'name': (creation.get('names') or {}).get(option['feature']) or key,
                      'items': named(creation, option['options'])} for key, option in (cls.get('options') or {}).items()],
         'skills': [{'id': item['id'], 'label': item['label']} for item in abilities['skills']],
-        'trained': sorted(set(cls['skills'].get('trained') or []) | set(background.get('skills') or [])),
+        'trained': sorted(trained),
         'ancestry_feats': named(creation, ancestry['feats']), 'class_feats': named(creation, cls['feats']),
         'armor': named(creation, creation['armor']), 'weapons': named(creation, creation['weapons']),
         'granted_feats': named(creation, background.get('feats') or []),

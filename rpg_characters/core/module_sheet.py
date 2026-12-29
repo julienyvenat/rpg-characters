@@ -190,10 +190,21 @@ def build(choices, creation, abilities_skills, *, module, license, attribution, 
     ac = ac_rules['base'] + dexterity + (armor['ac_bonus'] if armor else 0) + bonus(
         cls['defenses'][armor['category'] if armor else 'unarmored'])
     speed = ancestry['speed']
+    armor_rules = creation['armor_rules']
+    # An armour without a Strength value never relieves its penalties.
+    strong = bool(armor) and armor.get('strength') is not None and scores['str'] >= armor['strength']
     if armor and armor['speed_penalty']:
-        relief = creation['armor_rules']['strength_reduces_speed_penalty_ft'] if scores['str'] >= armor['strength'] else 0
+        relief = armor_rules['strength_reduces_speed_penalty_ft'] if strong else 0
         speed += min(0, armor['speed_penalty'] + relief)
-    skills = {skill: {'rank': rank[skill], 'bonus': scores[attribute] + bonus(rank[skill])}
+    penalty = {}
+    if armor and not strong:
+        if 'check_penalty' not in armor or 'check_penalty_attributes' not in armor_rules:
+            affects.add('skills')  # the module does not say: no skill value is offered as computed
+        elif armor['check_penalty']:
+            exempt = set(armor_rules.get('flexible_exempt_skills') or []) if armor.get('flexible') else set()
+            penalty = {skill: armor['check_penalty'] for skill, attribute in skill_list.items()
+                       if attribute in armor_rules['check_penalty_attributes'] and skill not in exempt}
+    skills = {skill: {'rank': rank[skill], 'bonus': scores[attribute] + bonus(rank[skill]) + penalty.get(skill, 0)}
               for skill, attribute in skill_list.items()}
 
     unavailable = {}
@@ -259,6 +270,20 @@ def combat(character):
         if value[field] is None:
             value['unavailable'][field] = UNCOMPUTED
     return value
+
+
+def skill_choice(choices, creation, abilities_skills):
+    """(number of skills to choose, skills already trained) for `choices`, whatever skills they hold; None when other
+    choices are not allowed yet."""
+    probe = dict(choices, skills=[])
+    try:
+        _, derived = build(probe, creation, abilities_skills, module={'id': '', 'version': '', 'sha256': ''},
+                           license='', attribution='')
+    except SkillChoice as error:
+        return error.count, set(error.trained)
+    except ValueError:
+        return None
+    return 0, {skill for skill, rank in derived['skill_ranks'].items() if rank}
 
 
 def default_choices(creation, abilities_skills, *, class_ref, ancestry_ref, background_ref, heritage_ref=None):
