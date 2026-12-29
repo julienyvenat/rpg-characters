@@ -5,21 +5,24 @@ attack of each spellcasting class; their bonus starts from the ability check bon
 `checks.py` (ability modifier, exhaustion, unsupported effects) and adds what the pinned
 catalogue grants: proficiency of the starting class (same reading as saving throws),
 the ranged bonus of a fighting style feat, the spell attack base. The table sends that
-bonus to rpg-rules as the roller's `modifier`; the engine resolves the roll.
+bonus to rpg-rules as the roller's `modifier`; the engine resolves the roll. Each check carries its `label` from the
+rules module of the edition, in the language asked (None without a module: the table then names it itself).
 """
 from .checks import check_bonus, check_bonuses
 from .mechanics import validate_snapshot
 from .rules_context import _item
+from .rules_module import check_label
 
 
-def roll_options(character, snapshot):
+def roll_options(character, snapshot, module=None):
     envelope = validate_snapshot(snapshot, character.edition_id, snapshot.get('lang', 'en'),
                                  version=character.adapter_version)
     catalog = envelope['data']
     rules, entities = catalog['mechanics']['rules'], catalog['mechanics']['entities']
     checks = check_bonuses(character, snapshot)['items']
     value = {'character_id': character.id, 'character_version': character.version,
-             'checks': [{key: check.get(key) for key in ('check', 'ability', 'bonus', 'unavailable')} for check in checks],
+             'checks': [{key: check.get(key) for key in ('check', 'ability', 'bonus', 'unavailable')}
+                        | {'label': check_label(module, check['check'])} for check in checks],
              'attacks': [], 'catalog': {key: catalog[key] for key in ('version', 'sha256')},
              'license': envelope['license'], 'attribution': envelope['attribution']}
     progression = character.data.get('progression')

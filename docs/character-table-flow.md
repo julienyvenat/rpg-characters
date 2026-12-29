@@ -90,8 +90,11 @@ GET /api/v1/characters/{id}/roll-options?lang=fr
 Ce que la fiche lance en un geste, pour les boutons de la table (lecture
 complète : propriétaire ou MJ ; MCP `list_roll_options`) :
 
-- `checks[]` : `{check, ability, bonus, unavailable}`, les mêmes que `check-bonuses`
-  (`ability` : caractéristique du test, `null` pour l'initiative) ;
+- `checks[]` : `{check, ability, bonus, unavailable, label}`, les mêmes que `check-bonuses`
+  (`ability` : caractéristique du test, `null` pour l'initiative). `label` est le nom du jet dans la langue
+  demandée, lu dans le module de règles de l'édition du personnage (facette `abilities_skills`, et
+  `resolution` pour « Jet de sauvegarde · Force ») : la table l'affiche à la place de sa propre table de
+  noms. `null` pour l'initiative (le module n'en nomme pas) et quand rpg-rules ne répond pas ;
 - `attacks[]`, `kind: "weapon"` pour chaque arme de l'inventaire : `id`
   (`weapon:<ref>[#instance]`), `ref`, `name` (libellé du catalogue dans la
   langue demandée), `equipped`, `weapon_type`, `ability`, `range`

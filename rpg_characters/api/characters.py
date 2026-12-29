@@ -217,7 +217,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     def roll_options(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         return repository.roll_options(principal, 'character/' + str(ident), request.state.request_id,
                                        catalog=lambda character: get_mechanics(rules, character.edition_id, lang,
-                                                                               version=character.adapter_version))
+                                                                               version=character.adapter_version),
+                                       module=lambda character: rules.module(character.edition_id, lang, request.state.request_id))
 
     @app.patch('/api/v1/characters/{ident}')
     def metadata(request: Request, ident: UUID, value: UpdateMetadata, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
@@ -588,17 +589,18 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         character_id, request_id = 'character/' + str(ident), request.state.request_id
         # Same reading as /export: the owner or the campaign GM (403 for another player, 404 otherwise).
         character = repository.visible(principal, character_id, request_id, full=True)
-        labels, entities, bonuses, roll, attribution = {}, {}, None, None, None
+        labels, entities, bonuses, roll, attribution, module = {}, {}, None, None, None, None
         if character['adapter_version'] != TEXT_ADAPTER:
             catalog = snapshot(request, lang, character['adapter_version'])
             labels, entities = catalog['data']['labels'], catalog['data']['mechanics']['entities']
             attribution = '{}, {}'.format(catalog['attribution'], catalog['license'])
+            module = rules.module(character['edition_id'], lang, request_id)
             if character['data'].get('progression'):
                 bonuses = repository.check_bonuses(principal, character_id, request_id)
                 roll = repository.roll_options(principal, character_id, request_id, catalog=lambda _: catalog)
         model = pdf_export.sheet_model(character, lang=lang, labels=labels, entities=entities, bonuses=bonuses,
                                        roll=roll, portrait=pdf_portrait(principal, character, request_id),
-                                       attribution=attribution)
+                                       attribution=attribution, module=module)
         content = render_sheet(model, theme(universe_style(character.get('universe_ref')), ink))
         name = pdf_export.filename(character.get('name'), lang, ink)
         return Response(content, media_type='application/pdf', headers={

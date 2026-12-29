@@ -181,7 +181,7 @@ def test_configuration_and_mcp_selection(tmp_path, monkeypatch):
             Settings(tmp_path, **changes)
     settings = Settings(tmp_path, development=True, rules_origin='http://127.0.0.1:8765', rules_transport='mcp')
     client = RulesClient(settings)
-    assert isinstance(client.transport, McpTransport)
+    assert isinstance(client.transport.inner, McpTransport)  # the autouse fixture wraps the transport
     client.close()
     monkeypatch.setenv('CHARACTERS_DEVELOPMENT', 'yes')
     with pytest.raises(ValueError):

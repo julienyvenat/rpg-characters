@@ -8,9 +8,9 @@ import re
 import unicodedata
 
 from . import frontend_sheet as sheet_view
+from rpg_characters.core.character import ABILITIES
 from .frontend_forms import label
 
-ABILITIES = ('strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma')
 TEXT = {
     'en': {'lang': 'en', 'colon': ': ', 'level': 'Level', 'ac': 'Armour class', 'initiative': 'Initiative',
            'speed': 'Speed', 'ft': 'ft', 'hp': 'Hit points', 'hp_temp': 'Temporary HP', 'proficiency': 'Proficiency',
@@ -23,9 +23,7 @@ TEXT = {
            'feats': 'Feats', 'species': 'Species', 'background': 'Background', 'size': 'size',
            'languages': 'Languages', 'tools': 'Tools', 'armor': 'Armour training', 'weapons': 'Weapons',
            'conditions': 'Conditions', 'exhaustion': 'Exhaustion', 'story': 'Story', 'description': 'Description',
-           'public_description': 'Public description', 'text_sheet': 'Sheet', 'gp': 'gp', 'sp': 'sp', 'cp': 'cp',
-           'strength': 'Strength', 'dexterity': 'Dexterity', 'constitution': 'Constitution',
-           'intelligence': 'Intelligence', 'wisdom': 'Wisdom', 'charisma': 'Charisma', 'file': 'sheet', 'unnamed': 'character',
+           'public_description': 'Public description', 'text_sheet': 'Sheet', 'file': 'sheet', 'unnamed': 'character',
            'file_light': 'light-ink'},
     'fr': {'lang': 'fr', 'colon': ' : ', 'level': 'Niveau', 'ac': 'Classe d’armure', 'initiative': 'Initiative',
            'speed': 'Vitesse', 'ft': 'pi', 'hp': 'Points de vie', 'hp_temp': 'PV temporaires', 'proficiency': 'Maîtrise',
@@ -39,8 +37,6 @@ TEXT = {
            'size': 'taille', 'languages': 'Langues', 'tools': 'Outils', 'armor': 'Armures maîtrisées',
            'weapons': 'Armes', 'conditions': 'États', 'exhaustion': 'Épuisement', 'story': 'Histoire',
            'description': 'Description', 'public_description': 'Description publique', 'text_sheet': 'Fiche',
-           'gp': 'po', 'sp': 'pa', 'cp': 'pc', 'strength': 'Force', 'dexterity': 'Dextérité',
-           'constitution': 'Constitution', 'intelligence': 'Intelligence', 'wisdom': 'Sagesse', 'charisma': 'Charisme',
            'file': 'fiche', 'unnamed': 'personnage', 'file_light': 'encre-legere'},
 }
 SIZES = {'fr': {'tiny': 'très petite', 'small': 'petite', 'medium': 'moyenne', 'large': 'grande', 'huge': 'très grande',
@@ -111,9 +107,10 @@ def filename(name, lang, ink, document='sheet'):
     return slug + '-' + (NOTEBOOK_TEXT[lang] if document == 'notebook' else t)['file'] + ('-' + t['file_light'] if ink == 'light' else '') + '.pdf'
 
 
-def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, attribution):
+def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, attribution, module=None):
     """Everything the sheet shows, as translated rows for `core.pdf.sheet.render_sheet`."""
     t = TEXT[lang]
+    shown = sheet_view.display(module, lang)
     data = character.get('data') or {}
     footer = ' · '.join(part for part in (character.get('name'), 'JDR 4.0', attribution) if part)
     model = {'lang': lang, 't': t, 'name': character.get('name') or '?', 'portrait': portrait, 'footer': footer}
@@ -123,7 +120,7 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
         model['story'] = [(t['text_sheet'], data['text_sheet'])] + story
         return model
     hero = sheet_view.hero(character, labels)
-    stats = sheet_view.stats(character, bonuses or {})
+    stats = sheet_view.stats(character, bonuses or {}, shown['skills'])
     progression = data.get('progression') or {}
     origin = data.get('creation', data)
     derived = character.get('derived') or {}
@@ -153,16 +150,16 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
 
     scores = stats['scores']
     if scores:
-        model['abilities'] = [(sheet_view.ABILITY_SHORT[lang][name], str(scores.get(name, '—')),
+        model['abilities'] = [(shown['ability_short'][name], str(scores.get(name, '—')),
                                signed(by_check.get('ability/' + name, {}).get('bonus'))) for name in ABILITIES]
         first_class = (progression.get('class_levels') or [origin.get('class_ref')])[0]
         class_data = (entities.get(first_class) or {}).get('data') or {}
         saves = set(class_data.get('saving_throws') or [])
-        model['saves'] = [{'label': t[name], 'proficient': name in saves,
+        model['saves'] = [{'label': shown['ability_names'][name], 'proficient': name in saves,
                            'bonus': signed(by_check.get('save/' + name, {}).get('bonus'))} for name in ABILITIES]
         skills = stats['trained_skills'] + stats['other_skills']
-        model['skills'] = sorted(({'label': sheet_view.SKILL_NAMES[lang][skill['name']] + ' ('
-                                            + sheet_view.ABILITY_SHORT[lang][skill['ability']] + ')',
+        model['skills'] = sorted(({'label': shown['skill_names'][skill['name']] + ' ('
+                                            + shown['ability_short'][skill['ability']] + ')',
                                    'proficient': skill['trained'], 'expertise': skill['expertise'],
                                    'bonus': signed(skill['bonus'])} for skill in skills),
                                  key=lambda row: unicodedata.normalize('NFKD', row['label']).lower())
@@ -184,15 +181,15 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
             (t['weapons'], [training(value, lang) for value in class_data.get('weapon_proficiencies') or []]),
         ] + ([(t['conditions'], conditions)] if conditions else [])
 
-    model['attacks'] = [_attack(attack, t, lang, labels) for attack in (roll or {}).get('attacks', [])]
-    bag = sheet_view.inventory(character, labels, '')
+    model['attacks'] = [_attack(attack, t, lang, labels, shown) for attack in (roll or {}).get('attacks', [])]
+    bag = sheet_view.inventory(character, labels, '', shown['coins'])
 
     def items(rows):
         return ', '.join(row['label'] + (' ×' + str(row['quantity']) if (row.get('quantity') or 1) > 1 else '')
                          for row in rows) or t['nothing']
     purse = bag['purse']
     model['equipment'] = [(t['equipped_slots'], items(bag['equipped'])), (t['bag'], items(bag['bag']))] + (
-        [(t['purse'], f"{purse['gp']} {t['gp']} {purse['sp']} {t['sp']} {purse['cp']} {t['cp']}")] if purse else [])
+        [(t['purse'], ' '.join(f"{coin['amount']} {coin['abbreviation']}" for coin in purse))] if purse else [])
 
     magic = sheet_view.spells(character, entities)
     levels = [(t['cantrips'] if level == 0 else '—' if level == 99 else f"{t['spell_level']} {level}",
@@ -217,11 +214,11 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
     return model
 
 
-def _attack(attack, t, lang, labels):
+def _attack(attack, t, lang, labels, shown):
     bonus = '—' if attack.get('attack_bonus') is None else sheet_view.signed(attack['attack_bonus'])
     if attack['kind'] == 'spell':
         return (t['spell_attack'] + ' (' + label(attack['class'], labels) + ')', bonus, '—',
-                t[attack['ability']])
+                shown['ability_names'][attack['ability']])
     damage = ', '.join(part['dice'] + ('' if not part['bonus'] else sheet_view.signed(part['bonus']).replace('−', '-'))
                        + ' ' + DAMAGE.get(lang, {}).get(part['damage_type'], part['damage_type'])
                        for part in attack.get('damage') or []) or '—'

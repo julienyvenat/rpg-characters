@@ -133,3 +133,23 @@ mais pas encore dans ces écrans ; hors campagne l'XP n'est pas suivie et la CA
 n'est pas calculée par l'adaptateur de progression. L'en-tête montre l'initiale
 du personnage ; le portrait associé (route Characters authentifiée, CSP
 `img-src 'self'`) s'affiche en bas de l'onglet Stats.
+
+## Noms lus dans le module de règles (CDC Systèmes de règles multiples, lot 2)
+
+La fiche, le PDF, les repos, les jets et le formulaire de création n'ont plus de copie des noms de la 5e : ils lisent
+le module de règles de l'édition du personnage (`character.edition_id`), dans la langue de la page, par
+`RulesClient.module` (`GET /api/v1/editions/{e}/module/{facette}` ou MCP `get_rules_module`, facettes `resolution`,
+`abilities_skills`, `currency`, `action_economy`). La lecture est gardée en mémoire par édition et langue pendant
+`cache_ttl` ; si rpg-rules ne répond pas, elle est retentée après 30 s et la page s'affiche avec les identifiants
+bruts (`strength`, `stealth`, `gp`), sans erreur.
+
+| Affichage | Lu dans |
+|---|---|
+| noms et abréviations des caractéristiques, compétences | `abilities_skills` (`labels`, `abbreviations`, `skills`) |
+| modes de jet (Avantage…), dé du test | `resolution` (`kernel.modes`, `kernel.dice`, `labels`) |
+| bourse (po / pa / pc) | `currency` (`trade.change`, `coin_labels`) |
+| repos court / long | `action_economy` (`rests`) |
+
+La fiche garde ses identifiants longs (`strength`) ; la correspondance avec ceux du module (`str`) suit l'ordre de
+`abilities` du module, apparié à `core.character.ABILITIES` à un seul endroit (`rules_module.ability_ids`). Le modèle
+de fiche (six caractéristiques, modificateur, maîtrise, emplacements, dés de vie, classes, création) n'a pas changé.

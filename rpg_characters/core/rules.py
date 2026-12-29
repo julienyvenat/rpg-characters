@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import json
 import re
-from time import time
+from time import monotonic, time
 from typing import Protocol
 from uuid import UUID
 
@@ -13,8 +13,10 @@ import httpx
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 from rpg_characters.config import Settings, trusted_origin
 from rpg_characters.core.observability import current_request_id
+from rpg_characters.core.rules_module import MODULE_FACETS, facet_data, module_view
 
 MAX_BYTES = 256 * 1024
+MODULE_RETRY = 30  # seconds before a module that could not be read is asked again
 IDENT = re.compile(r'[a-z0-9]+(?:[_-][a-z0-9]+)*\Z')
 EDITION = re.compile(r'[a-z0-9]+(?:[_.-][a-z0-9]+)*\Z')
 
@@ -61,7 +63,8 @@ class RestTransport:
         self.transport = transport
 
     def fetch(self, edition, lang, kind, typ, slug, request_id, version=None):
-        path = (f'/api/v1/editions/{edition}/character-mechanics' if kind == 'mechanics' else
+        path = (f'/api/v1/editions/{edition}/module/{typ}' if kind == 'module' else
+                f'/api/v1/editions/{edition}/character-mechanics' if kind == 'mechanics' else
                 f'/api/v1/editions/{edition}/resolution' if kind == 'resolution' else
                 f'/api/v1/editions/{edition}/entity-types' if kind == 'types' else
                 f'/api/v1/editions/{edition}/entities/{typ}/{slug}')
@@ -98,7 +101,10 @@ class McpTransport:
             if kind == 'mechanics' and version:
                 args['version'] = version
             name = ('get_character_mechanics' if kind == 'mechanics' else
-                    'get_resolution_catalog' if kind == 'resolution' else 'list_entity_types')
+                    'get_resolution_catalog' if kind == 'resolution' else
+                    'get_rules_module' if kind == 'module' else 'list_entity_types')
+            if kind == 'module':
+                args['facet'] = typ
             if kind == 'entity':
                 name = 'get_entity'
                 args.update(type=typ, slug_or_name=slug)
@@ -137,6 +143,7 @@ class RulesClient:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.settings = settings
         self.transport = transport or (McpTransport(settings) if settings.rules_transport == 'mcp' else RestTransport(settings))
+        self.modules, self.module_failures = {}, {}
         self.engine = create_engine('sqlite:///' + str(settings.data_dir / 'rules-cache.sqlite'),
                                     connect_args={'check_same_thread': False})
         SQLModel.metadata.create_all(self.engine, tables=[CachedRules.__table__])
@@ -177,3 +184,37 @@ class RulesClient:
             session.add(record)
             session.commit()
         return json.loads(raw)
+
+    def module(self, edition, lang='en', request_id=None):
+        """The display view of the edition's rules module (`module_view`), cached per edition and language for
+        `cache_ttl` seconds; None when rpg-rules does not answer (asked again after `MODULE_RETRY` seconds). A facet the
+        module does not provide (404) stays empty."""
+        if lang not in ('en', 'fr') or not isinstance(edition, str) or not EDITION.fullmatch(edition):
+            return None
+        key, now = (edition, lang), monotonic()
+        if key in self.modules and now < self.modules[key][0]:
+            return self.modules[key][1]
+        if key in self.module_failures and now - self.module_failures[key] < MODULE_RETRY:
+            return None
+        from uuid import uuid4
+        try:
+            request_id = str(UUID(request_id or current_request_id()))
+        except (ValueError, TypeError, AttributeError):
+            request_id = str(uuid4())
+        facets = {}
+        try:
+            for facet in MODULE_FACETS:
+                try:
+                    facets[facet] = facet_data(self.transport.fetch(edition, lang, 'module', facet, None, request_id))
+                except RulesError as error:
+                    if error.code != 'not_found':
+                        raise
+            if not any(facets.values()):
+                raise RulesError()
+            view = module_view(facets)
+        except Exception:
+            self.module_failures[key] = now
+            return None
+        self.module_failures.pop(key, None)
+        self.modules[key] = now + self.settings.cache_ttl, view
+        return view

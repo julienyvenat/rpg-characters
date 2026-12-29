@@ -6,5 +6,5 @@
 <section><h2>{{ t.equipped_slots }}</h2><div class="items">{% for item in bag.equipped %}{{ item_card(item) }}{% else %}<p class="muted">{{ t.nothing_equipped }}</p>{% endfor %}</div></section>
 <section><h2>{{ t.bag }}</h2><form class="filter no-print" method="get" action="/characters/{{ ident }}/inventory" role="search"><input type="hidden" name="lang" value="{{ lang }}"><label>{{ t.filter }}<input type="search" name="q" value="{{ bag.query }}" maxlength="100" placeholder="{{ t.filter_placeholder }}"></label><button class="secondary">{{ t.filter }}</button></form>
 <div class="items">{% for item in bag.bag %}{{ item_card(item) }}{% else %}<p>—</p>{% endfor %}</div></section>
-<section><h2>{{ t.purse }}</h2>{% if bag.purse %}<p class="purse"><span>{{ bag.purse.gp }} {{ t.gp }}</span><span>{{ bag.purse.sp }} {{ t.sp }}</span><span>{{ bag.purse.cp }} {{ t.cp }}</span></p><p class="muted">{{ t.purse_note }}</p>{% else %}<p>—</p>{% endif %}</section>
+<section><h2>{{ t.purse }}</h2>{% if bag.purse %}<p class="purse">{% for coin in bag.purse %}<span>{{ coin.amount }} {{ coin.abbreviation }}</span>{% endfor %}</p><p class="muted">{{ t.purse_note }}</p>{% else %}<p>—</p>{% endif %}</section>
 {% endblock %}
