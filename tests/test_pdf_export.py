@@ -18,7 +18,7 @@ from sqlmodel import Session
 
 from rpg_characters.api.app import create_app
 from rpg_characters.api.frontend_progression import progression_form, submitted_progression
-from rpg_characters.api.frontend_sheet import SKILL_NAMES
+from support.rules_module import FACETS
 from rpg_characters.api.pdf_export import TEXT
 from rpg_characters.core.pdf.document import luminance as luminance_of, theme
 from rpg_characters.core.pdf.sheet import render_sheet
@@ -185,7 +185,7 @@ def test_sheet_pdf_holds_every_part_of_the_sheet_in_english_and_french(pdf_api):
         for short in (('STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA') if lang == 'en' else ('FOR', 'DEX', 'CON', 'INT', 'SAG', 'CHA')):
             assert short in text
         assert str(progression['abilities']['strength']) in text
-        for name in SKILL_NAMES[lang].values():
+        for name in [skill['label'] for skill in FACETS[f'abilities_skills/{lang}']['data']['skills']]:
             assert name in text, (lang, name)
         assert ('Saving throws' if lang == 'en' else 'Jets de sauvegarde').upper() in text  # section titles in capitals
         # Attaques : armes de l'inventaire et attaque de sort.

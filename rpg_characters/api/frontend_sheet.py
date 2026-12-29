@@ -1,19 +1,26 @@
 """Display-only shaping of REST payloads for the mobile sheet; no rule is computed here."""
 from rpg_characters.core.checks import SKILL_ABILITIES
+from rpg_characters.core.rules_module import ability_ids
 
 DICE_COOKIE = 'characters_dice_mode'
 TABS = ('stats', 'inventory', 'spells', 'story')
 CHANGE_FIELDS = {'damage': 'amount', 'heal': 'amount', 'temporary_hp': 'amount',
                  'add_condition': 'ref', 'remove_condition': 'ref', 'add_item': 'ref', 'remove_item': 'ref'}
 
+# Dice sentences; `{die}` and `{modes}` come from the module (`display`).
+DICE_TEXT = {'en': {'die_result': '{die} result', 'roll_auto_note': 'The server rolls the {die}.',
+                    'roll_manual_note': 'Roll your own {die} and enter the face shown.', 'second_die': 'Second {die} ({modes})'},
+             'fr': {'die_result': 'Résultat du {die}', 'roll_auto_note': 'Le serveur lance le {die}.',
+                    'roll_manual_note': 'Lancez votre {die} et saisissez la face obtenue.', 'second_die': 'Second {die} ({modes})'}}
+DIE = {'en': 'die', 'fr': 'dé'}
+OR = {'en': ' or ', 'fr': ' ou '}
+REST_KINDS = ('short', 'long')  # the kinds of `POST /rest`, offered by id when the module cannot name them
 TEXT = {
     'en': {'stats': 'Stats', 'spells_tab': 'Spells', 'story': 'Story', 'xp': 'XP', 'xp_untracked': 'not tracked',
            'ac': 'AC', 'initiative': 'Init.', 'speed': 'Speed', 'ft': 'ft', 'modifier': 'Modifier', 'score': 'Score',
            'saves': 'Saving throws', 'skills': 'Proficient skills', 'other_skills': 'Other skills', 'roll': 'Roll',
-           'dice_mode': 'Dice', 'dice_auto': 'Automatic', 'dice_manual': 'Real dice', 'die_result': 'd20 result',
-           'roll_auto_note': 'The server rolls the d20.', 'roll_manual_note': 'Roll your own d20 and enter the face shown.',
-           'modifier_added': 'Modifier added automatically', 'total': 'Total', 'roll_normal': 'Normal', 'roll_advantage': 'Advantage', 'roll_disadvantage': 'Disadvantage',
-           'second_die': 'Second d20 (advantage or disadvantage)',
+           'dice_mode': 'Dice', 'dice_auto': 'Automatic', 'dice_manual': 'Real dice', 
+           'modifier_added': 'Modifier added automatically', 'total': 'Total',
            'roll_again': 'Roll again', 'back_sheet': 'Back to the sheet', 'unavailable_bonus': 'Modifier unavailable',
            'proposals': 'Proposed by the GM', 'accept': 'Accept', 'already_done': 'Already done', 'reject': 'Decline',
            'proposal_pending': 'Waiting for the player', 'propose': 'Propose a change', 'propose_note': 'The player confirms before anything changes.',
@@ -26,15 +33,12 @@ TEXT = {
            'background_known': 'Known background', 'gm_information': 'From the GM', 'private_only': 'Visible to you only',
            'party_info': 'Shared with the party', 'add_note': 'Give information', 'title': 'Title', 'body': 'Text',
            'visibility': 'Visibility', 'private': 'This player only', 'party': 'Whole party', 'journal': 'Revision log',
-           'no_notes': 'No information from the GM yet.', 'portrait': 'Portrait', 'quantity_short': '×',
-           'gp': 'gp', 'sp': 'sp', 'cp': 'cp'},
+           'no_notes': 'No information from the GM yet.', 'portrait': 'Portrait', 'quantity_short': '×'},
     'fr': {'stats': 'Stats', 'spells_tab': 'Sorts', 'story': 'Histoire', 'xp': 'XP', 'xp_untracked': 'non suivie',
            'ac': 'CA', 'initiative': 'Init.', 'speed': 'Vitesse', 'ft': 'pi', 'modifier': 'Modificateur', 'score': 'Valeur',
            'saves': 'Jets de sauvegarde', 'skills': 'Compétences maîtrisées', 'other_skills': 'Autres compétences', 'roll': 'Lancer',
-           'dice_mode': 'Dés', 'dice_auto': 'Automatique', 'dice_manual': 'Vrais dés', 'die_result': 'Résultat du d20',
-           'roll_auto_note': 'Le serveur lance le d20.', 'roll_manual_note': 'Lancez votre d20 et saisissez la face obtenue.',
-           'modifier_added': 'Modificateur ajouté automatiquement', 'total': 'Total', 'roll_normal': 'Normal', 'roll_advantage': 'Avantage', 'roll_disadvantage': 'Désavantage',
-           'second_die': 'Second d20 (avantage ou désavantage)',
+           'dice_mode': 'Dés', 'dice_auto': 'Automatique', 'dice_manual': 'Vrais dés', 
+           'modifier_added': 'Modificateur ajouté automatiquement', 'total': 'Total',
            'roll_again': 'Relancer', 'back_sheet': 'Retour à la fiche', 'unavailable_bonus': 'Modificateur indisponible',
            'proposals': 'Proposé par le MJ', 'accept': 'Accepter', 'already_done': 'Déjà fait', 'reject': 'Refuser',
            'proposal_pending': 'En attente du joueur', 'propose': 'Proposer une modification', 'propose_note': 'Le joueur confirme avant tout changement.',
@@ -47,36 +51,51 @@ TEXT = {
            'background_known': 'Background connu', 'gm_information': 'Donné par le MJ', 'private_only': 'Visible par toi seul',
            'party_info': 'Connu du groupe', 'add_note': 'Donner une information', 'title': 'Titre', 'body': 'Texte',
            'visibility': 'Visibilité', 'private': 'Ce joueur seul', 'party': 'Tout le groupe', 'journal': 'Journal des révisions',
-           'no_notes': 'Aucune information du MJ pour l’instant.', 'portrait': 'Portrait', 'quantity_short': '×',
-           'gp': 'po', 'sp': 'pa', 'cp': 'pc'},
+           'no_notes': 'Aucune information du MJ pour l’instant.', 'portrait': 'Portrait', 'quantity_short': '×'},
 }
-SKILL_NAMES = {
-    'en': {'acrobatics': 'Acrobatics', 'animal_handling': 'Animal Handling', 'arcana': 'Arcana', 'athletics': 'Athletics',
-           'deception': 'Deception', 'history': 'History', 'insight': 'Insight', 'intimidation': 'Intimidation',
-           'investigation': 'Investigation', 'medicine': 'Medicine', 'nature': 'Nature', 'perception': 'Perception',
-           'performance': 'Performance', 'persuasion': 'Persuasion', 'religion': 'Religion',
-           'sleight_of_hand': 'Sleight of Hand', 'stealth': 'Stealth', 'survival': 'Survival'},
-    'fr': {'acrobatics': 'Acrobaties', 'animal_handling': 'Dressage', 'arcana': 'Arcanes', 'athletics': 'Athlétisme',
-           'deception': 'Tromperie', 'history': 'Histoire', 'insight': 'Intuition', 'intimidation': 'Intimidation',
-           'investigation': 'Investigation', 'medicine': 'Médecine', 'nature': 'Nature', 'perception': 'Perception',
-           'performance': 'Représentation', 'persuasion': 'Persuasion', 'religion': 'Religion',
-           'sleight_of_hand': 'Escamotage', 'stealth': 'Discrétion', 'survival': 'Survie'},
-}
-ABILITY_SHORT = {'en': {'strength': 'STR', 'dexterity': 'DEX', 'constitution': 'CON', 'intelligence': 'INT', 'wisdom': 'WIS', 'charisma': 'CHA'},
-                 'fr': {'strength': 'FOR', 'dexterity': 'DEX', 'constitution': 'CON', 'intelligence': 'INT', 'wisdom': 'SAG', 'charisma': 'CHA'}}
+
+
+class Raw(dict):
+    """Names by identifier; an identifier the module does not name shows as itself."""
+    def __missing__(self, key):
+        return key
+
+
+def display(module, lang):
+    """Names and labels the pages show, read from the edition's rules module (`rules_module.module_view`, None when
+    rpg-rules does not answer: identifiers are then shown as they are)."""
+    view = module or {'abilities': [], 'skills': [], 'modes': [], 'coins': [], 'rests': [], 'die': None}
+    long_ids = {value: key for key, value in ability_ids(view).items()}
+    modes = view['modes'] or [{'id': 'normal', 'label': 'normal'}]  # the only mode `POST /rolls` takes without a module
+    rests = view['rests'] or [{'id': key, 'label': key} for key in REST_KINDS]
+    die = view['die'] or DIE[lang]
+    by_id = {item['id']: item for item in view['abilities']}
+    names = Raw({long: by_id[short]['label'] for short, long in long_ids.items()})
+    return {
+        'ability_short': Raw({long: by_id[short]['abbreviation'] for short, long in long_ids.items()}),
+        'ability_names': names,
+        'skill_names': Raw({item['id']: item['label'] for item in view['skills']}),
+        'skills': [{'name': item['id'], 'ability': long_ids.get(item['ability'], item['ability'])}
+                   for item in view['skills']] or None,
+        'modes': modes, 'mode_labels': Raw({item['id']: item['label'] for item in modes}),
+        'rests': rests, 'coins': view['coins'],
+        'text': {key: value.format(die=die, modes=OR[lang].join(item['label'].lower() for item in modes if item['id'] != 'normal'))
+                 for key, value in DICE_TEXT[lang].items()},
+        'names': names,
+    }
 
 
 def signed(value):
     return '—' if value is None else ('+' if value >= 0 else '−') + str(abs(value))
 
 
-def check_label(check, t, lang):
+def check_label(check, t, shown):
     kind, _, name = check.partition('/')
     if check == 'initiative':
         return t['initiative']
     if kind == 'skill':
-        return SKILL_NAMES[lang].get(name, name)
-    ability = t.get(name, name)
+        return shown['skill_names'][name]
+    ability = shown['ability_names'][name]
     return ability if kind == 'ability' else t['saves'] + ' · ' + ability
 
 
@@ -101,28 +120,38 @@ def hero(character, labels):
             'speed': combat.get('walk_speed_ft'), 'xp': None}
 
 
-def stats(character, bonuses):
+def stats(character, bonuses, skills=None):
     progression = (character.get('data') or {}).get('progression') or {}
     by_check = {item['check']: item for item in bonuses.get('items', [])}
     trained = set(progression.get('skill_proficiencies', []))
+    pairs = [(item['name'], item['ability']) for item in skills] if skills else list(SKILL_ABILITIES.items())
     skills = [{'name': name, 'ability': ability, 'check': 'skill/' + name, 'trained': name in trained,
                'expertise': name in progression.get('expertise', []),
-               'bonus': by_check.get('skill/' + name, {}).get('bonus')} for name, ability in SKILL_ABILITIES.items()]
+               'bonus': by_check.get('skill/' + name, {}).get('bonus')} for name, ability in pairs]
     return {'by_check': by_check, 'trained_skills': [s for s in skills if s['trained']],
             'other_skills': [s for s in skills if not s['trained']],
             'scores': progression.get('abilities') or (character.get('data') or {}).get('creation', {}).get('abilities', {})}
 
 
-def inventory(character, labels, query):
+def inventory(character, labels, query, coins=()):
     state = character.get('state') or {}
     items = state.get('inventory') or (character.get('data') or {}).get('creation', {}).get('equipment', {}).get('items', [])
     needle = (query or '').strip().lower()
     named = [dict(item, label=labels.get(item['ref']) or item['ref'].split('/')[-1].replace('-', ' ').title()) for item in items]
     bag = [item for item in named if not item.get('equipped') and (not needle or needle in item['label'].lower())]
     cp = (character.get('data') or {}).get('creation', {}).get('equipment', {}).get('currency_cp')
-    purse = None if cp is None else {'gp': cp // 100, 'sp': cp % 100 // 10, 'cp': cp % 10}
+    purse = None if cp is None else change(cp, coins)
     return {'equipped': [item for item in named if item.get('equipped')], 'bag': bag, 'purse': purse,
             'item_total': len(named), 'query': query or ''}
+
+
+def change(amount, coins):
+    """`amount` (in the smallest coin) as the module's change coins, largest first: `[{'id', 'abbreviation', 'amount'}]`."""
+    parts = []
+    for coin in sorted(coins, key=lambda coin: -coin['value']):
+        count, amount = divmod(amount, coin['value'])
+        parts.append({'id': coin['id'], 'abbreviation': coin['abbreviation'], 'amount': count})
+    return parts or [{'id': 'cp', 'abbreviation': 'cp', 'amount': amount}]
 
 
 def spells(character, entities):

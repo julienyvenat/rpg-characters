@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from rpg_characters.core.rules import RulesError
 
 from rpg_characters.core.character import ABILITIES, TEXT_ADAPTER
+from rpg_characters.core.mechanics import EDITION
 from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
 from rpg_characters.core.sso import csrf
@@ -42,8 +43,7 @@ TEXT = {
            'standard_array': 'Standard array', 'point_buy': 'Point buy', 'wealth': 'Starting wealth selected; no starting equipment.',
            'review': 'Review all selections before confirming.', 'count': 'Choose', 'public': 'Public profile',
            'progression_limited': 'Level choices are not available for this character in this screen.', 'subclass': 'Subclass',
-           'mastery': 'Weapon mastery', 'asi': 'Ability score improvement (+2)', 'strength': 'Strength', 'dexterity': 'Dexterity',
-           'constitution': 'Constitution', 'intelligence': 'Intelligence', 'wisdom': 'Wisdom', 'charisma': 'Charisma'},
+           'mastery': 'Weapon mastery', 'asi': 'Ability score improvement (+2)'},
     'fr': {'characters': 'Personnages', 'new': 'Créer un personnage', 'empty': 'Aucun personnage pour le moment.', 'sheet': 'Fiche de personnage',
            'inventory': 'Inventaire', 'history': 'Historique', 'progression': 'Monter de niveau', 'class': 'Classe', 'origin': 'Origine',
            'species': 'Espèce', 'background': 'Historique d’origine', 'abilities': 'Caractéristiques', 'increases': 'Augmentations d’origine',
@@ -59,8 +59,7 @@ TEXT = {
            'standard_array': 'Tableau standard', 'point_buy': 'Achat de points', 'wealth': 'Richesse de départ choisie ; aucun équipement de départ.',
            'review': 'Vérifiez toutes les sélections avant de confirmer.', 'count': 'Choisissez', 'public': 'Profil public',
            'progression_limited': 'Les choix de niveau de ce personnage ne sont pas disponibles sur cet écran.', 'subclass': 'Sous-classe',
-           'mastery': 'Maîtrise des armes', 'asi': 'Augmentation de caractéristique (+2)', 'strength': 'Force', 'dexterity': 'Dextérité',
-           'constitution': 'Constitution', 'intelligence': 'Intelligence', 'wisdom': 'Sagesse', 'charisma': 'Charisme'},
+           'mastery': 'Maîtrise des armes', 'asi': 'Augmentation de caractéristique (+2)'},
 }
 TEXT['en'].update({'ability_method': 'Ability generation', 'class_skills': 'Class skills', 'size': 'Size',
                    'profile_edit': 'Edit profile', 'description': 'Private description', 'description_public': 'Public description',
@@ -87,7 +86,7 @@ HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Con
 
 TEXT['en'].update({'resources': 'Resources', 'temporary_hp': 'Temporary hit points', 'spell_slots': 'Spell slots',
     'spend': 'Spend', 'pact': 'Pact magic', 'exhaustion': 'Exhaustion', 'change': 'Change', 'add_condition': 'Add condition',
-    'remove_condition': 'Remove condition', 'hit_dice': 'Hit dice', 'rest': 'Declare a rest', 'short': 'Short rest', 'long': 'Long rest',
+    'remove_condition': 'Remove condition', 'hit_dice': 'Hit dice', 'rest': 'Declare a rest',
     'started_at': 'Start — campaign time in seconds', 'ended_at': 'End — campaign time in seconds',
     'initial_hp': 'Hit points at the start', 'sleep_seconds': 'Sleep (seconds)', 'light_activity_seconds': 'Light activity (seconds)',
     'interruptions': 'Interruptions — one per line', 'resumed': 'Rest resumed after interruption', 'yes': 'Yes', 'no': 'No',
@@ -98,7 +97,7 @@ TEXT['en'].update({'resources': 'Resources', 'temporary_hp': 'Temporary hit poin
     'resources_intro': 'Track spent resources and current conditions. Every change is recorded in the character history.'})
 TEXT['fr'].update({'resources': 'Ressources', 'temporary_hp': 'Points de vie temporaires', 'spell_slots': 'Emplacements de sorts',
     'spend': 'Dépenser', 'pact': 'Magie de pacte', 'exhaustion': 'Épuisement', 'change': 'Modifier', 'add_condition': 'Ajouter un état',
-    'remove_condition': 'Retirer un état', 'hit_dice': 'Dés de vie', 'rest': 'Déclarer un repos', 'short': 'Repos court', 'long': 'Repos long',
+    'remove_condition': 'Retirer un état', 'hit_dice': 'Dés de vie', 'rest': 'Déclarer un repos',
     'started_at': 'Début — temps de campagne en secondes', 'ended_at': 'Fin — temps de campagne en secondes',
     'initial_hp': 'Points de vie au début', 'sleep_seconds': 'Sommeil (secondes)', 'light_activity_seconds': 'Activité légère (secondes)',
     'interruptions': 'Interruptions — une par ligne', 'resumed': 'Repos repris après interruption', 'yes': 'Oui', 'no': 'Non',
@@ -143,15 +142,17 @@ def register_frontend(app, settings):
         character = values.get('character', {})
         can_progress = (character.get('adapter_version') in (PROGRESSION_VERSION, GAME_VERSION)
                         and (not character.get('state') or character.get('adapter_version') == GAME_VERSION))
-        context = {'can_progress': can_progress, 'request': request, 'lang': lang, 't': TEXT[lang],
+        shown = values.pop('shown', None) or sheet_view.display(None, lang)
+        # Ability names of the module also label the creation form (`t[ability]`), like the dice sentences.
+        context = {'can_progress': can_progress, 'request': request, 'lang': lang, 't': TEXT[lang] | shown['names'] | shown['text'],
                    'switch_url': request.url.path + '?' + urlencode(params),
                    'csrf_token': csrf(request.cookies.get(app.state.sso.settings.cookie, '')),
                    'actor': actor, 'hub_origin': app.state.sso.settings.hub_origin,
                    'portrait_generation_enabled': settings.portrait_generation_enabled,
                    'rules_origin': settings.rules_origin, 'label': label, 'abilities': ABILITIES,
                    'operation_id': str(uuid4()), 'new_operation_id': lambda: str(uuid4()),
-                   'signed': sheet_view.signed, 'skill_names': sheet_view.SKILL_NAMES[lang],
-                   'ability_short': sheet_view.ABILITY_SHORT[lang], 'tab': None, 'proposals': None, 'progress': None,
+                   'signed': sheet_view.signed, **{key: shown[key] for key in (
+                       'skill_names', 'ability_short', 'ability_names', 'modes', 'mode_labels', 'rests', 'coins')}, 'tab': None, 'proposals': None, 'progress': None,
                    'hero': sheet_view.hero(character, values.get('labels') or {}) if character else None,
                    'dice_mode': dice_mode(request), 'join': join,
                    'join_query': ('&' + join_query(join)) if join else '', **values}
@@ -163,6 +164,14 @@ def register_frontend(app, settings):
                 "form-action 'self'", "form-action 'self' " + app.state.sso.settings.hub_origin)}
         return templates.TemplateResponse(request=request, name=template, context=context,
                                           status_code=status, headers=headers)
+
+    async def shown(request, character):
+        """Names and labels of the character's edition, from its rules module; identifiers as they are if unreachable."""
+        lang, edition = language(request), (character or {}).get('edition_id')
+        module = None
+        if edition and character.get('adapter_version') != TEXT_ADAPTER:
+            module = await run_in_threadpool(app.state.rules.module, edition, lang, request.state.request_id)
+        return sheet_view.display(module, lang)
 
     async def names(request, character=None):
         version = (character or {}).get('adapter_version', settings.mechanics_version)
@@ -290,7 +299,7 @@ def register_frontend(app, settings):
         except (ValueError, KeyError, TypeError): return failure(request, 422, actor)
         campaigns, campaign_error = await campaign_choices(request, actor)
         join, _ = available(join or {}, campaigns)
-        return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error,
+        return render(request, 'new.html', shown=await shown(request, {'edition_id': EDITION}), actor=actor, options=options, defaults=defaults, fields=fields, error=error, campaigns=campaigns, campaign_error=campaign_error,
                       join=join, wizard_form=join_form(join or {}))
 
     def text_form(request, actor, join, *, form=None, error=None, status=200):
@@ -377,7 +386,7 @@ def register_frontend(app, settings):
         except (DependencyUnavailable,RulesError,CreationValidationError,ValueError,KeyError,TypeError):
             return await retry('La proposition est indisponible pour le moment. Votre description est conservée ; vous pouvez réessayer ou utiliser la création guidée.' if language(request)=='fr' else 'The proposal is temporarily unavailable. Your description is preserved; retry or use guided creation.')
         current=current_author()
-        return render(request,'new.html',actor=current,options=options,defaults=defaults,fields=fields,
+        return render(request,'new.html',shown=await shown(request,{'edition_id':EDITION}),actor=current,options=options,defaults=defaults,fields=fields,
                       wizard_form=wizard,campaigns=campaigns,campaign_error=campaign_error,proposed_profile=profile,join=join)
 
     @app.get('/characters/new', include_in_schema=False)
@@ -415,14 +424,14 @@ def register_frontend(app, settings):
             defaults, fields = creation_form(options, *refs, form=form)
             if action in ('roll', 'refresh'):
                 campaigns, campaign_error = await campaign_choices(request, actor)
-                return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
+                return render(request, 'new.html', shown=await shown(request, {'edition_id': EDITION}), actor=actor, options=options, defaults=defaults, fields=fields,
                               wizard_form=form, campaigns=campaigns, campaign_error=campaign_error, join=join,
                               rolled_scores=rolled['scores'] if action == 'roll' else [])
             choices = submitted_choices(defaults, fields, form)
             campaigns, campaign_error = await campaign_choices(request, actor)
             campaign = one(form, 'campaign_ref').strip()
             if campaign and campaign not in {item['ref'] for item in campaigns}:
-                return render(request, 'new.html', actor=actor, options=options, defaults=defaults, fields=fields,
+                return render(request, 'new.html', shown=await shown(request, {'edition_id': EDITION}), actor=actor, options=options, defaults=defaults, fields=fields,
                               wizard_form=form, campaigns=campaigns, campaign_error=campaign_error, join=join,
                               error='Choisissez une campagne disponible ou un personnage privé.' if language(request)=='fr'
                               else 'Choose an available campaign or a private character.')
@@ -454,10 +463,12 @@ def register_frontend(app, settings):
         if character.get('owner_sub') == actor['sub']:
             try: portraits = await run_in_threadpool(app.state.media.choices, actor['sub'], character.get('campaign_ref'), request.state.request_id, portrait_offset)
             except Exception: portrait_error = TEXT[language(request)]['unavailable']
-        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats',
+        display = await shown(request, character)
+        return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats', shown=display,
                       campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character),
-                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character), stats=sheet_view.stats(character, bonuses))
+                      proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
+                      stats=sheet_view.stats(character, bonuses, display['skills']))
 
     @app.post('/characters/{ident}/profile', include_in_schema=False)
     async def profile(request: Request, ident: UUID):
@@ -487,11 +498,11 @@ def register_frontend(app, settings):
         if status != 200: return failure(request, status, actor)
         status, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status != 200: return failure(request, status, actor)
-        labels = await names(request, character)
-        return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident),
+        labels, display = await names(request, character), await shown(request, character)
+        return render(request, kind + '.html', actor=actor, page=page, character=character, ident=str(ident), shown=display,
                       **permissions(character, actor), labels=labels, tab='inventory' if kind == 'inventory' else 'story',
                       proposals=await pending(request, ident, character), progress=await progress(request, ident, character),
-                      bag=sheet_view.inventory(character, labels, q) if kind == 'inventory' else None)
+                      bag=sheet_view.inventory(character, labels, q, display['coins']) if kind == 'inventory' else None)
 
     @app.get('/campaigns/{campaign}/progression', include_in_schema=False)
     async def party_progression(request: Request, campaign: str = PathParam(pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=64)):
@@ -557,7 +568,7 @@ def register_frontend(app, settings):
                 status, history = await rest(request, 'GET', path + '/history', params={'limit': 200, 'offset': history['total'] - 200})
                 if status != 200: return failure(request, status, actor)
             short_rest = last_short_rest(history['items'])
-        return render(request, 'resources.html', actor=actor, character=character, ident=str(ident),
+        return render(request, 'resources.html', actor=actor, character=character, ident=str(ident), shown=await shown(request, character),
                       **permissions(character, actor), **context, short_rest=short_rest)
 
     @app.post('/characters/{ident}/rest', include_in_schema=False)
@@ -678,12 +689,12 @@ def register_frontend(app, settings):
                'style_cantrips': 'Style cantrips', 'increase': 'Increase', 'invocation': 'Invocation',
                'arcanum': 'Mystic Arcanum'}}
 
-    def field_label(name, lang, labels):
+    def field_label(name, lang, labels, shown):
         """Nom lisible d'un champ de l'assistant (`feat.increases.strength` → « Augmentation FOR »)."""
         words, parts = FIELD_NAMES[lang], name.split('.')
         if name in words: return words[name]
         if name.startswith('feat.increases.') or name.startswith('invocation_feats.'):
-            return words['increase'] + ' ' + sheet_view.ABILITY_SHORT[lang].get(parts[-1], parts[-1])
+            return words['increase'] + ' ' + shown['ability_short'][parts[-1]]
         if parts[0] == 'invocations': return words['invocation'] + ' ' + str(int(parts[1]) + 1) + ('' if parts[-1] == 'ref' else ' · ' + label(parts[-1], labels))
         if parts[0] == 'arcanum': return words['arcanum'] + ' ' + parts[1]
         return label(parts[-1], labels)
@@ -696,9 +707,10 @@ def register_frontend(app, settings):
         if code != 200: return failure(request, code, actor)
         status_code, character = await rest(request, 'GET', '/api/v1/characters/' + str(ident))
         if status_code != 200: return failure(request, status_code, actor)
-        return render(request, 'level_assistant.html', status=status, actor=actor, view=view, ident=str(ident),
+        display = await shown(request, character)
+        return render(request, 'level_assistant.html', status=status, actor=actor, view=view, ident=str(ident), shown=display,
                       character=character, labels=await names(request, character), errors=errors or {},
-                      suggestion=suggestion, field_label=lambda name, labels: field_label(name, language(request), labels))
+                      suggestion=suggestion, field_label=lambda name, labels: field_label(name, language(request), labels, display))
 
     @app.get('/characters/{ident}/level-up/assistant', include_in_schema=False)
     async def level_up_assistant(request: Request, ident: UUID):
@@ -779,10 +791,10 @@ def register_frontend(app, settings):
         if status_code != 200: return failure(request, status_code, actor)
         status_code, bonus = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/check-bonus', params={'check': check})
         if status_code != 200: return failure(request, status_code, actor)
-        lang = language(request)
+        display = await shown(request, character)
         return render(request, 'roll.html', status=status, actor=actor, character=character, ident=str(ident), tab='stats',
-                      **permissions(character, actor), labels=await names(request, character), check=check,
-                      check_label=sheet_view.check_label(check, TEXT[lang], lang), bonus=bonus, result=result)
+                      **permissions(character, actor), labels=await names(request, character), check=check, shown=display,
+                      check_label=sheet_view.check_label(check, TEXT[language(request)], display), bonus=bonus, result=result)
 
     @app.get('/characters/{ident}/roll', include_in_schema=False)
     async def roll_form(request: Request, ident: UUID, check: str = Query(pattern=r'^(initiative|(ability|save|skill)/[a-z_]{3,32})$')):

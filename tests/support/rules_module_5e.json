@@ -1,0 +1,904 @@
+{
+ "resolution/en": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "resolution",
+  "data": {
+   "tests": {
+    "ability_check": {
+     "target": "dc"
+    },
+    "attack_roll": {
+     "target": "ac"
+    },
+    "saving_throw": {
+     "target": "dc"
+    }
+   },
+   "dc_scale": [
+    {
+     "dc": 5,
+     "key": "very_easy"
+    },
+    {
+     "dc": 10,
+     "key": "easy"
+    },
+    {
+     "dc": 15,
+     "key": "medium"
+    },
+    {
+     "dc": 20,
+     "key": "hard"
+    },
+    {
+     "dc": 25,
+     "key": "very_hard"
+    },
+    {
+     "dc": 30,
+     "key": "nearly_impossible"
+    }
+   ],
+   "group_check": {
+    "denominator": 2,
+    "numerator": 1,
+    "rule": "at_least_fraction",
+    "test": "ability_check"
+   },
+   "critical": {
+    "damage": "double_dice",
+    "fumble_effect": "none"
+   },
+   "damage": {
+    "critical": {
+     "dice_multiplier": 2
+    }
+   },
+   "labels": {
+    "advantage": "Advantage",
+    "disadvantage": "Disadvantage",
+    "success": "Success",
+    "failure": "Failure",
+    "critical_hit": "Critical hit",
+    "automatic_miss": "Automatic miss",
+    "ability_check": "Ability check",
+    "attack_roll": "Attack roll",
+    "damage": "Damage",
+    "easy": "Easy",
+    "group_check": "Group check",
+    "hard": "Hard",
+    "medium": "Medium",
+    "nearly_impossible": "Nearly impossible",
+    "normal": "Normal",
+    "saving_throw": "Saving throw",
+    "very_easy": "Very easy",
+    "very_hard": "Very hard"
+   },
+   "kernel": {
+    "id": "d20",
+    "dice": {
+     "count": 1,
+     "faces": 20
+    },
+    "modes": {
+     "advantage": {
+      "count": 2,
+      "keep": "highest"
+     },
+     "disadvantage": {
+      "count": 2,
+      "keep": "lowest"
+     },
+     "normal": {
+      "count": 1,
+      "keep": "single"
+     }
+    },
+    "modes_cancel": true,
+    "success": "total_at_least_target",
+    "degrees": [
+     "failure",
+     "success"
+    ],
+    "natural_results": {
+     "attack_roll": {
+      "1": "automatic_miss",
+      "20": "critical_hit"
+     }
+    },
+    "ability_modifier": {
+     "base": 10,
+     "divisor": 2
+    }
+   }
+  }
+ },
+ "resolution/fr": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "resolution",
+  "data": {
+   "tests": {
+    "ability_check": {
+     "target": "dc"
+    },
+    "attack_roll": {
+     "target": "ac"
+    },
+    "saving_throw": {
+     "target": "dc"
+    }
+   },
+   "dc_scale": [
+    {
+     "dc": 5,
+     "key": "very_easy"
+    },
+    {
+     "dc": 10,
+     "key": "easy"
+    },
+    {
+     "dc": 15,
+     "key": "medium"
+    },
+    {
+     "dc": 20,
+     "key": "hard"
+    },
+    {
+     "dc": 25,
+     "key": "very_hard"
+    },
+    {
+     "dc": 30,
+     "key": "nearly_impossible"
+    }
+   ],
+   "group_check": {
+    "denominator": 2,
+    "numerator": 1,
+    "rule": "at_least_fraction",
+    "test": "ability_check"
+   },
+   "critical": {
+    "damage": "double_dice",
+    "fumble_effect": "none"
+   },
+   "damage": {
+    "critical": {
+     "dice_multiplier": 2
+    }
+   },
+   "labels": {
+    "advantage": "Avantage",
+    "disadvantage": "Désavantage",
+    "success": "Réussite",
+    "failure": "Échec",
+    "critical_hit": "Coup critique",
+    "automatic_miss": "Raté automatique",
+    "ability_check": "Test de caractéristique",
+    "attack_roll": "Jet d’attaque",
+    "damage": "Dégâts",
+    "easy": "Facile",
+    "group_check": "Jet de groupe",
+    "hard": "Difficile",
+    "medium": "Moyen",
+    "nearly_impossible": "Presque impossible",
+    "normal": "Normal",
+    "saving_throw": "Jet de sauvegarde",
+    "very_easy": "Très facile",
+    "very_hard": "Très difficile"
+   },
+   "kernel": {
+    "id": "d20",
+    "dice": {
+     "count": 1,
+     "faces": 20
+    },
+    "modes": {
+     "advantage": {
+      "count": 2,
+      "keep": "highest"
+     },
+     "disadvantage": {
+      "count": 2,
+      "keep": "lowest"
+     },
+     "normal": {
+      "count": 1,
+      "keep": "single"
+     }
+    },
+    "modes_cancel": true,
+    "success": "total_at_least_target",
+    "degrees": [
+     "failure",
+     "success"
+    ],
+    "natural_results": {
+     "attack_roll": {
+      "1": "automatic_miss",
+      "20": "critical_hit"
+     }
+    },
+    "ability_modifier": {
+     "base": 10,
+     "divisor": 2
+    }
+   }
+  }
+ },
+ "action_economy/en": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "action_economy",
+  "data": {
+   "time": {
+    "units": {
+     "round": {
+      "rules": [
+       "rule:round"
+      ],
+      "seconds": 6
+     },
+     "short_rest": {
+      "rules": [
+       "glossary_term/short-rest"
+      ],
+      "seconds": 3600
+     },
+     "long_rest": {
+      "rules": [
+       "glossary_term/long-rest"
+      ],
+      "seconds": 28800
+     }
+    }
+   },
+   "per_turn": [
+    {
+     "id": "action",
+     "count": 1,
+     "timing": "own_turn",
+     "label": "Action",
+     "rules": [
+      "playing-the-game/actions"
+     ]
+    },
+    {
+     "id": "bonus",
+     "count": 1,
+     "timing": "own_turn",
+     "granted_by_feature": true,
+     "label": "Bonus Action",
+     "rules": [
+      "playing-the-game/actions/bonus-actions"
+     ]
+    },
+    {
+     "id": "reaction",
+     "count": 1,
+     "timing": "any_time",
+     "refresh": "start_of_own_turn",
+     "label": "Reaction",
+     "rules": [
+      "playing-the-game/actions/reactions"
+     ]
+    }
+   ],
+   "movement": {
+    "budget": "speed",
+    "split_around_actions": true,
+    "label": "Movement",
+    "rules": [
+     "playing-the-game/combat/movement-and-position"
+    ]
+   },
+   "rules": [
+    "playing-the-game/combat/the-order-of-combat"
+   ],
+   "rests": [
+    {
+     "id": "short",
+     "unit": "short_rest",
+     "label": "Short rest"
+    },
+    {
+     "id": "long",
+     "unit": "long_rest",
+     "label": "Long rest"
+    }
+   ],
+   "labels": {
+    "round": "Round"
+   }
+  }
+ },
+ "action_economy/fr": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "action_economy",
+  "data": {
+   "time": {
+    "units": {
+     "round": {
+      "rules": [
+       "rule:round"
+      ],
+      "seconds": 6
+     },
+     "short_rest": {
+      "rules": [
+       "glossary_term/short-rest"
+      ],
+      "seconds": 3600
+     },
+     "long_rest": {
+      "rules": [
+       "glossary_term/long-rest"
+      ],
+      "seconds": 28800
+     }
+    }
+   },
+   "per_turn": [
+    {
+     "id": "action",
+     "count": 1,
+     "timing": "own_turn",
+     "label": "Action",
+     "rules": [
+      "playing-the-game/actions"
+     ]
+    },
+    {
+     "id": "bonus",
+     "count": 1,
+     "timing": "own_turn",
+     "granted_by_feature": true,
+     "label": "Action bonus",
+     "rules": [
+      "playing-the-game/actions/bonus-actions"
+     ]
+    },
+    {
+     "id": "reaction",
+     "count": 1,
+     "timing": "any_time",
+     "refresh": "start_of_own_turn",
+     "label": "Réaction",
+     "rules": [
+      "playing-the-game/actions/reactions"
+     ]
+    }
+   ],
+   "movement": {
+    "budget": "speed",
+    "split_around_actions": true,
+    "label": "Déplacement",
+    "rules": [
+     "playing-the-game/combat/movement-and-position"
+    ]
+   },
+   "rules": [
+    "playing-the-game/combat/the-order-of-combat"
+   ],
+   "rests": [
+    {
+     "id": "short",
+     "unit": "short_rest",
+     "label": "Repos court"
+    },
+    {
+     "id": "long",
+     "unit": "long_rest",
+     "label": "Repos long"
+    }
+   ],
+   "labels": {
+    "round": "Round"
+   }
+  }
+ },
+ "abilities_skills/en": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "abilities_skills",
+  "data": {
+   "abilities": [
+    "str",
+    "dex",
+    "con",
+    "int",
+    "wis",
+    "cha"
+   ],
+   "abbreviations": {
+    "str": "STR",
+    "dex": "DEX",
+    "con": "CON",
+    "int": "INT",
+    "wis": "WIS",
+    "cha": "CHA"
+   },
+   "skills": [
+    {
+     "id": "acrobatics",
+     "ability": "dex",
+     "label": "Acrobatics"
+    },
+    {
+     "id": "animal_handling",
+     "ability": "wis",
+     "label": "Animal Handling"
+    },
+    {
+     "id": "arcana",
+     "ability": "int",
+     "label": "Arcana"
+    },
+    {
+     "id": "athletics",
+     "ability": "str",
+     "label": "Athletics"
+    },
+    {
+     "id": "deception",
+     "ability": "cha",
+     "label": "Deception"
+    },
+    {
+     "id": "history",
+     "ability": "int",
+     "label": "History"
+    },
+    {
+     "id": "insight",
+     "ability": "wis",
+     "label": "Insight"
+    },
+    {
+     "id": "intimidation",
+     "ability": "cha",
+     "label": "Intimidation"
+    },
+    {
+     "id": "investigation",
+     "ability": "int",
+     "label": "Investigation"
+    },
+    {
+     "id": "medicine",
+     "ability": "wis",
+     "label": "Medicine"
+    },
+    {
+     "id": "nature",
+     "ability": "int",
+     "label": "Nature"
+    },
+    {
+     "id": "perception",
+     "ability": "wis",
+     "label": "Perception"
+    },
+    {
+     "id": "performance",
+     "ability": "cha",
+     "label": "Performance"
+    },
+    {
+     "id": "persuasion",
+     "ability": "cha",
+     "label": "Persuasion"
+    },
+    {
+     "id": "religion",
+     "ability": "int",
+     "label": "Religion"
+    },
+    {
+     "id": "sleight_of_hand",
+     "ability": "dex",
+     "label": "Sleight of Hand"
+    },
+    {
+     "id": "stealth",
+     "ability": "dex",
+     "label": "Stealth"
+    },
+    {
+     "id": "survival",
+     "ability": "wis",
+     "label": "Survival"
+    }
+   ],
+   "labels": {
+    "cha": "Charisma",
+    "con": "Constitution",
+    "dex": "Dexterity",
+    "int": "Intelligence",
+    "str": "Strength",
+    "wis": "Wisdom"
+   }
+  }
+ },
+ "abilities_skills/fr": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "abilities_skills",
+  "data": {
+   "abilities": [
+    "str",
+    "dex",
+    "con",
+    "int",
+    "wis",
+    "cha"
+   ],
+   "abbreviations": {
+    "str": "FOR",
+    "dex": "DEX",
+    "con": "CON",
+    "int": "INT",
+    "wis": "SAG",
+    "cha": "CHA"
+   },
+   "skills": [
+    {
+     "id": "acrobatics",
+     "ability": "dex",
+     "label": "Acrobaties"
+    },
+    {
+     "id": "animal_handling",
+     "ability": "wis",
+     "label": "Dressage"
+    },
+    {
+     "id": "arcana",
+     "ability": "int",
+     "label": "Arcanes"
+    },
+    {
+     "id": "athletics",
+     "ability": "str",
+     "label": "Athlétisme"
+    },
+    {
+     "id": "deception",
+     "ability": "cha",
+     "label": "Tromperie"
+    },
+    {
+     "id": "history",
+     "ability": "int",
+     "label": "Histoire"
+    },
+    {
+     "id": "insight",
+     "ability": "wis",
+     "label": "Intuition"
+    },
+    {
+     "id": "intimidation",
+     "ability": "cha",
+     "label": "Intimidation"
+    },
+    {
+     "id": "investigation",
+     "ability": "int",
+     "label": "Investigation"
+    },
+    {
+     "id": "medicine",
+     "ability": "wis",
+     "label": "Médecine"
+    },
+    {
+     "id": "nature",
+     "ability": "int",
+     "label": "Nature"
+    },
+    {
+     "id": "perception",
+     "ability": "wis",
+     "label": "Perception"
+    },
+    {
+     "id": "performance",
+     "ability": "cha",
+     "label": "Représentation"
+    },
+    {
+     "id": "persuasion",
+     "ability": "cha",
+     "label": "Persuasion"
+    },
+    {
+     "id": "religion",
+     "ability": "int",
+     "label": "Religion"
+    },
+    {
+     "id": "sleight_of_hand",
+     "ability": "dex",
+     "label": "Escamotage"
+    },
+    {
+     "id": "stealth",
+     "ability": "dex",
+     "label": "Discrétion"
+    },
+    {
+     "id": "survival",
+     "ability": "wis",
+     "label": "Survie"
+    }
+   ],
+   "labels": {
+    "cha": "Charisme",
+    "con": "Constitution",
+    "dex": "Dextérité",
+    "int": "Intelligence",
+    "str": "Force",
+    "wis": "Sagesse"
+   }
+  }
+ },
+ "currency/en": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "currency",
+  "data": {
+   "trade": {
+    "coins": {
+     "cp": 1,
+     "ep": 50,
+     "gp": 100,
+     "pp": 1000,
+     "sp": 10
+    },
+    "change": [
+     "gp",
+     "sp",
+     "cp"
+    ],
+    "resale": {
+     "equipment": [
+      1,
+      2
+     ],
+     "rules": [
+      "rule:selling_equipment"
+     ],
+     "valuables": [
+      1,
+      1
+     ]
+    }
+   },
+   "coin_labels": {
+    "cp": {
+     "name": "Copper piece",
+     "abbreviation": "CP"
+    },
+    "sp": {
+     "name": "Silver piece",
+     "abbreviation": "SP"
+    },
+    "ep": {
+     "name": "Electrum piece",
+     "abbreviation": "EP"
+    },
+    "gp": {
+     "name": "Gold piece",
+     "abbreviation": "GP"
+    },
+    "pp": {
+     "name": "Platinum piece",
+     "abbreviation": "PP"
+    }
+   },
+   "rules": [
+    "equipment/coins"
+   ],
+   "labels": {}
+  }
+ },
+ "currency/fr": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "currency",
+  "data": {
+   "trade": {
+    "coins": {
+     "cp": 1,
+     "ep": 50,
+     "gp": 100,
+     "pp": 1000,
+     "sp": 10
+    },
+    "change": [
+     "gp",
+     "sp",
+     "cp"
+    ],
+    "resale": {
+     "equipment": [
+      1,
+      2
+     ],
+     "rules": [
+      "rule:selling_equipment"
+     ],
+     "valuables": [
+      1,
+      1
+     ]
+    }
+   },
+   "coin_labels": {
+    "cp": {
+     "name": "Pièce de cuivre",
+     "abbreviation": "pc"
+    },
+    "sp": {
+     "name": "Pièce d’argent",
+     "abbreviation": "pa"
+    },
+    "ep": {
+     "name": "Pièce d’électrum",
+     "abbreviation": "pe"
+    },
+    "gp": {
+     "name": "Pièce d’or",
+     "abbreviation": "po"
+    },
+    "pp": {
+     "name": "Pièce de platine",
+     "abbreviation": "pp"
+    }
+   },
+   "rules": [
+    "equipment/coins"
+   ],
+   "labels": {}
+  }
+ },
+ "grid/en": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "grid",
+  "data": {
+   "zones": {
+    "default_cell_feet": 5,
+    "meters_per_foot": 0.3
+   },
+   "distances": {
+    "diagonal_method": "equal",
+    "diagonal_methods": [
+     "equal",
+     "alternate",
+     "euclidean"
+    ],
+    "difficult_terrain_multiplier": 2,
+    "max_path_cells": 2000,
+    "melee_reach_feet": 5,
+    "reach_property_feet": 10,
+    "touch_feet": 5
+   },
+   "heights": {
+    "climb_extra_cost": 1,
+    "fall": {
+     "condition": "condition/prone",
+     "damage_type": "bludgeoning",
+     "die": 6,
+     "feet_per_die": 10,
+     "max_dice": 20
+    },
+    "flying_falls_when": [
+     "condition/incapacitated",
+     "condition/prone",
+     "speed_zero"
+    ],
+    "jump": {
+     "ability": "str",
+     "high_base_feet": 3,
+     "high_minimum_feet": 0,
+     "running_start_feet": 10,
+     "standing_factor": 0.5
+    }
+   },
+   "labels": {
+    "fall": "Fall",
+    "jump": "Jump",
+    "str": "Strength"
+   }
+  }
+ },
+ "grid/fr": {
+  "module": {
+   "id": "dnd5e-srd-5.2.1",
+   "version": "1.1.0",
+   "sha256": "03e237062860ca6f16913e5011c9b512d2e6e20c70cd6af6932c77932027a5e5"
+  },
+  "facet": "grid",
+  "data": {
+   "zones": {
+    "default_cell_feet": 5,
+    "meters_per_foot": 0.3
+   },
+   "distances": {
+    "diagonal_method": "equal",
+    "diagonal_methods": [
+     "equal",
+     "alternate",
+     "euclidean"
+    ],
+    "difficult_terrain_multiplier": 2,
+    "max_path_cells": 2000,
+    "melee_reach_feet": 5,
+    "reach_property_feet": 10,
+    "touch_feet": 5
+   },
+   "heights": {
+    "climb_extra_cost": 1,
+    "fall": {
+     "condition": "condition/prone",
+     "damage_type": "bludgeoning",
+     "die": 6,
+     "feet_per_die": 10,
+     "max_dice": 20
+    },
+    "flying_falls_when": [
+     "condition/incapacitated",
+     "condition/prone",
+     "speed_zero"
+    ],
+    "jump": {
+     "ability": "str",
+     "high_base_feet": 3,
+     "high_minimum_feet": 0,
+     "running_start_feet": 10,
+     "standing_factor": 0.5
+    }
+   },
+   "labels": {
+    "fall": "Tomber",
+    "jump": "Sauter",
+    "str": "Force"
+   }
+  }
+ }
+}
