@@ -24,7 +24,7 @@ TEXT = {
            'languages': 'Languages', 'tools': 'Tools', 'armor': 'Armour training', 'weapons': 'Weapons',
            'conditions': 'Conditions', 'exhaustion': 'Exhaustion', 'story': 'Story', 'description': 'Description',
            'public_description': 'Public description', 'text_sheet': 'Sheet', 'file': 'sheet', 'unnamed': 'character',
-           'file_light': 'light-ink'},
+           'file_light': 'light-ink', 'worn_armor': 'Armour'},
     'fr': {'lang': 'fr', 'colon': ' : ', 'level': 'Niveau', 'ac': 'Classe d’armure', 'initiative': 'Initiative',
            'speed': 'Vitesse', 'ft': 'pi', 'hp': 'Points de vie', 'hp_temp': 'PV temporaires', 'proficiency': 'Maîtrise',
            'hit_dice': 'Dés de vie', 'saves': 'Jets de sauvegarde', 'skills': 'Compétences', 'attacks': 'Attaques',
@@ -37,7 +37,7 @@ TEXT = {
            'size': 'taille', 'languages': 'Langues', 'tools': 'Outils', 'armor': 'Armures maîtrisées',
            'weapons': 'Armes', 'conditions': 'États', 'exhaustion': 'Épuisement', 'story': 'Histoire',
            'description': 'Description', 'public_description': 'Description publique', 'text_sheet': 'Fiche',
-           'file': 'fiche', 'unnamed': 'personnage', 'file_light': 'encre-legere'},
+           'file': 'fiche', 'unnamed': 'personnage', 'file_light': 'encre-legere', 'worn_armor': 'Armure'},
 }
 SIZES = {'fr': {'tiny': 'très petite', 'small': 'petite', 'medium': 'moyenne', 'large': 'grande', 'huge': 'très grande',
                 'gargantuan': 'gigantesque'}}
@@ -119,6 +119,8 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
     if 'text_sheet' in data:  # R-4 text-only sheet: its text is the whole sheet
         model['story'] = [(t['text_sheet'], data['text_sheet'])] + story
         return model
+    if 'module_choices' in data:  # YVE-505: a sheet computed from its rules module
+        return module_sheet_model(model, character, t, labels, module, story)
     hero = sheet_view.hero(character, labels)
     stats = sheet_view.stats(character, bonuses or {}, shown['skills'])
     progression = data.get('progression') or {}
@@ -210,6 +212,49 @@ def sheet_model(character, *, lang, labels, entities, bonuses, roll, portrait, a
     features = [(label(group['class_ref'], labels), ', '.join(words(name) for name in dict.fromkeys(group['features'])))
                 for group in magic['features'] if group['features']]
     model['traits'] = [(t['features'], features)]
+    model['story'] = story
+    return model
+
+
+def module_sheet_model(model, character, t, labels, view, story):
+    """A rules-module sheet: the module's names (`rules_module.module_view` as `view`) and the facet's words."""
+    signed = sheet_view.signed
+    choices, derived = character['data']['module_choices'], character.get('derived') or {}
+    view, gone = view or {}, derived.get('unavailable') or {}
+
+    def number(value, statistic):
+        return '—' if statistic in gone or value is None else signed(value)
+
+    rank = lambda value: (view.get('ranks') or {}).get(str(value)) or str(value)  # noqa: E731
+    model['subtitle'] = ' · '.join(part for part in (
+        label(choices['ancestry_ref'], labels), label(choices['class_ref'], labels),
+        t['level'] + ' ' + str(derived.get('level', 1)), label(choices['background_ref'], labels)) if part)
+    model['boxes'] = [
+        (t['ac'], '—' if derived.get('armor_class') is None else str(derived['armor_class'])),
+        (t['initiative'], number(derived.get('initiative'), 'perception')),
+        (t['speed'], '—' if derived.get('speed_ft') is None else f"{derived['speed_ft']} {t['ft']}"),
+        (t['hp'], '—' if derived.get('hp_max') is None else str(derived['hp_max'])),
+        ((view.get('statistics') or {}).get('perception') or 'Perception', number(derived.get('perception'), 'perception'))]
+    attributes = derived.get('attributes') or {}
+    model['abilities'] = [(item['abbreviation'], item['label'], signed(attributes.get(item['id'])))
+                          for item in view.get('abilities') or []]
+    model['saves'] = [{'label': item['label'] + ' (' + rank((derived.get('save_ranks') or {}).get(item['id'], 0)) + ')',
+                       'proficient': (derived.get('save_ranks') or {}).get(item['id'], 0) > 0,
+                       'bonus': number((derived.get('saves') or {}).get(item['id']), 'saves')}
+                      for item in view.get('saves') or []]
+    ranks = derived.get('skill_ranks') or {}
+    model['skills'] = [{'label': item['label'], 'proficient': ranks.get(item['id'], 0) > 0,
+                        'expertise': ranks.get(item['id'], 0) > 1,
+                        'bonus': number(((derived.get('skills') or {}).get(item['id']) or {}).get('bonus'), 'skills')}
+                       for item in view.get('skills') or []] + [
+        {'label': lore['name'], 'proficient': True, 'bonus': number(lore['bonus'], 'skills')} for lore in derived.get('lore') or []]
+    model['proficiencies'] = [
+        (t['background'], [label(choices['background_ref'], labels)]),
+        (t['feats'], [label(ref, labels) for ref in derived.get('feats') or []]),
+        (t['worn_armor'], [label(choices['armor_ref'], labels)] if choices.get('armor_ref') else []),
+        (t['weapons'], [label(ref, labels) for ref in choices.get('weapons') or []])]
+    model['traits'] = [(t['features'], [(label(choices['class_ref'], labels), ', '.join(label(ref, labels) for ref in [
+        choices['heritage_ref'], *choices.get('class_options', {}).values(), *(derived.get('features') or [])]))])]
     model['story'] = story
     return model
 

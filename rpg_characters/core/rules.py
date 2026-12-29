@@ -186,6 +186,38 @@ class RulesClient:
             session.commit()
         return json.loads(raw)
 
+    def creation_module(self, edition, lang='en', request_id=None):
+        """The facets a rules-module sheet is built from (YVE-505), read for each creation: `character_creation` and
+        `abilities_skills` data, and `envelope` (module identity, licence, attribution). RulesError
+        `unsupported_mechanics` when the module does not provide character creation."""
+        if lang not in ('en', 'fr') or not isinstance(edition, str) or not EDITION.fullmatch(edition):
+            raise ValueError('Invalid reference')
+        from uuid import uuid4
+        try:
+            request_id = str(UUID(request_id or current_request_id()))
+        except (ValueError, TypeError, AttributeError):
+            request_id = str(uuid4())
+        replies = {}
+        for facet in ('character_creation', 'abilities_skills'):
+            try:
+                replies[facet] = self.transport.fetch(edition, lang, 'module', facet, None, request_id)
+            except RulesError as error:
+                raise RulesError('unsupported_mechanics' if error.code == 'not_found' else error.code) from None
+        reply = replies['character_creation']
+        inner = reply.get('data') if isinstance(reply, dict) else None
+        module = inner.get('module') if isinstance(inner, dict) else None
+        if (not isinstance(module, dict) or module.get('id') != edition or not isinstance(module.get('version'), str)
+                or not IDENT.fullmatch(module['version'].replace('.', '-'))
+                or not re.fullmatch(r'[0-9a-f]{64}', str(module.get('sha256')))
+                or not all(isinstance(reply.get(key), str) and reply[key] for key in ('license', 'attribution'))):
+            raise RulesError()
+        creation, abilities = facet_data(reply), facet_data(replies['abilities_skills'])
+        if not creation or not abilities:
+            raise RulesError('unsupported_mechanics')
+        return {'character_creation': creation, 'abilities_skills': abilities,
+                'envelope': {'module': {key: module[key] for key in ('id', 'version', 'sha256')},
+                             'license': reply['license'], 'attribution': reply['attribution']}}
+
     def module(self, edition, lang='en', request_id=None):
         """The display view of the edition's rules module (`module_view`), cached per edition and language for
         `cache_ttl` seconds; None when rpg-rules does not answer (asked again after `MODULE_RETRY` seconds). A facet the

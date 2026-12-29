@@ -102,18 +102,19 @@ def check_label(check, t, shown):
 def hero(character, labels):
     """Header values; anything the core does not compute stays None and shows as a dash."""
     data = character.get('data') or {}
-    origin = data.get('creation', data)
+    origin = data.get('creation') or data.get('module_choices') or data  # module_choices: rules-module sheet (YVE-505)
     derived = character.get('derived') or {}
     state = character.get('state') or {}
     combat = character.get('combat') or {}
     classes = data.get('progression', {}).get('class_levels') or ([origin['class_ref']] if origin.get('class_ref') else [])
     class_text = ' / '.join(labels.get(ref) or ref.split('/')[-1].replace('-', ' ').title()
                             for ref in dict.fromkeys(classes))
-    species = origin.get('species_ref') or character.get('species_ref')
+    species = origin.get('species_ref') or origin.get('ancestry_ref') or character.get('species_ref')
     hp_max = derived.get('hit_points', derived.get('hp_max'))
     return {'initial': (character.get('name') or '?')[:1].upper(), 'portrait': character.get('portrait_asset'),
             'species': labels.get(species) or (species or '').split('/')[-1].replace('-', ' ').title(),
-            'classes': class_text or None, 'level': derived.get('total_level', origin.get('level', character.get('level'))),
+            'classes': class_text or None,
+            'level': derived.get('total_level', origin.get('level', derived.get('level', character.get('level')))),
             'hp': state.get('hp_current'), 'hp_max': hp_max, 'hp_temp': state.get('hp_temporary') or 0,
             'hp_percent': int(100 * state['hp_current'] / hp_max) if state.get('hp_current') is not None and hp_max else None,
             'ac': derived.get('armor_class'), 'initiative': combat.get('initiative_bonus'),

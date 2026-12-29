@@ -11,6 +11,8 @@ ABILITIES = ('strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 
 # R-4: universe without a supported rules system. The sheet is free text, never mechanics.
 TEXT_ADAPTER = 'text'
 TEXT_SHEET_MAX = 20000
+# YVE-505: a sheet computed from the `character_creation` facet of an edition's rules module (core/module_sheet.py).
+MODULE_ADAPTER = 'module-'
 
 
 class StrictModel(BaseModel):
@@ -92,15 +94,23 @@ class TextSheet(StrictModel):
 
 
 def sheet_mode(character):
-    """'text' for an R-4 text-only sheet, 'rules' for every mechanics adapter."""
+    """'text' for an R-4 text-only sheet, 'rules' for every mechanics adapter (5e or rules module)."""
     return 'text' if getattr(character, 'adapter_version', None) == TEXT_ADAPTER else 'rules'
 
 
+def module_sheet(character):
+    """True for a sheet computed from a rules module (adapter version `module-…`), not by the 5e adapters."""
+    return str(getattr(character, 'adapter_version', None) or '').startswith(MODULE_ADAPTER)
+
+
 def text_only(character):
-    """Mechanics refuse a text-only sheet with a stable 409 code, after authorization."""
+    """The 5e mechanics (state, rolls, progression) refuse a text-only sheet and a rules-module sheet with a stable 409
+    code, after authorization."""
+    from .history import VersionConflict
     if sheet_mode(character) == 'text':
-        from .history import VersionConflict
         raise VersionConflict('Text-only sheet', 'text_only_sheet')
+    if module_sheet(character):
+        raise VersionConflict('Rules-module sheet', 'module_sheet')
 
 
 class DndAdapter:
