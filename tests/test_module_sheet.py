@@ -103,7 +103,9 @@ def test_feat_prerequisite_is_checked():
                             background_ref='background/bounty-hunter')
     skills = [s for s in envoy['skills'] if s != 'deception'][:len(envoy['skills']) - 1]
     other = next(s['id'] for s in ABILITIES['skills'] if s['id'] not in skills + ['deception', 'survival'])
-    assert built(envoy | {'class_feat': 'feat/pardon-me', 'skills': skills + ['deception']})[1]['skills']['deception']['rank'] == 1
+    _, derived = built(envoy | {'class_feat': 'feat/pardon-me', 'skills': skills + ['deception']})
+    # L'Envoy porte lui-même une compétence au choix, non calculée par le module (revue YVE-505).
+    assert derived['skills'] is None and 'skills' in derived['unavailable']
     with pytest.raises(ValueError):
         built(envoy | {'class_feat': 'feat/pardon-me', 'skills': skills + [other]})
 

@@ -1443,7 +1443,10 @@
       "skills": {
        "additional": 6,
        "trained": []
-      }
+      },
+      "affects": [
+       "skills"
+      ]
      },
      "class/mystic": {
       "attacks": {
@@ -4429,7 +4432,10 @@
       "skills": {
        "additional": 6,
        "trained": []
-      }
+      },
+      "affects": [
+       "skills"
+      ]
      },
      "class/mystic": {
       "attacks": {
