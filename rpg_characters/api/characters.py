@@ -605,7 +605,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         character_id, request_id = 'character/' + str(ident), request.state.request_id
         # Same reading as /export: the owner or the campaign GM (403 for another player, 404 otherwise).
         character = repository.visible(principal, character_id, request_id, full=True)
-        labels, entities, bonuses, roll, attribution, module = {}, {}, None, None, None, None
+        labels: dict = {}
+        entities, bonuses, roll, attribution, module = {}, None, None, None, None
         if character['adapter_version'].startswith(MODULE_ADAPTER):  # YVE-505: names and licence kept on the sheet
             provenance = character['derived']['provenance']
             labels, attribution = character['derived'].get('names') or {}, '{}, {}'.format(provenance['attribution'], provenance['license'])
