@@ -19,7 +19,7 @@ from sqlmodel import SQLModel, Field as SQLField, Session
 from .character import Character
 from .experience import current_level
 from .history import VersionConflict
-from .character import TEXT_ADAPTER
+from .character import TEXT_ADAPTER, text_only
 
 FILTERED = {'fr': "Seuls les choix permis par les règles sont présélectionnés ; vérifie-les avant de continuer.",
             'en': 'Only the choices allowed by the rules are preselected; check them before continuing.'}
@@ -61,6 +61,7 @@ class LevelUpAssistant:
         character = self.repository._owned(session, character_id, principal, 'characters:write')
         if character.adapter_version == TEXT_ADAPTER:
             raise VersionConflict('Text-only sheet', 'text_only_sheet')
+        text_only(character)  # a rules-module sheet has no 5e progression either
         if not isinstance(character.data.get('progression'), dict):
             raise VersionConflict('No level progression', 'no_pending_level')
         return character

@@ -1,0 +1,26 @@
+{# YVE-505 : fiche calculée depuis la facette `character_creation` du module de règles ; noms et libellés du module. #}
+{% set choices = data.module_choices %}{% set gone = derived.get('unavailable', {}) %}
+{% macro value(number, statistic, gone) %}{% if statistic in gone %}<span class="muted" title="{{ t.m_unavailable }}">—</span>{% else %}{{ signed(number) }}{% endif %}{% endmacro %}
+<section class="module-sheet" aria-label="{{ t.stats }}">
+<p class="muted">{{ t.m_note }}</p>
+{% if gone %}<p class="notice" role="status">{{ t.m_unavailable }}</p>{% endif %}
+<section class="abilities" aria-label="{{ t.m_attributes }}">{% for item in module.abilities or [] %}<article class="ability"><h2>{{ item.abbreviation }}</h2><p class="number">{{ signed(derived.attributes.get(item.id)) }}</p><p class="muted">{{ item.label }}</p></article>{% else %}{% for key, number in derived.attributes.items() %}<article class="ability"><h2>{{ key|upper }}</h2><p class="number">{{ signed(number) }}</p></article>{% endfor %}{% endfor %}</section>
+<dl class="vitals-list">
+<dt>{{ (module.statistics or {}).get('perception') or 'Perception' }}</dt><dd data-field="perception">{{ value(derived.perception, 'perception', gone) }} <small class="muted">{{ (module.ranks or {}).get(derived.perception_rank|string, '') }}</small></dd>
+{% for item in module.saves or [] %}<dt>{{ item.label }}</dt><dd data-field="save-{{ item.id }}">{{ value((derived.saves or {}).get(item.id), 'saves', gone) }} <small class="muted">{{ (module.ranks or {}).get(derived.save_ranks.get(item.id)|string, '') }}</small></dd>{% endfor %}
+</dl>
+<section><h2>{{ t.skills }}</h2><ul class="checks">{% for item in module.skills or [] %}{% set rank = derived.skill_ranks.get(item.id, 0) %}<li{% if not rank %} class="muted"{% endif %}><span>{{ item.label }} <small class="muted">{{ (module.ranks or {}).get(rank|string, '') }}</small></span><span data-field="skill-{{ item.id }}">{{ value(((derived.skills or {}).get(item.id) or {}).get('bonus'), 'skills', gone) }}</span></li>{% endfor %}
+{% for lore in derived.get('lore', []) %}<li><span>{{ lore.name }} <small class="muted">{{ (module.ranks or {}).get(lore.rank|string, '') }}</small></span><span>{{ value(lore.bonus, 'skills', gone) }}</span></li>{% endfor %}</ul></section>
+<dl>
+<dt>{{ t.m_ancestry }}</dt><dd>{{ label(choices.ancestry_ref, labels) }}</dd>
+<dt>{{ t.m_heritage }}</dt><dd>{{ label(choices.heritage_ref, labels) }}</dd>
+<dt>{{ t.background }}</dt><dd>{{ label(choices.background_ref, labels) }}</dd>
+<dt>{{ t.class }}</dt><dd>{{ label(choices.class_ref, labels) }}</dd>
+{% if choices.class_options %}<dt>{{ t.m_options }}</dt><dd>{% for ref in choices.class_options.values() %}{{ label(ref, labels) }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+<dt>{{ t.m_features }}</dt><dd>{% for ref in derived.features %}{{ label(ref, labels) }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</dd>
+<dt>{{ t.m_feats }}</dt><dd>{% for ref in derived.feats %}{{ label(ref, labels) }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</dd>
+<dt>{{ t.m_armor }}</dt><dd>{{ label(choices.armor_ref, labels) if choices.armor_ref else t.m_unarmored }}</dd>
+{% if choices.weapons %}<dt>{{ t.m_weapons }}</dt><dd>{% for ref in choices.weapons %}{{ label(ref, labels) }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+<dt>{{ t.campaign }}</dt><dd>{{ character.campaign_ref or t.unattached }}</dd>
+<dt>{{ t.m_licence }}</dt><dd class="muted">{{ derived.provenance.license }} · {{ derived.provenance.attribution }}</dd>
+</dl></section>

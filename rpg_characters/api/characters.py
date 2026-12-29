@@ -12,7 +12,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from rpg_characters.core.access import AccessGateway, DependencyUnavailable, service_tokens
 from rpg_characters.core.auth import authenticated_principal, read_principal
-from rpg_characters.core.character import TEXT_ADAPTER
+from rpg_characters.core.character import MODULE_ADAPTER, TEXT_ADAPTER
 from rpg_characters.core.creation import CompleteCreationChoices, CreationGuide
 from rpg_characters.core.history import Mutation, Revision, Rollback, VersionConflict
 from rpg_characters.core.mechanics import EDITION, get_mechanics, PinnedMechanics
@@ -94,13 +94,15 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         if version == TEXT_ADAPTER:
             # Reached only after the endpoint authorized the caller on this sheet.
             raise VersionConflict('Text-only sheet', 'text_only_sheet')
+        if version.startswith(MODULE_ADAPTER):
+            raise VersionConflict('Rules-module sheet', 'module_sheet')
         with catalog_lock:
             return get_mechanics(rules, EDITION, lang, version=version,
                                  request_id=request.state.request_id)
 
     def sheet_snapshot(request, lang, version):
-        """Profile, portrait, campaign and archive also apply to a text-only sheet, without catalogue."""
-        return None if version == TEXT_ADAPTER else snapshot(request, lang, version)
+        """Profile, portrait, campaign and archive also apply to a text-only or rules-module sheet, without catalogue."""
+        return None if version == TEXT_ADAPTER or version.startswith(MODULE_ADAPTER) else snapshot(request, lang, version)
 
     def mutation(request: Request, principal=Depends(authenticated_principal)):
         if not request.headers.get('Authorization'):
@@ -165,7 +167,8 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         # authorize_creation starts with the account check of authorize(); create_http checks again before writing.
         universe = repository.authorize_creation(principal, value, request.state.request_id)
         value = value.model_copy(update={'universe_ref': universe})
-        catalog = snapshot(request, lang) if value.text_sheet is None else None
+        catalog = (rules.creation_module(value.edition_id, lang, request.state.request_id) if value.module_choices is not None
+                   else snapshot(request, lang) if value.text_sheet is None else None)
         try:
             return repository.create_http(principal, value, catalog)
         except IntegrityError:
@@ -174,8 +177,18 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     @app.post('/api/v1/characters/pregen', status_code=201)
     def create_pregen(request: Request, value: CreatePregen, lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
-        """Personnage prêt (démo de recette) : fiche niveau 1 complète depuis un profil classe / espèce / historique."""
+        """Personnage prêt (démo de recette) : fiche niveau 1 complète depuis un profil classe / espèce / historique ; pour
+        une édition dont le module de règles fournit la création, classe / ascendance / historique (YVE-505)."""
         authorize(request, principal)
+        if value.edition_id != EDITION:
+            from rpg_characters.core.module_sheet import default_choices
+            facets = rules.creation_module(value.edition_id, lang, request.state.request_id)
+            try:
+                built = default_choices(facets['character_creation'], facets['abilities_skills'], **value.build.model_dump())
+            except (ValueError, KeyError, StopIteration):
+                raise HTTPException(422) from None
+            return create(request, CreateCharacter.model_validate(
+                {**value.model_dump(exclude={'build'}), 'module_choices': built}), lang, principal)
         catalog, build = snapshot(request, lang), value.build.model_dump()
         if not pregen_known(catalog, **build):
             raise HTTPException(422)
@@ -342,6 +355,9 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         from rpg_characters.core.rules_context import get_resolution
         character = repository.authority(principal, 'character/' + str(ident), request.state.request_id)
         if character['edition_id'] != EDITION:
+            from rpg_characters.core.character import Character, text_only
+            with Session(repository.engine) as session:
+                text_only(session.get(Character, character['id']))
             raise VersionConflict('Text-only sheet', 'text_only_sheet')
         resolution = get_resolution(rules, character['edition_id'], request_id=request.state.request_id)
         return repository.rules_context(principal, 'character/' + str(ident), request.state.request_id, resolution)
@@ -590,7 +606,11 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         # Same reading as /export: the owner or the campaign GM (403 for another player, 404 otherwise).
         character = repository.visible(principal, character_id, request_id, full=True)
         labels, entities, bonuses, roll, attribution, module = {}, {}, None, None, None, None
-        if character['adapter_version'] != TEXT_ADAPTER:
+        if character['adapter_version'].startswith(MODULE_ADAPTER):  # YVE-505: names and licence kept on the sheet
+            provenance = character['derived']['provenance']
+            labels, attribution = character['derived'].get('names') or {}, '{}, {}'.format(provenance['attribution'], provenance['license'])
+            module = rules.module(character['edition_id'], lang, request_id)
+        elif character['adapter_version'] != TEXT_ADAPTER:
             catalog = snapshot(request, lang, character['adapter_version'])
             labels, entities = catalog['data']['labels'], catalog['data']['mechanics']['entities']
             attribution = '{}, {}'.format(catalog['attribution'], catalog['license'])

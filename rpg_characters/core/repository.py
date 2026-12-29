@@ -14,7 +14,8 @@ from pydantic import Field, StrictBool, model_validator
 from sqlalchemy import Column, JSON, UniqueConstraint, update, false
 from sqlmodel import Field as SQLField, SQLModel, Session, select
 
-from .character import Character, StrictModel, UnsupportedMechanics, TEXT_ADAPTER, TEXT_SHEET_MAX, TextSheet, sheet_mode, text_only
+from .character import Character, StrictModel, UnsupportedMechanics, TEXT_ADAPTER, TEXT_SHEET_MAX, TextSheet, module_sheet, sheet_mode, text_only
+from .module_sheet import ModuleChoices
 from .access import CampaignIncompatible, DependencyNotFound, DependencyUnavailable
 from .creation import CompleteCreationChoices
 from .history import Mutation, Revision, VersionConflict
@@ -39,23 +40,31 @@ class CreateCharacter(NewMutation):
     description: str = Field(default='', max_length=16000)
     universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
     campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
-    # Any other edition is a text-only sheet (R-4): no choices, only bounded free text.
+    # Any other edition is a text-only sheet (R-4): no choices, only bounded free text; or, when its rules module
+    # provides character creation, a sheet computed from that module (`module_choices`, YVE-505).
     edition_id: str = Field(default=EDITION, pattern=r'^[a-z0-9]+(?:[-_.][a-z0-9]+)*$', max_length=64)
     choices: CompleteCreationChoices | None = None
     text_sheet: str | None = Field(default=None, min_length=1, max_length=TEXT_SHEET_MAX)
+    module_choices: ModuleChoices | None = None
 
     @model_validator(mode='after')
     def campaign_universe(self):
         if self.universe_ref is not None and self.campaign_ref is None:
             raise ValueError('An universe requires a campaign')
         if self.edition_id == EDITION:
-            if self.choices is None or self.text_sheet is not None:
+            if self.choices is None or self.text_sheet is not None or self.module_choices is not None:
                 raise ValueError('A rules sheet requires choices only')
-        elif self.choices is not None or self.text_sheet is None:
-            raise ValueError('A text-only sheet requires text_sheet only')
-        else:
+        elif self.choices is not None or (self.text_sheet is None) == (self.module_choices is None):
+            raise ValueError('A sheet of another edition requires text_sheet or module_choices only')
+        elif self.text_sheet is not None:
             TextSheet(text_sheet=self.text_sheet)
         return self
+
+    def variant(self):
+        """The creation fields left out of the receipt hash: the unused variants (receipts written before R-4 and before
+        rules-module sheets still replay)."""
+        return ({'text_sheet', 'module_choices'} if self.choices is not None else
+                {'choices', 'module_choices'} if self.text_sheet is not None else {'choices', 'text_sheet'})
 
 
 class PregenBuild(StrictModel):
@@ -64,14 +73,28 @@ class PregenBuild(StrictModel):
     background_ref: str = Field(pattern=r'^background/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
 
 
+class ModulePregenBuild(StrictModel):
+    """Profile of a ready-made character of a rules-module edition (YVE-505): its ancestry instead of a species."""
+    class_ref: str = Field(pattern=r'^class/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    ancestry_ref: str = Field(pattern=r'^ancestry/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    background_ref: str = Field(pattern=r'^background/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+    heritage_ref: str | None = Field(default=None, pattern=r'^heritage/[a-z0-9]+(?:-[a-z0-9]+)*$', max_length=100)
+
+
 class CreatePregen(NewMutation):
     """Personnage prêt : comme CreateCharacter, mais les choix sont calculés par le service depuis un profil."""
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default='', max_length=16000)
     universe_ref: str | None = Field(default=None, pattern=r'^codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
     campaign_ref: str | None = Field(default=None, pattern=r'^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$', max_length=128)
-    edition_id: str = Field(default=EDITION, pattern=r'^dnd5e-srd-5\.2\.1$')
-    build: PregenBuild
+    edition_id: str = Field(default=EDITION, pattern=r'^[a-z0-9]+(?:[-_.][a-z0-9]+)*$', max_length=64)
+    build: PregenBuild | ModulePregenBuild
+
+    @model_validator(mode='after')
+    def edition_build(self):
+        if isinstance(self.build, PregenBuild) != (self.edition_id == EDITION):
+            raise ValueError('A 5e profile names a species, another edition an ancestry')
+        return self
 
 
 class SetCharacterCampaign(Mutation):
@@ -319,7 +342,10 @@ class CharacterRepository(StateHistory, TableFlow):
     def full(self, character, catalogs=None):
         """``catalogs``: shared by the sheets of one listing, so the same large catalogue is read and validated once."""
         result = deepcopy(character.model_dump(mode='json')) | {'sheet_mode': sheet_mode(character)}
-        if self.combat_catalog is not None and result['sheet_mode'] == 'rules':
+        if module_sheet(character):
+            from .module_sheet import combat
+            result['combat'] = combat(character)
+        elif self.combat_catalog is not None and result['sheet_mode'] == 'rules':
             from .combat import combat_snapshot
             if catalogs is None:
                 result['combat'] = combat_snapshot(character, self.combat_catalog(character))
@@ -901,6 +927,12 @@ class CharacterRepository(StateHistory, TableFlow):
             if character.derived != {} or character.edition_id == EDITION:
                 raise ValueError('Invalid text-only sheet')
             return
+        if module_sheet(character):
+            # Computed once at creation from the module the sheet adopted; only its stored choices are checked here.
+            if set(character.data) != {'module_choices'} or not character.derived or character.edition_id == EDITION:
+                raise ValueError('Invalid rules-module sheet')
+            ModuleChoices.model_validate(character.data['module_choices'])
+            return
         self._replay(session, character, self._trusted(character, catalog))
 
     def create_http(self, principal, value, catalog):
@@ -908,7 +940,7 @@ class CharacterRepository(StateHistory, TableFlow):
         before the receipt or the new sheet is returned (each full check costs five hub/codex reads)."""
         operation = Mutation(expected_version=1, operation_id=value.operation_id).operation()
         # Unused variant fields stay out of the hash: receipts written before R-4 still replay.
-        creation_payload = value.model_dump(exclude={'description', 'text_sheet' if value.text_sheet is None else 'choices'})
+        creation_payload = value.model_dump(exclude={'description', *value.variant()})
         if value.description: creation_payload['description'] = value.description
         request_hash = self._digest({'kind': 'creation', **creation_payload})
         actor = self._actor(principal, 'characters:write')
@@ -923,7 +955,16 @@ class CharacterRepository(StateHistory, TableFlow):
                     raise LookupError('Not found')
                 self._authorize_target(principal, value)
                 return deepcopy(previous.result)
-            if value.text_sheet is None:
+            if value.module_choices is not None:
+                # `catalog`: the module's facets (characters.py `creation_module`), read for this creation.
+                from .module_sheet import build
+                creation, envelope = catalog['character_creation'], catalog['envelope']
+                data, derived = build(value.module_choices.model_dump(), creation, catalog['abilities_skills'],
+                                      module=envelope['module'], license=envelope['license'],
+                                      attribution=envelope['attribution'], names=creation.get('names') or {})
+                versions = {'adapter_version': 'module-' + envelope['module']['version'],
+                            'mechanics_sha256': envelope['module']['sha256']}
+            elif value.text_sheet is None:
                 adapter = self._adapter(catalog, actor)
                 data, derived = adapter.create(value.choices.model_dump())
                 versions = {'adapter_version': adapter.catalog['version'], 'mechanics_sha256': adapter.catalog['sha256']}
@@ -1401,9 +1442,9 @@ class CharacterRepository(StateHistory, TableFlow):
 
     def _continuation_history(self, character, catalog):
         """Revisions of the new sheet: its creation, then each level step, all revalidated."""
-        if sheet_mode(character) == 'text':
+        if sheet_mode(character) == 'text' or module_sheet(character):
             self._verified(None, character, catalog)
-            return [('creation', deepcopy(character.data), {})]
+            return [('creation', deepcopy(character.data), deepcopy(character.derived))]
         adapter = self._adapter(catalog, character.owner_sub, character)
         chain = adapter.history(character.data)
         if chain[-1][1] != character.derived:

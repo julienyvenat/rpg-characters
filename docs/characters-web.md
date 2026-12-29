@@ -26,7 +26,9 @@ nombre de champs bornés. Champs inconnus refusés, HTML Jinja échappé.
   joueur ouvre `/characters/describe` ou `/characters/new` avec
   `campaign_ref` (prérempli seulement si la campagne est déjà disponible,
   sinon fiche privée que le hub rattache), `universe_ref`, `edition_id` et
-  `return_to=/games/<uuid>/seat`. Une édition absente des règles ouvre la fiche
+  `return_to=/games/<uuid>/seat`. Une édition dont le module de règles fournit
+  la création (Starfinder 2e) ouvre la création en deux étapes de
+  `module-sheet.md` ; une autre édition absente des règles ouvre la fiche
   en texte seul (R-4). Après la création vient l'étape portrait
   (`/characters/<id>/portrait-step`, R-3 : générer ou continuer sans), puis le
   navigateur revient sur `<hub>/games/<uuid>/seat?character=<ref>` avec le

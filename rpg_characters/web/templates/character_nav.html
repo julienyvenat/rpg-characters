@@ -1,4 +1,4 @@
-{% set base = '/characters/' ~ ident %}{% set full = character.get('owner_sub') %}{% set text_sheet = character.get('sheet_mode') == 'text' %}
+{% set base = '/characters/' ~ ident %}{% set full = character.get('owner_sub') %}{% set text_sheet = character.get('sheet_mode') == 'text' or (character.get('adapter_version') or '').startswith('module-') %}
 {% if hero %}<section class="hero" aria-label="{{ t.sheet }}">
 <div class="portrait" role="img" aria-label="{{ t.portrait }} {{ character.name }}">{{ hero.initial }}</div>
 <div class="hero-id"><h1 class="hero-name">{{ character.name }}</h1><p class="muted">{{ hero.species }}{% if hero.classes %} · {{ hero.classes }}{% endif %} · {{ t.level }} <span data-field="level">{{ hero.level or '—' }}</span></p>

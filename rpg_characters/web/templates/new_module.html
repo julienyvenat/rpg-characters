@@ -1,0 +1,46 @@
+{% extends 'base.html' %}{% block content %}
+{# YVE-505 : création guidée d'une fiche calculée par le module de règles de l'édition (deux étapes, sans script). #}
+{% set entered = entered|default({}) %}{% set chosen = view.chosen %}
+{% macro word(text) %}{{ (text.get(lang) or text.get('en')) if text is mapping else text }}{% endmacro %}
+{% macro attribute_select(name, allowed, current) %}<select name="{{ name }}" required>{% for item in view.attributes if item.id in allowed %}<option value="{{ item.id }}"{% if item.id == current %} selected{% endif %}>{{ item.label }}</option>{% endfor %}</select>{% endmacro %}
+<h1>{{ 'Nouveau personnage' if lang == 'fr' else 'New character' }}</h1>
+<p class="muted">{{ t.m_note }}</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form id="module-sheet" method="post" action="/characters/new?lang={{ lang }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="operation_id" value="{{ entered.get('operation_id', [operation_id])[0] }}"><input type="hidden" name="module_step" value="{{ 2 if view.picked else 1 }}">{% include 'join_fields.html' %}{% if join.campaign_ref %}<input type="hidden" name="campaign_ref" value="{{ join.campaign_ref }}">{% endif %}
+<label>{{ t.name }}<input name="name" maxlength="200" required autocomplete="off" value="{{ entered.get('name', [''])[0] }}"></label>
+<label>{{ 'Description du personnage' if lang == 'fr' else 'Character description' }}<textarea name="description" maxlength="16000" rows="3">{{ entered.get('description', [''])[0] }}</textarea></label>
+{% set picked = view.picked or {} %}
+<fieldset><legend>{{ word(view.steps.get('ancestry', t.m_ancestry)) }} · {{ word(view.steps.get('class', t.class)) }}</legend>
+<label>{{ word(view.steps.get('ancestry', t.m_ancestry)) }}<select name="ancestry_ref" required>{% for item in view.ancestries %}<option value="{{ item.ref }}"{% if item.ref == picked.get('ancestry_ref') %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<label>{{ word(view.steps.get('heritage', t.m_heritage)) }}<select name="heritage_ref"><option value="">—</option>{% for group in view.heritages %}<optgroup label="{{ group.ancestry }}">{% for item in group['items'] %}<option value="{{ item.ref }}"{% if item.ref == (chosen or picked).get('heritage_ref') %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
+<label>{{ word(view.steps.get('background', t.background)) }}<select name="background_ref" required>{% for item in view.backgrounds %}<option value="{{ item.ref }}"{% if item.ref == picked.get('background_ref') %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<label>{{ word(view.steps.get('class', t.class)) }}<select name="class_ref" required>{% for item in view.classes %}<option value="{{ item.ref }}"{% if item.ref == picked.get('class_ref') %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<button class="{{ 'secondary' if view.picked else 'big' }}" name="action" value="next">{{ 'Proposer la suite' if lang == 'fr' else 'Next' }}</button>
+</fieldset>
+{% if view.picked %}
+<fieldset><legend>{{ word(view.steps.get('attributes', 'Attributes')) }}</legend>
+{% if view.flaws %}<p class="muted">{{ 'Pénalité' if lang == 'fr' else 'Flaw' }} : {% for key in view.flaws %}{{ (view.attributes|selectattr('id', 'equalto', key)|first).label }}{% endfor %}</p>{% endif %}
+<p>{{ word(view.steps.get('ancestry', t.m_ancestry)) }} : {% for group in view.ancestry_groups %}{{ attribute_select('ancestry_boosts', group, chosen.ancestry_boosts[loop.index0]) }}{% endfor %}</p>
+<p>{{ word(view.steps.get('background', t.background)) }} : {% for group in view.background_groups %}{{ attribute_select('background_boosts', group, chosen.background_boosts[loop.index0]) }}{% endfor %}</p>
+<p>{{ word(view.steps.get('class', t.class)) }} : {{ attribute_select('key_attribute', view.key_attributes, chosen.key_attribute) }}</p>
+<p>{{ 'Libres' if lang == 'fr' else 'Free' }} : {% for index in range(view.free_count) %}{{ attribute_select('free_boosts', view.attributes|map(attribute='id')|list, chosen.free_boosts[index] if chosen.free_boosts|length > index else '') }}{% endfor %}</p>
+</fieldset>
+{% for option in view.options %}<label>{{ option.name }}<select name="option.{{ option.key }}" required>{% for item in option['items'] %}<option value="{{ item.ref }}"{% if item.ref == chosen.class_options.get(option.key) %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>{% endfor %}
+<fieldset><legend>{{ word(view.steps.get('skills', t.skills)) }} ({{ view.skill_count }})</legend>
+<p class="muted">{{ 'Déjà qualifié' if lang == 'fr' else 'Already trained' }} : {% for item in view.skills if item.id in view.trained %}{{ item.label }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</p>
+{% for item in view.skills if item.id not in view.trained %}<label class="check"><input type="checkbox" name="skills" value="{{ item.id }}"{% if item.id in chosen.skills %} checked{% endif %}> {{ item.label }}</label>{% endfor %}
+</fieldset>
+<fieldset><legend>{{ word(view.steps.get('feats', t.m_feats)) }}</legend>
+<label>{{ word(view.steps.get('ancestry', t.m_ancestry)) }}<select name="ancestry_feat" required>{% for item in view.ancestry_feats %}<option value="{{ item.ref }}"{% if item.ref == chosen.ancestry_feat %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<label>{{ word(view.steps.get('class', t.class)) }}<select name="class_feat" required>{% for item in view.class_feats %}<option value="{{ item.ref }}"{% if item.ref == chosen.class_feat %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+{% if view.granted_feats %}<p class="muted">{{ word(view.steps.get('background', t.background)) }} : {% for item in view.granted_feats %}{{ item.name }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+</fieldset>
+<fieldset><legend>{{ word(view.steps.get('equipment', 'Equipment')) }}</legend>
+<label>{{ t.m_armor }}<select name="armor_ref"><option value="">{{ t.m_unarmored }}</option>{% for item in view.armor %}<option value="{{ item.ref }}"{% if item.ref == chosen.armor_ref %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<label>{{ t.m_weapons }}<select name="weapons" multiple size="6">{% for item in view.weapons %}<option value="{{ item.ref }}"{% if item.ref in chosen.weapons|default([]) %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+</fieldset>
+<button class="big" name="action" value="create">{{ t.create }}</button>
+{% endif %}
+</form>
+{% endblock %}

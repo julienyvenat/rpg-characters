@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from rpg_characters.core.rules import RulesError
 
-from rpg_characters.core.character import ABILITIES, TEXT_ADAPTER
+from rpg_characters.core.character import ABILITIES, MODULE_ADAPTER, TEXT_ADAPTER
 from rpg_characters.core.mechanics import EDITION
 from rpg_kit.identity import require_scope
 from rpg_characters.core.mechanics import get_mechanics, GAME_VERSION, PROGRESSION_VERSION
@@ -109,6 +109,19 @@ TEXT['fr'].update({'resources': 'Ressources', 'temporary_hp': 'Points de vie tem
 
 TEXT['en'].update({'text_sheet': 'Text-only sheet', 'text_sheet_note': 'No rules system: this sheet has no automatic calculation.'})
 TEXT['fr'].update({'text_sheet': 'Fiche en texte seul', 'text_sheet_note': 'Sans système de règles : cette fiche n’a aucun calcul automatique.'})
+# YVE-505: a sheet computed from its edition's rules module (module_sheet.html, new_module.html).
+TEXT['en'].update({'m_ancestry': 'Ancestry', 'm_heritage': 'Heritage', 'm_options': 'Class options', 'm_features': 'Class features',
+                   'm_feats': 'Feats', 'm_armor': 'Armor', 'm_unarmored': 'Unarmored', 'm_weapons': 'Weapons',
+                   'm_attributes': 'Attribute modifiers', 'm_rank': 'Proficiency',
+                   'm_note': 'Computed from the rules module of the edition. Rules text in English only.',
+                   'm_unavailable': 'Not computed: a chosen option has an effect the rules module does not compute. The GM rules on it at the table.',
+                   'm_licence': 'Licence'})
+TEXT['fr'].update({'m_ancestry': 'Ascendance', 'm_heritage': 'Héritage', 'm_options': 'Options de classe', 'm_features': 'Aptitudes de classe',
+                   'm_feats': 'Dons', 'm_armor': 'Armure', 'm_unarmored': 'Sans armure', 'm_weapons': 'Armes',
+                   'm_attributes': 'Modificateurs de caractéristique', 'm_rank': 'Maîtrise',
+                   'm_note': 'Calculée par le module de règles de l’édition. Texte des règles en anglais seulement.',
+                   'm_unavailable': 'Non calculé : une option choisie a un effet que le module de règles ne calcule pas. Le MJ tranche à la table.',
+                   'm_licence': 'Licence'})
 
 for _lang in TEXT:
     TEXT[_lang].update(sheet_view.TEXT[_lang])
@@ -176,6 +189,7 @@ def register_frontend(app, settings):
     async def names(request, character=None):
         version = (character or {}).get('adapter_version', settings.mechanics_version)
         if version == TEXT_ADAPTER: return {}
+        if version.startswith(MODULE_ADAPTER): return dict((character.get('derived') or {}).get('names') or {})
         try:
             catalog = await run_in_threadpool(get_mechanics, app.state.rules, lang=language(request),
                                              version=version, request_id=request.state.request_id)
@@ -305,6 +319,55 @@ def register_frontend(app, settings):
     def text_form(request, actor, join, *, form=None, error=None, status=200):
         return render(request, 'new_text.html', status=status, actor=actor, join=join, entered=form or {}, error=error)
 
+    async def creation_facets(request, join):
+        """YVE-505: the facets a rules-module sheet is built from, or None when the edition's module does not provide
+        character creation (the text-only sheet of R-4 is then written)."""
+        try:
+            return await run_in_threadpool(app.state.rules.creation_module, join['edition_id'], language(request),
+                                           request.state.request_id)
+        except RulesError as error:
+            if error.code == 'unsupported_mechanics':
+                return None
+            raise
+
+    def module_form(request, actor, join, facets, *, form=None, picked=None, chosen=None, error=None, status=200):
+        from .frontend_module import page
+        view = page(facets['character_creation'], facets['abilities_skills'], chosen, picked)
+        return render(request, 'new_module.html', status=status, actor=actor, join=join, entered=form or {},
+                      error=error, view=view)
+
+    async def create_module(request, actor, form):
+        """YVE-505: step 1 (ancestry, heritage, background, class), then step 2 (what they leave to choose), then the sheet."""
+        from .frontend_module import LISTS, PICKS, SINGLES, picks, submitted
+        lang, join = language(request), join_of(form)
+        action = one(form, 'action') if 'action' in form else 'next'
+        if (not text_mode(join) or join['edition_id'] != one(form, 'edition_id') or action not in ('next', 'create')
+                or set(form) - {'csrf_token', 'operation_id', 'name', 'description', 'action', 'module_step', *JOIN_KEYS,
+                                *PICKS, *SINGLES, *LISTS} - {key for key in form if key.startswith('option.')}):
+            return failure(request, 422, actor)
+        facets = await creation_facets(request, join)
+        if facets is None: return failure(request, 422, actor)
+        creation = facets['character_creation']
+        try: picked = picks(creation, form)
+        except ValueError: return module_form(request, actor, join, facets, form=form, status=422, error=TEXT[lang]['error'])
+        if action == 'next' or one(form, 'module_step') != '2':
+            return module_form(request, actor, join, facets, form=form, picked=picked)
+        choices = submitted(form, list(creation['classes'][picked['class_ref']].get('options') or {}))
+        body = {'expected_version': 0, 'operation_id': one(form, 'operation_id'), 'name': one(form, 'name').strip(),
+                'description': one(form, 'description') if 'description' in form else '',
+                'edition_id': join['edition_id'], 'module_choices': choices}
+        body.update({key: join[key] for key in ('campaign_ref', 'universe_ref') if key in join})
+        status, character = await rest(request, 'POST', '/api/v1/characters', body=body, form=form)
+        if status == 201: return join_target(request, character, join)
+        if status not in (409, 422): return failure(request, status, actor)
+        message = TEXT[lang]['conflict' if status == 409 else 'error']
+        if status == 422:
+            message = ('Ces choix ne sont pas permis par les règles : vérifiez les primes, le nombre de compétences et '
+                       'les dons.' if lang == 'fr' else 'The rules do not allow these choices: check the boosts, the number '
+                       'of skills and the feats.')
+        return module_form(request, actor, join, facets, form=form, picked=picked, chosen=choices, error=message,
+                           status=status)
+
     async def create_text(request, actor, form):
         """R-4: a universe whose edition has no supported rules gets a text-only sheet."""
         lang = language(request)
@@ -395,13 +458,17 @@ def register_frontend(app, settings):
         if actor is None: return login_redirect(request)
         if 'characters:write' not in actor['scope']: return failure(request, 403, actor)
         join = join_of(request.query_params)
-        if text_mode(join): return text_form(request, actor, join)
+        if text_mode(join):
+            facets = await creation_facets(request, join)
+            return module_form(request, actor, join, facets) if facets else text_form(request, actor, join)
         return await setup(request, actor, class_ref, species_ref, background_ref, join=join)
 
     @app.post('/characters/new', include_in_schema=False)
     async def create(request: Request):
         actor = principal(request)
         form = await form_data(request)
+        if 'module_step' in form:
+            return await create_module(request, actor, form)
         if 'text_sheet' in form:
             try: return await create_text(request, actor, form)
             except ValueError: return failure(request, 422, actor)
@@ -464,7 +531,14 @@ def register_frontend(app, settings):
             try: portraits = await run_in_threadpool(app.state.media.choices, actor['sub'], character.get('campaign_ref'), request.state.request_id, portrait_offset)
             except Exception: portrait_error = TEXT[language(request)]['unavailable']
         display = await shown(request, character)
+        module = None
+        if character.get('owner_sub') and str(character.get('adapter_version')).startswith(MODULE_ADAPTER):
+            # YVE-505: a sheet computed from its rules module shows the module's words (attributes, skills, saves).
+            module = await run_in_threadpool(app.state.rules.module, character['edition_id'], language(request),
+                                             request.state.request_id)
+            module = module or {'abilities': [], 'skills': [], 'saves': []}
         return render(request, 'sheet.html', actor=actor, character=character, ident=str(ident), tab='stats', shown=display,
+                      module=module,
                       campaigns=campaigns, campaign_error=campaign_error, portraits=portraits, portrait_error=portrait_error,
                       **permissions(character, actor), labels=await names(request, character),
                       proposals=await pending(request, ident, character), progress=await progress(request, ident, character),

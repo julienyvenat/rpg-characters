@@ -6,7 +6,7 @@ sheet model itself (six abilities, modifier formula, proficiency) is unchanged.
 """
 import re
 
-MODULE_FACETS = ('resolution', 'abilities_skills', 'currency', 'action_economy')
+MODULE_FACETS = ('resolution', 'abilities_skills', 'currency', 'action_economy', 'character_creation')
 IDENT = re.compile(r'[a-z0-9]+(?:[_-][a-z0-9]+)*\Z')
 
 
@@ -31,6 +31,7 @@ def module_view(facets):
     """The labels the sheet displays, in one language; nothing is assumed for a facet the module does not provide."""
     resolution, abilities = facets.get('resolution') or {}, facets.get('abilities_skills') or {}
     currency, economy = facets.get('currency') or {}, facets.get('action_economy') or {}
+    creation = facets.get('character_creation') or {}  # YVE-505: words of a rules-module sheet
     labels, kernel = resolution.get('labels') or {}, resolution.get('kernel') or {}
     names, shorts = abilities.get('labels') or {}, abilities.get('abbreviations') or {}
     trade, coin_labels = currency.get('trade') or {}, currency.get('coin_labels') or {}
@@ -38,11 +39,17 @@ def module_view(facets):
              if isinstance(key, str) and IDENT.fullmatch(key) and type(value) is int and value > 0}
     dice = kernel.get('dice') if isinstance(kernel.get('dice'), dict) else {}
     ids = [key for key in (abilities.get('abilities') or [])[:20] if isinstance(key, str) and IDENT.fullmatch(key)]
+    saves = [key for key in (abilities.get('saves') or [])[:10] if isinstance(key, str) and IDENT.fullmatch(key)]
     return {
         'abilities': [{'id': key, 'label': text(names.get(key)) or key, 'abbreviation': text(shorts.get(key), 8) or key}
                       for key in ids],
         'skills': [{'id': item['id'], 'ability': text(item.get('ability'), 40), 'label': text(item.get('label')) or item['id']}
                    for item in listed(abilities.get('skills'), 60)],
+        'saves': [{'id': key, 'label': text(names.get(key)) or key} for key in saves],
+        'ranks': {str(row['rank']): text(row.get('label')) for row in (creation.get('ranks') or [])[:10]
+                  if isinstance(row, dict) and type(row.get('rank')) is int},
+        'statistics': {key: text(item.get('label')) for key, item in (creation.get('statistics') or {}).items()
+                       if isinstance(key, str) and IDENT.fullmatch(key) and isinstance(item, dict)},
         'modes': [{'id': key, 'label': text(labels.get(key)) or key}
                   for key in sorted(kernel.get('modes') or {}, key=lambda key: key != 'normal')
                   if isinstance(key, str) and IDENT.fullmatch(key)],
