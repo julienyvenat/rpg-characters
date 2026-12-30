@@ -520,3 +520,22 @@ def test_codex_token_issued_before_a_new_campaign_is_renewed(tmp_path):
     gateway.universe("codex:universe/test", "ed", request_id, campaign_ref=CAMPAIGN)
     gateway.universe("codex:universe/test", "ed", request_id)
     assert len(issued) == 2                           # le jeton qui porte la campagne reste en cache
+
+
+def test_forget_without_renews_only_that_audience_and_once_per_campaign(tmp_path):
+    """YVE-517 : un jeton sans la campagne n'est redemandé qu'une fois, et seulement pour l'audience qui lit la campagne ;
+    les jetons des autres audiences (hub, media) restent en cache même si le hub n'accorde jamais la campagne."""
+    hub = Hub()
+    caller = tokens(tmp_path, hub)
+    for audience, scopes in (("rpg-hub", ["hub:read"]), ("rpg-codex", ["codex:read"]), ("rpg-media", ["media:read"])):
+        caller.token(audience, scopes)
+    assert len(hub.tokens) == 3
+    for _ in range(5):
+        caller.forget_without(CAMPAIGN, "rpg-codex")
+        caller.token("rpg-hub", ["hub:read"])
+        caller.token("rpg-codex", ["codex:read"])
+        caller.token("rpg-media", ["media:read"])
+    assert [asked(r)[0] for r in hub.tokens] == ["rpg-hub", "rpg-codex", "rpg-media", "rpg-codex"]
+    caller.forget_without("campaign/other", "rpg-codex")      # une autre campagne : un nouvel essai, un seul
+    caller.token("rpg-codex", ["codex:read"])
+    assert len(hub.tokens) == 5

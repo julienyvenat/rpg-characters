@@ -141,7 +141,7 @@ class AccessGateway:
 
     def universe(self, ref, edition, request_id, *, campaign_ref=None):
         if campaign_ref and self.tokens is not None:
-            self.tokens.forget_without(campaign_ref)  # campagne plus récente que le jeton codex en cache
+            self.tokens.forget_without(campaign_ref, CODEX)  # campagne plus récente que le jeton codex en cache
         body = bounded_read(self.codex_origin, '/api/v1/universes/' + ref.split('/')[-1],
                             self._codex_token(), request_id, self.transport,
                             params={'campaign_ref': campaign_ref} if campaign_ref else None)
