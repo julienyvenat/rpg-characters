@@ -58,13 +58,15 @@ def service_tokens(settings, transport=None):
                          transport=transport)
 
 
-def resolve_token(tokens, legacy_file, audience, scopes):
+def resolve_token(tokens, legacy_file, audience, scopes, campaign=None):
     """Per-audience service token: the secret (issued and renewed here) wins over the legacy token file.
 
     Any failure is a DependencyUnavailable (503); the cause (reason, path, secret) is never exposed."""
     if tokens is None:
         return service_token(legacy_file)
     try:
+        if campaign:
+            tokens.forget_without(campaign, audience)  # jeton émis avant la campagne : redemandé une fois
         return tokens.token(audience, scopes)
     except Exception:
         raise DependencyUnavailable() from None
@@ -141,7 +143,7 @@ class AccessGateway:
 
     def universe(self, ref, edition, request_id, *, campaign_ref=None):
         if campaign_ref and self.tokens is not None:
-            self.tokens.forget_without(campaign_ref)  # campagne plus récente que le jeton codex en cache
+            self.tokens.forget_without(campaign_ref, CODEX)  # campagne plus récente que le jeton codex en cache
         body = bounded_read(self.codex_origin, '/api/v1/universes/' + ref.split('/')[-1],
                             self._codex_token(), request_id, self.transport,
                             params={'campaign_ref': campaign_ref} if campaign_ref else None)

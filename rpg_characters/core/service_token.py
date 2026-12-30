@@ -66,6 +66,7 @@ class _Entry:
         self.lock = Lock()
         self.token, self.valid_until = None, 0.0
         self.blocked_until, self.blocked_error, self.blocked_sig = 0.0, None, None
+        self.renewed_for = set()  # campagnes pour lesquelles un jeton plus récent a déjà été demandé
 
 
 class ServiceTokens:
@@ -108,15 +109,19 @@ class ServiceTokens:
             entry.blocked_until, entry.blocked_sig = 0.0, None
             return entry.token
 
-    def forget_without(self, campaign):
-        """Jetons émis avant la création de la campagne (partie lancée à la volée par le hub) : redemandés au prochain
-        appel. Comme la table et gm-agents ; les revendications sont lues sans vérification, le jeton vient du hub."""
+    def forget_without(self, campaign, audience):
+        """Jeton de cette audience émis avant la création de la campagne (partie lancée à la volée par le hub) :
+        redemandé au prochain appel, une seule fois par campagne même si le hub ne l'inclut pas, et sans toucher aux
+        jetons des autres audiences. Les revendications sont lues sans vérification, le jeton vient du hub."""
         with self._entries_lock:
-            entries = list(self._entries.values())
+            entries = [entry for (aud, _), entry in self._entries.items() if aud == audience]
         for entry in entries:
             with entry.lock:
+                if campaign in entry.renewed_for:
+                    continue
                 if entry.token is not None and campaign not in unverified_campaigns(entry.token):
                     entry.token, entry.valid_until = None, 0.0
+                    entry.renewed_for.add(campaign)
 
     def provider(self, audience, scopes):
         """Callable sans argument (forme attendue par ``rpg_kit.hub.HubClient``)."""

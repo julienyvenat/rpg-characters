@@ -18,7 +18,7 @@ class PortraitMedia:
         self.tokens = tokens if tokens is not None else service_tokens(settings)
 
     def choices(self, owner_sub, campaign_ref, request_id, offset=0):
-        token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ)
+        token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ, campaign_ref)
         deadline=monotonic()+5
         try:
             with httpx.Client(timeout=5,follow_redirects=False,trust_env=False,transport=self.transport) as client:
@@ -48,7 +48,7 @@ class PortraitMedia:
         try:
             if asset_ref != 'media:asset/' + str(UUID(asset_id)):
                 raise ValueError('Invalid asset reference')
-            token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ)
+            token = resolve_token(self.tokens, self.token_file, MEDIA, MEDIA_READ, campaign_ref)
             deadline = monotonic() + 5
             with httpx.Client(timeout=5, follow_redirects=False, trust_env=False,
                               transport=self.transport) as client:
