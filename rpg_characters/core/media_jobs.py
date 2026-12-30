@@ -18,7 +18,7 @@ class CharacterPortraitMedia:
         self.tokens = tokens if tokens is not None else service_tokens(settings)
 
     def _request(self, path, owner, campaign, request_id, *, image=None, binary=False, scopes=MEDIA_READ):
-        token = resolve_token(self.tokens, self.token_file, MEDIA, scopes)
+        token = resolve_token(self.tokens, self.token_file, MEDIA, scopes, campaign)
         body = {'owner_sub': owner, 'campaign_ref': campaign}
         if image is not None:
             body['image'] = image

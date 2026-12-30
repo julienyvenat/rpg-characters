@@ -58,13 +58,15 @@ def service_tokens(settings, transport=None):
                          transport=transport)
 
 
-def resolve_token(tokens, legacy_file, audience, scopes):
+def resolve_token(tokens, legacy_file, audience, scopes, campaign=None):
     """Per-audience service token: the secret (issued and renewed here) wins over the legacy token file.
 
     Any failure is a DependencyUnavailable (503); the cause (reason, path, secret) is never exposed."""
     if tokens is None:
         return service_token(legacy_file)
     try:
+        if campaign:
+            tokens.forget_without(campaign, audience)  # jeton émis avant la campagne : redemandé une fois
         return tokens.token(audience, scopes)
     except Exception:
         raise DependencyUnavailable() from None

@@ -375,6 +375,34 @@ def test_media_clients_ask_read_or_generate_per_operation(tmp_path):
     assert calls[1][1] == "Bearer JWT2.rpg-media.media:generate"
 
 
+def test_media_calls_renew_the_media_token_once_per_campaign(tmp_path):
+    """YVE-517 : media refuse un jeton sans la campagne ; un jeton media émis avant elle est redemandé une seule fois."""
+    hub, auths = Hub(), []
+    asset = "media:asset/" + str(uuid4())
+
+    def media(request):
+        auths.append(request.headers["authorization"])
+        if request.url.path.endswith("/verify-character-portrait"):
+            return httpx.Response(200, json={"asset_ref": asset, "valid": True})
+        if request.url.path.endswith("/choices"):
+            return httpx.Response(200, json={"items": [], "total": 0, "limit": 50, "offset": 0})
+        return httpx.Response(202, json={"id": "job/" + str(uuid4()), "status": "queued", "asset_ids": []})
+    settings = settings_with(tmp_path, hub_secret_file=secret_file(tmp_path))
+    shared = AccessGateway(settings, transport=httpx.MockTransport(hub)).tokens
+    jobs = CharacterPortraitMedia(settings, transport=httpx.MockTransport(media), tokens=shared)
+    portraits = PortraitMedia(settings, transport=httpx.MockTransport(media), tokens=shared)
+    jobs.create("user/alice", None, "a hero", "en", str(uuid4()))          # jeton émis avant la campagne
+    for _ in range(3):
+        jobs.create("user/alice", CAMPAIGN, "a hero", "en", str(uuid4()))
+    assert [asked(r) for r in hub.tokens] == [(MEDIA, ["media:generate"])] * 2
+    assert auths[1:] == ["Bearer JWT2.rpg-media.media:generate"] * 3
+    portraits.choices("user/alice", CAMPAIGN, str(uuid4()))
+    portraits.choices("user/alice", CAMPAIGN, str(uuid4()))
+    portraits.verify(asset, "user/alice", CAMPAIGN, str(uuid4()))
+    # lecture : le hub simulé n'accorde jamais la campagne, une seule relance puis plus rien
+    assert [asked(r) for r in hub.tokens][2:] == [(MEDIA, ["media:read"])] * 2
+
+
 def test_secret_wins_over_legacy_token_files_and_legacy_works_without_it(tmp_path):
     legacy = token_file(tmp_path, "legacy.token", "LEGACY_TOKEN")
     hub = Hub()
