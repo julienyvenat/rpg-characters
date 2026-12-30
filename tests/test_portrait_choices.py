@@ -66,6 +66,7 @@ def test_client_requests_only_media_read_for_exact_fixed_origin(portrait_ui):
     class Tokens:
         def token(self,audience,requested):
             scopes.append((audience,requested));return 'review-service-token'
+        def forget_without(self,campaign,audience): pass
     client.app.state.media.tokens=Tokens()
     def transport(request):
         assert str(request.url).startswith('http://localhost/api/v1/character-portraits/choices?')
