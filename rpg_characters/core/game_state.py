@@ -273,6 +273,16 @@ class StateAdapter:
             'inventory': [dict(item, equipped=False) for item in origin],
             'class_resources': self.resources(),
         }
+        # The starting armour and shield are worn when the class is trained in them (YVE-537): the sheet starts with
+        # the armour class its owner expects, and `equip` still takes them off.
+        training, worn = self.armor_training(), set()
+        for slot in state['inventory']:
+            item = self.item(slot['ref'], slot)
+            if item['category'] == 'armor' and item['armor_category'] in training:
+                kind = 'shield' if item['armor_category'] == 'shield' else 'armor'
+                if kind not in worn:
+                    slot['equipped'] = True
+                    worn.add(kind)
         if self.catalog.get('version') == GAME_VERSION:
             state.update(schema_version='2', spent=SpentCounters(
                 hit_dice={die: 0 for die in self.derived['hit_dice']},

@@ -68,5 +68,9 @@ def choices(snapshot, class_ref, species_ref, background_ref):
         'species_choices': species_choices,
         'background_choices': {key: rule['options'][:rule['count']] for key, rule in bg['choices'].items()},
         'class_choices': class_choices, 'feats': feats, 'spells': spells,
-        'equipment_alternatives': {'class': list(entry['equipment'])[-1], 'background': 'B'},
+        # Équipement de départ plutôt que l'or (YVE-537) : l'option A de la classe et de l'historique, armes et armure.
+        'equipment_alternatives': {'class': 'A', 'background': 'A'},
+        'equipment_choices': {kind: {key: rule['options'][:rule['count']]
+                                     for key, rule in source['equipment']['A'].get('choices', {}).items()}
+                              for kind, source in (('class', entry), ('background', bg))},
     }
