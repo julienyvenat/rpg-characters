@@ -172,6 +172,7 @@ def test_campaign_sheet_with_combat_block(text_api):  # noqa: F811
     assert sheet['sheet_mode'] == 'rules' and sheet['adapter_version'] == 'module-1.1.0'
     assert sheet['mechanics_sha256'] == REPLY['data']['module']['sha256'] and sheet['data'] == {'module_choices': SOLDIER}
     assert accepted_by_the_table(sheet) == (4, 25)
+    assert sheet['combat']['armor_class'] == sheet['derived']['armor_class'] is not None  # YVE-537
     # Même opération : même fiche ; autres choix sous la même opération : conflit.
     assert client.post('/api/v1/characters', headers=alice, json=body).json()['id'] == sheet['id']
     other = body | {'module_choices': SOLDIER | {'armor_ref': None}}
@@ -198,7 +199,7 @@ def test_uncomputed_initiative_is_not_offered_to_the_table(text_api):  # noqa: F
     body = sf_body(campaign, module_choices=SOLDIER | {'heritage_ref': 'heritage/versatile-human'})
     combat = client.post('/api/v1/characters', headers=alice, json=body).json()['combat']
     assert combat['initiative_bonus'] is combat['walk_speed_ft'] is None
-    assert combat['unavailable'] == {'initiative_bonus': UNCOMPUTED, 'walk_speed_ft': UNCOMPUTED}
+    assert combat['unavailable'] == {'initiative_bonus': UNCOMPUTED, 'walk_speed_ft': UNCOMPUTED, 'armor_class': UNCOMPUTED}
 
 
 def test_5e_mechanics_refuse_a_module_sheet(text_api):  # noqa: F811

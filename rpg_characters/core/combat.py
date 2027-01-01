@@ -57,7 +57,7 @@ def combat_snapshot(character, snapshot, *, validated=False):
 
     data = character.data
     if 'progression' not in data or 'creation' not in data:
-        unavailable('unsupported_character_adapter')
+        unavailable('unsupported_character_adapter', ('initiative_bonus', 'walk_speed_ft', 'armor_class'))
         return value
     progression, origin = data['progression'], data['creation']
     # Armour class (YVE-325) rides along so a sheet, the party panel and the table show it (YVE-537).
