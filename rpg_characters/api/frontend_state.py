@@ -1,7 +1,7 @@
 """Typed HTML form translations; REST remains the game and permission authority."""
 
 STATE_FIELDS = {
-    'initialize': {}, 'damage': {'amount': int}, 'heal': {'amount': int},
+    'initialize': {'wear_armor': lambda value: value == 'true'}, 'damage': {'amount': int}, 'heal': {'amount': int},
     'temporary_hp': {'amount': int}, 'spend_slot': {'pool': str, 'level': int},
     'add_condition': {'ref': str}, 'remove_condition': {'ref': str},
     'spend_resource': {'ref': str, 'amount': int}, 'exhaustion': {'delta': int},
@@ -17,7 +17,7 @@ def state_body(form, one):
         raise ValueError('Unknown state fields')
     return {'kind': kind, 'operation_id': one(form, 'operation_id'),
             'expected_version': int(one(form, 'expected_version')),
-            **{key: convert(one(form, key)) for key, convert in fields.items()}}
+            **{key: convert(one(form, key)) for key, convert in fields.items() if key in form or key != 'wear_armor'}}
 
 
 def rest_body(form, one):

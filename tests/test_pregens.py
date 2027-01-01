@@ -87,7 +87,7 @@ def test_demo_builds_are_ready_to_fight(rules_api, build):
     from test_roll_options import OWNER
     client, token, store, snapshot, _ = rules_api
     sheet = client.post('/api/v1/characters/pregen', headers=headers(token), json=pregen(build)).json()
-    store.operate(OWNER, sheet['id'], {'kind': 'initialize', 'expected_version': sheet['version'],
+    store.operate(OWNER, sheet['id'], {'kind': 'initialize', 'expected_version': sheet['version'], 'wear_armor': True,
                                        'operation_id': str(uuid4())}, snapshot)
     path = '/api/v1/characters/' + sheet['id'].split('/')[-1]
     body = client.get(path, headers=headers(token)).json()
@@ -111,7 +111,28 @@ def test_fighter_wears_chain_mail(rules_api):
     from test_roll_options import OWNER
     client, token, store, snapshot, _ = rules_api
     sheet = client.post('/api/v1/characters/pregen', headers=headers(token), json=pregen(DEMO_BUILDS[0])).json()
-    store.operate(OWNER, sheet['id'], {'kind': 'initialize', 'expected_version': sheet['version'],
+    store.operate(OWNER, sheet['id'], {'kind': 'initialize', 'expected_version': sheet['version'], 'wear_armor': True,
                                        'operation_id': str(uuid4())}, snapshot)
     combat = client.get('/api/v1/characters/' + sheet['id'].split('/')[-1], headers=headers(token)).json()['combat']
     assert combat['armor_class'] == 16 and combat['walk_speed_ft'] == 30, combat
+
+
+def test_initialize_without_wear_armor_keeps_the_former_state_and_replays(rules_api):
+    """Les fiches initialisées avant YVE-537 (requête sans `wear_armor`) se rejouent à l'identique : rien n'est porté, et
+    l'état reste modifiable (le journal recalcule l'état initial depuis la requête enregistrée)."""
+    from test_roll_options import OWNER
+    client, token, store, snapshot, _ = rules_api
+    sheet = client.post('/api/v1/characters/pregen', headers=headers(token), json=pregen(DEMO_BUILDS[3])).json()
+    state = store.operate(OWNER, sheet['id'], {'kind': 'initialize', 'expected_version': sheet['version'],
+                                               'operation_id': str(uuid4())}, snapshot)
+    assert not any(slot['equipped'] for slot in state['state']['inventory'])
+    hurt = store.operate(OWNER, sheet['id'], {'kind': 'damage', 'amount': 1, 'expected_version': state['version'],
+                                              'operation_id': str(uuid4())}, snapshot)
+    assert hurt['version'] == state['version'] + 1
+    worn = client.post('/api/v1/characters/pregen', headers=headers(token), json=pregen(DEMO_BUILDS[3])).json()
+    state = store.operate(OWNER, worn['id'], {'kind': 'initialize', 'expected_version': worn['version'], 'wear_armor': True,
+                                              'operation_id': str(uuid4())}, snapshot)
+    assert sorted(s['ref'] for s in state['state']['inventory'] if s['equipped']) == ['equipment/chain-shirt', 'equipment/shield']
+    hurt = store.operate(OWNER, worn['id'], {'kind': 'damage', 'amount': 1, 'expected_version': state['version'],
+                                             'operation_id': str(uuid4())}, snapshot)
+    assert hurt['version'] == state['version'] + 1
