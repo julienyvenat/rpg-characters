@@ -7,7 +7,7 @@
 <div class="heading"><h2 class="tab-title">{{ t.resources }}</h2><button class="secondary" type="button" data-print>{{ t.print }}</button></div><p class="muted">{{ t.resources_intro }}</p>
 {% set state = character.state %}
 {% if not state %}
-{% if owner and can_state and 'characters:write' in actor.scope %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('initialize') }}<button>{{ t.initialize }}</button></form>{% endif %}
+{% if owner and can_state and 'characters:write' in actor.scope %}<form method="post" action="/characters/{{ ident }}/state?lang={{ lang }}">{{ mutation('initialize') }}<input type="hidden" name="wear_armor" value="true"><button>{{ t.initialize }}</button></form>{% endif %}
 {% else %}
 <section class="cards stats"><article><h2>{{ t.hp }}</h2><p class="number">{{ state.hp_current }} / {{ character.derived.hit_points }}</p></article><article><h2>{{ t.temporary_hp }}</h2><p class="number">{{ state.hp_temporary }}</p></article><article><h2>{{ t.exhaustion }}</h2><p class="number">{{ state.exhaustion }}</p></article></section>
 {% if can_state %}<div class="cards no-print">

@@ -256,7 +256,8 @@ def combat(character):
     provenance = derived['provenance']
     value = {
         'schema_version': '1', 'initiative_bonus': derived.get('initiative'), 'walk_speed_ft': derived.get('speed_ft'),
-        'unavailable': {'initiative_bonus': None, 'walk_speed_ft': None},
+        'armor_class': derived.get('armor_class'),
+        'unavailable': {'initiative_bonus': None, 'walk_speed_ft': None, 'armor_class': None},
         'edition_id': character.edition_id, 'character_version': character.version,
         'catalog': {'version': provenance['module_version'], 'sha256': provenance['module_sha256'], 'source_hashes': {}},
         'capabilities': {'scope': 'effective_passive_parameters_within_reviewed_coverage', 'class_levels': {
@@ -266,7 +267,7 @@ def combat(character):
         'sources': {'references': [{'ref': ref, 'page': None} for ref in (data['ancestry_ref'], data['class_ref'])],
                     'rules': [], 'license': provenance['license'], 'attribution': provenance['attribution']},
     }
-    for field in ('initiative_bonus', 'walk_speed_ft'):
+    for field in ('initiative_bonus', 'walk_speed_ft', 'armor_class'):
         if value[field] is None:
             value['unavailable'][field] = UNCOMPUTED
     return value

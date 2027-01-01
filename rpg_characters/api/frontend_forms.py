@@ -30,7 +30,8 @@ def creation_form(options, class_ref, species_ref, background_ref, form=None):
             'background_increases': dict(zip(background['ability_options'][:2], [2, 1])),
             'languages': rules['languages']['choose']['options'][:rules['languages']['choose']['count']],
             'species_choices': {}, 'background_choices': {}, 'class_choices': {}, 'feats': [], 'spells': {},
-            'equipment_alternatives': {'class': list(cls['equipment'])[-1], 'background': 'B'},
+            # Proposed first: the starting equipment (option A), gold stays one choice away (YVE-537).
+            'equipment_alternatives': {'class': list(cls['equipment'])[0], 'background': list(background['equipment'])[0]},
             'equipment_choices': {}, 'purchases': [], 'roll_id': None}
     fields = []
 

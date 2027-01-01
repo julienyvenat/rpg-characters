@@ -73,6 +73,17 @@ def test_equipment_packages_and_bound_choices(progression_snapshot, cls):
         assert guide.finalize(choices)['validation']['creation_choices_validated']
 
 
+@pytest.mark.parametrize('cls', ['fighter', 'rogue', 'cleric', 'wizard'])
+def test_starting_equipment_is_proposed_first_and_gold_stays_a_choice(progression_snapshot, cls):
+    """YVE-537 : sans changement, la création part avec les armes et l'armure de départ (option A), pas l'or."""
+    guide, defaults, fields, choices = build(progression_snapshot, cls=cls)
+    assert choices['equipment_alternatives'] == {'class': 'A', 'background': 'A'}
+    items = guide.finalize(choices)['equipment']['items']
+    assert any(guide.entities[item['ref'].split('#')[0]]['data'].get('category') == 'weapon' for item in items), items
+    offered = next(field for field in fields if field['name'] == 'equipment_alternatives.class')
+    assert list(guide.creation['classes']['class/' + cls]['equipment'])[-1] in offered['options']
+
+
 def test_purchases_budget_and_unknown_fields_checked(progression_snapshot):
     guide = CreationGuide(progression_snapshot)
     ref = next(ref for ref, value in guide.creation['purchase_options'].items() if 0 < value['cost_cp'] < 50)

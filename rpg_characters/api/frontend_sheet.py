@@ -117,7 +117,9 @@ def hero(character, labels):
             'level': derived.get('total_level', origin.get('level', derived.get('level', character.get('level')))),
             'hp': state.get('hp_current'), 'hp_max': hp_max, 'hp_temp': state.get('hp_temporary') or 0,
             'hp_percent': int(100 * state['hp_current'] / hp_max) if state.get('hp_current') is not None and hp_max else None,
-            'ac': derived.get('armor_class'), 'initiative': combat.get('initiative_bonus'),
+            # Progression sheets carry their armour class in `combat` (YVE-537), the simple adapter in `derived`.
+            'ac': combat['armor_class'] if combat.get('armor_class') is not None else derived.get('armor_class'),
+            'initiative': combat.get('initiative_bonus'),
             'speed': combat.get('walk_speed_ft'), 'xp': None}
 
 

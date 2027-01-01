@@ -3,7 +3,7 @@ from copy import deepcopy
 from typing import Literal, Annotated
 from uuid import UUID
 
-from pydantic import Field, TypeAdapter, model_validator, model_serializer
+from pydantic import Field, StrictBool, TypeAdapter, model_validator, model_serializer
 
 from .character import StrictModel, UnsupportedMechanics
 from .history import Mutation
@@ -130,6 +130,16 @@ class GameState(StrictModel):
 
 class Initialize(Mutation):
     kind: Literal['initialize']
+    # YVE-537: wear the starting armour and shield the class is trained in. Journaled with the request and replayed from
+    # it, so sheets initialized before this field keep their state; absent from the stored request when not asked.
+    wear_armor: StrictBool = False
+
+    @model_serializer(mode='wrap')
+    def _without_default(self, handler):
+        value = handler(self)
+        if not value.get('wear_armor'):
+            value.pop('wear_armor', None)
+        return value
 
 
 class AmountOperation(Mutation):
@@ -264,7 +274,7 @@ class StateAdapter:
             raise ValueError('Unknown item variant')
         return item['data']
 
-    def initial(self):
+    def initial(self, wear_armor=False):
         origin = self.data['creation']['equipment']['items']
         state = {
             'hp_current': self.derived['hit_points'], 'hit_dice': deepcopy(self.derived['hit_dice']),
@@ -273,6 +283,16 @@ class StateAdapter:
             'inventory': [dict(item, equipped=False) for item in origin],
             'class_resources': self.resources(),
         }
+        # Asked at initialize (YVE-537): the starting armour and shield the class is trained in are worn, so the sheet
+        # starts with the armour class its owner expects; `equip` still takes them off.
+        training, worn = self.armor_training(), set()
+        for slot in state['inventory'] if wear_armor else []:
+            item = self.item(slot['ref'], slot)
+            if item['category'] == 'armor' and item['armor_category'] in training:
+                kind = 'shield' if item['armor_category'] == 'shield' else 'armor'
+                if kind not in worn:
+                    slot['equipped'] = True
+                    worn.add(kind)
         if self.catalog.get('version') == GAME_VERSION:
             state.update(schema_version='2', spent=SpentCounters(
                 hit_dice={die: 0 for die in self.derived['hit_dice']},

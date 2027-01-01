@@ -12,7 +12,10 @@ migration automatique de catalogue ou de format n'est réalisée.
 DTO stricts : `expected_version`, UUID canonique `operation_id`, `kind`, puis
 uniquement les champs de l'opération. La première opération `initialize` crée
 les compteurs aux maxima et reprend les objets de création ; elle ne peut pas
-réinitialiser un état existant. `get_state` revalide le journal avant lecture.
+réinitialiser un état existant. Avec `wear_armor: true` (YVE-537 : personnages
+prêts, formulaire « Suivre les ressources »), l'armure et le bouclier de départ
+que la classe maîtrise sont portés ; le champ est journalisé avec la requête et
+relu au rejeu, absent il vaut `false`, comme pour les fiches initialisées avant. `get_state` revalide le journal avant lecture.
 Les PV, pools de dés, Spellcasting, Pact Magic, conditions, épuisement,
 ressources de classe et inventaire restent séparés des maxima dérivés.
 

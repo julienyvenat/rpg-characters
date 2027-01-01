@@ -19,6 +19,7 @@ def test_campaign_resources_rest_and_hit_dice_forms(game_api):
     login(client, token, campaigns={CAMPAIGN: 'player'})
     form = select_form(client, web + '/resources', 'initialize')
     assert post(client, form['action'], form['values']).status_code == 303
+    assert form['values']['wear_armor'] == ['true']  # YVE-537 : l'armure de départ maîtrisée est portée
     for kind, value in [('damage', '5'), ('temporary_hp', '2'), ('spend_resource', '1')]:
         form = select_form(client, web + '/resources', kind)
         form['values']['amount'] = [value]

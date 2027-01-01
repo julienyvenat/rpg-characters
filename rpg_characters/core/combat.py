@@ -9,7 +9,11 @@ from math import isfinite
 from .mechanics import validate_snapshot
 
 # Deliberately narrow first release: no passive class/subclass combat engine.
-CLASS_COVERAGE = {'class/fighter': [1, 2], 'class/wizard': [1, 2]}
+# Level 1 of every SRD class: none of their level 1 features changes initiative or walking speed (Unarmored Movement
+# comes at monk 2, Jack of All Trades at bard 2, Fast Movement at barbarian 5), so a new sheet shows both (YVE-537).
+CLASS_COVERAGE = {'class/' + name: [1] for name in ('barbarian', 'bard', 'cleric', 'druid', 'monk', 'paladin', 'ranger',
+                                                    'rogue', 'sorcerer', 'warlock')}
+CLASS_COVERAGE.update({'class/fighter': [1, 2], 'class/wizard': [1, 2]})
 ORIGIN_FEATS = {'feat/alert', 'feat/skilled', 'feat/tough', 'feat/savage-attacker',
                 'feat/magic-initiate', 'feat/musician', 'feat/healer', 'feat/lucky',
                 'feat/tavern-brawler', 'feat/crafter'}
@@ -25,8 +29,8 @@ def combat_snapshot(character, snapshot, *, validated=False):
         raise ValueError('Wrong adopted combat catalogue')
     rules, entities = catalog['mechanics']['rules'], catalog['mechanics']['entities']
     value = {
-        'schema_version': '1', 'initiative_bonus': None, 'walk_speed_ft': None,
-        'unavailable': {'initiative_bonus': None, 'walk_speed_ft': None},
+        'schema_version': '1', 'initiative_bonus': None, 'walk_speed_ft': None, 'armor_class': None,
+        'unavailable': {'initiative_bonus': None, 'walk_speed_ft': None, 'armor_class': None},
         'edition_id': character.edition_id, 'character_version': character.version,
         'catalog': {key: deepcopy(catalog[key]) for key in ('version', 'sha256', 'source_hashes')},
         'capabilities': {
@@ -53,9 +57,12 @@ def combat_snapshot(character, snapshot, *, validated=False):
 
     data = character.data
     if 'progression' not in data or 'creation' not in data:
-        unavailable('unsupported_character_adapter')
+        unavailable('unsupported_character_adapter', ('initiative_bonus', 'walk_speed_ft', 'armor_class'))
         return value
     progression, origin = data['progression'], data['creation']
+    # Armour class (YVE-325) rides along so a sheet, the party panel and the table show it (YVE-537).
+    from .armor import armor_class
+    value['armor_class'], value['unavailable']['armor_class'] = armor_class(progression, character.state, rules, entities)
     classes = progression['classes']
     species_ref = progression['species_ref']
     reference(species_ref)
@@ -107,7 +114,9 @@ def combat_snapshot(character, snapshot, *, validated=False):
     state = character.state
     for slot in state.get('inventory', []):
         item = entities.get(slot['ref'].split('#')[0], {}).get('data', {})
-        if slot.get('equipped') and item.get('armor_category') == 'heavy':
+        # Strong enough for the armour: no effect on speed. Below, the catalogue holds no speed penalty rule.
+        if (slot.get('equipped') and item.get('armor_category') == 'heavy'
+                and progression['abilities']['strength'] < (item.get('strength_requirement') or 0)):
             unavailable('unsupported_armor_movement_effects', ('walk_speed_ft',))
     if state.get('conditions'):
         unavailable('unsupported_condition_effects')

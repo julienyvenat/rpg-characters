@@ -6,7 +6,12 @@ l'expose jamais. Les droits et vérifications courantes de campagne restent ceux
 de la fiche : propriétaire, MJ humain, service MJ alloué et `characters:read`.
 
 `schema_version` est la chaîne `"1"`. `initiative_bonus` est un entier signé,
-`walk_speed_ft` un nombre fini positif ou nul, en pieds. Chaque champ peut être
+`walk_speed_ft` un nombre fini positif ou nul, en pieds. `armor_class` (ajout
+YVE-537, même version : un champ de plus) est la CA de `armor.py` (YVE-325) :
+armure et bouclier portés, sinon la meilleure formule sans armure ; `null` avec
+`unavailable.armor_class` (`game_state_not_initialized`,
+`unsupported_equipped_item`…). Elle ne dépend pas de la couverture de classes
+ci-dessous. Chaque champ peut être
 `null` ; `unavailable.<champ>` contient alors son code. Aucun zéro de secours.
 `character_version` est la version de la fiche lue ; `edition_id` son édition.
 `catalog.version`, `catalog.sha256` et `catalog.source_hashes` identifient le
@@ -14,8 +19,9 @@ catalogue immuable effectivement adopté par cette fiche. `sources` contient
 les références rules et pages anglaises, les chemins numériques consommés, la
 licence et l'attribution originale. Les noms traduits ne participent au calcul.
 
-Cette version couvre les mono-classes fighter/wizard niveaux 1 et 2, sans
-sous-classe. Il s'agit d'une limite de couverture revue, pas d'une règle de jeu.
+Cette version couvre les mono-classes fighter/wizard niveaux 1 et 2 et toutes
+les autres classes du SRD au niveau 1 (YVE-537 : aucune capacité de niveau 1 ne
+change l'initiative ni la vitesse de marche), sans sous-classe. Il s'agit d'une limite de couverture revue, pas d'une règle de jeu.
 Les scores sont les scores effectifs de la progression validée, avec les
 increases réellement choisis ; les modificateurs et la maîtrise proviennent du
 catalogue épinglé. Alert ajoute la maîtrise seulement si ce don est réellement
@@ -27,9 +33,10 @@ multiclasses et sous-classes rendent les paramètres indisponibles plutôt que d
 présumer l'absence d'effets passifs.
 
 Les conditions actives ne sont pas interprétées : présence de condition =>
-`unsupported_condition_effects`. Une armure lourde équipée rend seulement la
-vitesse indisponible (`unsupported_armor_movement_effects`), car le catalogue
-n'exprime pas sa pénalité de mouvement. HP à zéro =>
+`unsupported_condition_effects`. Une armure lourde équipée dont la Force
+demandée (`strength_requirement`) dépasse la Force du personnage rend seulement
+la vitesse indisponible (`unsupported_armor_movement_effects`), car le catalogue
+n'exprime pas sa pénalité de mouvement ; assez fort, la vitesse ne change pas. HP à zéro =>
 `character_incapacitated`. L'épuisement est calculable avec le catalogue 1.3.1 :
 pénalité d20 et vitesse par niveau, bornage de la vitesse à zéro, mort =>
 `character_dead`. Sans règle épinglée, `missing_exhaustion_rule`.
@@ -86,9 +93,11 @@ hash du catalogue et les attributions sont conservés à l'identique.
   "schema_version": "1",
   "initiative_bonus": 4,
   "walk_speed_ft": 35,
+  "armor_class": null,
   "unavailable": {
     "initiative_bonus": null,
-    "walk_speed_ft": null
+    "walk_speed_ft": null,
+    "armor_class": "game_state_not_initialized"
   },
   "edition_id": "dnd5e-srd-5.2.1",
   "character_version": 1,
@@ -103,14 +112,18 @@ hash du catalogue et les attributions sont conservés à l'identique.
   "capabilities": {
     "scope": "effective_passive_parameters_within_reviewed_coverage",
     "class_levels": {
-      "class/fighter": [
-        1,
-        2
-      ],
-      "class/wizard": [
-        1,
-        2
-      ]
+      "class/barbarian": [1],
+      "class/bard": [1],
+      "class/cleric": [1],
+      "class/druid": [1],
+      "class/monk": [1],
+      "class/paladin": [1],
+      "class/ranger": [1],
+      "class/rogue": [1],
+      "class/sorcerer": [1],
+      "class/warlock": [1],
+      "class/fighter": [1, 2],
+      "class/wizard": [1, 2]
     },
     "multiclass": false,
     "subclass_effects": false,

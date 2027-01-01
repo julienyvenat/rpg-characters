@@ -40,7 +40,7 @@ def test_bonus_speed_from_validated_api_and_mcp(api, dex, species, alert, bonus,
     combat = read['combat']
     assert combat['initiative_bonus'] == bonus
     assert combat['walk_speed_ft'] == speed
-    assert combat['unavailable'] == {'initiative_bonus': None, 'walk_speed_ft': None}
+    assert combat['unavailable'] == {'initiative_bonus': None, 'walk_speed_ft': None, 'armor_class': 'game_state_not_initialized'}
     assert combat['character_version'] == 1 and combat['edition_id'] == char['edition_id']
     assert combat['catalog']['sha256'] == char['mechanics_sha256']
     assert combat['catalog']['version'] == '1.2.0'
@@ -97,8 +97,9 @@ def test_state_conditions_armor_and_unknown_class(api):
     assert change('remove_condition', ref='condition/grappled')['walk_speed_ft'] == 30
     assert change('damage', amount=100)['unavailable']['walk_speed_ft'] == 'character_incapacitated'
     assert change('heal', amount=100)['walk_speed_ft'] == 30
+    # Level 1 monk: Unarmored Movement only comes at level 2 (YVE-537).
     monk, _ = create(client, token, snapshot, choices=choices(snapshot, cls='monk'))
-    assert get(client, token, monk)['combat']['unavailable']['walk_speed_ft'] == 'unsupported_class_effects'
+    assert get(client, token, monk)['combat']['walk_speed_ft'] == 30
 
 
 def test_game_catalog_exhaustion_via_real_routes(identity, game_snapshot):
@@ -162,6 +163,9 @@ def test_equipped_heavy_armor_requires_missing_movement_rule(api):
     client, token, store, access, snapshot = api
     value = choices(snapshot)
     value['equipment_alternatives']['class'] = 'A'
+    # Strength 8, below the chain mail's 13: the catalogue holds no speed penalty rule.
+    value['base_abilities']['strength'], value['base_abilities']['charisma'] = 8, 15
+    value['background_increases'] = {'dexterity': 1, 'constitution': 2}
     char, _ = create(client, token, snapshot, choices=value)
     path = '/api/v1/characters/' + char['id'].split('/')[-1]
     response = client.post(path + '/state', headers=headers(token), json={

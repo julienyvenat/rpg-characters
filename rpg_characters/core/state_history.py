@@ -434,7 +434,7 @@ class StateHistory(ProgressionHistory):
                 if previous['state'] == {}:
                     if request.kind != 'initialize':
                         raise ValueError('State initialization missing')
-                    state = current_adapter.initial()
+                    state = current_adapter.initial(wear_armor=request.wear_armor)
                 elif request.kind == 'initialize':
                     raise ValueError('State already initialized')
                 else:
@@ -722,7 +722,7 @@ class StateHistory(ProgressionHistory):
             if request.kind == 'initialize':
                 if character.state != {}:
                     raise ValueError('State already initialized')
-                state = adapter.initial()
+                state = adapter.initial(wear_armor=request.wear_armor)
             elif request.kind == 'revert_state':
                 if actor_source == 'player':
                     raise PermissionError('Forbidden')
