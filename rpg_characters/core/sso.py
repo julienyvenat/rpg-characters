@@ -75,6 +75,9 @@ def csrf(value):
     return digest('csrf:'+value)
 
 
+SEAT_RETURN = re.compile(r'/games/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/seat')
+
+
 def destination(value, service):
     """Only known local UI pages can be resumed; never auth or API endpoints."""
     default = '/characters' if service == 'characters' else '/studio'
@@ -94,7 +97,12 @@ def destination(value, service):
     try:
         pairs = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=16) if parsed.query else {}
         allowed = {'lang','limit','offset','portrait_offset','campaign_ref','universe_ref','class_ref','species_ref','background_ref','archived'}
+        if service == 'characters':
+            # « Rejoindre » du hub (creation_urls) : le retour vers la place reste strictement un chemin de siège (PRS-10).
+            allowed |= {'edition_id', 'return_to'}
         if any(k not in allowed or len(v) != 1 or any(ord(c) < 32 or ord(c) == 127 for c in v[0]) for k,v in pairs.items()):
+            raise ValueError()
+        if 'return_to' in pairs and not SEAT_RETURN.fullmatch(pairs['return_to'][0]):
             raise ValueError()
     except ValueError: raise HTTPException(422) from None
     return parsed.path + ('?' + urlencode({k:v[0] for k,v in pairs.items()}) if pairs else '')

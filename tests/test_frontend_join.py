@@ -216,3 +216,41 @@ def test_describe_page_context_dictation_and_mobile_css(join_ui):
     assert '--touch:var(--da-touch)' in css and '.button.big' in css
     assert post(client, form['action'], form['values'] | {'description': ['Une idée bien assez longue.'],
                                                           'edition_id': [HOMEBREW]}).status_code == 422
+
+
+def test_first_visit_from_the_hub_logs_in_then_lands_on_the_description(join_ui):
+    """YVE-538 : un compte jamais connecté ici suit l'adresse du hub (creation_urls), se connecte et retrouve la description
+    avec son retour vers la place ; un retour invalide reste refusé, par une page en français et jamais du JSON."""
+    client, token, access, state, job_id, asset_id = join_ui
+    campaign = campaign_with(access, 'dnd5e-srd-5.2.1')
+    context = {'campaign_ref': campaign, 'universe_ref': 'codex:universe/test', 'edition_id': 'dnd5e-srd-5.2.1', 'return_to': SEAT}
+    sso = client.app.state.sso
+    jwt = token(scope=['characters:read', 'characters:write'], campaigns={campaign: 'player'})
+    sso.transport = httpx.MockTransport(lambda request: httpx.Response(200, json={'access_token': jwt, 'token_type': 'Bearer'}))
+    for page in ('/characters/describe', '/characters/new'):
+        client.cookies.clear()
+        target = page + '?' + urlencode(context)
+        sent = client.get(target, follow_redirects=False)
+        assert sent.status_code == 303, sent.text
+        login_page = client.get(sent.headers['Location'], follow_redirects=False)
+        assert login_page.status_code == 303 and login_page.headers['Location'].startswith(HUB + '/oauth/authorize?')
+        authorize = parse_qs(urlsplit(login_page.headers['Location']).query)
+        back_here = client.get('/auth/callback?' + urlencode({'state': authorize['state'][0], 'code': 'C' * 43}), follow_redirects=False)
+        assert back_here.status_code == 303 and back_here.headers['Location'] == target
+        landed = client.get(back_here.headers['Location'])
+        assert landed.status_code == 200, landed.text
+        form = creation_form(landed) if page == '/characters/new' else next(
+            f for f in Forms(landed.text).forms if f['action'].startswith('/characters/describe'))
+        assert form['values']['return_to'] == [SEAT] and form['values']['campaign_ref'] == [campaign]
+    client.cookies.clear()
+    for bad in ('https://evil.test/x', SEAT + '?x=1', '//evil.test' + SEAT):
+        refused = client.get('/characters/describe?' + urlencode(context | {'return_to': bad}),
+                             headers={'Accept': 'text/html,application/xhtml+xml'}, follow_redirects=False)
+        assert refused.status_code == 422 and 'evil.test' not in refused.text
+        assert refused.headers['Content-Type'].startswith('text/html') and '<html lang="fr"' in refused.text
+        assert 'validation_error' not in refused.text and 'Vérifiez' in refused.text
+        login_page = client.get('/auth/login?' + urlencode({'return_to': '/characters/describe?' + urlencode({'return_to': bad})}),
+                                follow_redirects=False)
+        assert login_page.status_code == 422 and 'Location' not in login_page.headers
+    api = client.get('/api/v1/characters/not-a-uuid', headers={'Accept': 'text/html'})
+    assert api.headers['Content-Type'].startswith('application/json')

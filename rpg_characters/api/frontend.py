@@ -147,7 +147,7 @@ def register_frontend(app, settings):
         return value
 
     def render(request, template, *, status=200, actor=None, form_hub=False, **values):
-        lang = language(request)
+        lang = values.pop('lang', None) or language(request)
         join = values.pop('join', None) or {}
         # The language link never carries a return target that would be refused anyway.
         params = {key: value for key, value in request.query_params.items()
@@ -231,6 +231,17 @@ def register_frontend(app, settings):
     def failure(request, status, actor=None):
         key = {403: 'forbidden', 404: 'not_found', 409: 'conflict', 503: 'unavailable'}.get(status, 'error')
         return render(request, 'error.html', status=status, actor=actor, error=TEXT[language(request)][key])
+
+    def page_error(request, status, headers=None):
+        # Français par défaut : l'adresse venue du hub ne précise pas la langue, et une langue invalide ne doit pas
+        # produire une seconde erreur.
+        lang = 'en' if request.query_params.get('lang') == 'en' else 'fr'
+        key = {403: 'forbidden', 404: 'not_found', 409: 'conflict', 503: 'unavailable'}.get(status, 'error')
+        response = render(request, 'error.html', status=status, lang=lang, error=TEXT[lang][key])
+        response.headers.update({key: value for key, value in (headers or {}).items() if key.lower() != 'content-type'})
+        return response
+
+    app.state.page_error = page_error
 
     async def rest(request, method, path, *, body=None, params=None, form=None):
         cookie = request.cookies.get(app.state.sso.settings.cookie, '')
