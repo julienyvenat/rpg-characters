@@ -69,6 +69,10 @@ def create_app(settings=None, *, rules_transport=None, identity_transport=None, 
             'level_up_refused': ('Les règles refusent ce choix.', 'The rules refuse this choice.'),
             'use_level_up_assistant': ('Ce personnage monte de niveau avec l’assistant (dé de vie de la campagne).', 'This character levels up with the assistant (campaign Hit Die).'),
         }
+        page_error = getattr(request.app.state, 'page_error', None)
+        if page_error and 'text/html' in request.headers.get('Accept', '') and not request.url.path.startswith(('/api/', '/mcp')):
+            # Une page ouverte par une personne affiche l'erreur dans l'interface, jamais l'enveloppe JSON de l'API.
+            return page_error(request, status, headers)
         localized = messages.get(code)
         message = localized[0 if lang == 'fr' else 1] if localized else ('Échec de la requête' if lang == 'fr' else 'Request failed')
         return JSONResponse({'error': {'code': code or codes.get(status, 'bad_request'), 'message': message, 'details': details or []},

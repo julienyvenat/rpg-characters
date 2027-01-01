@@ -5,13 +5,13 @@ from urllib.parse import quote, urlencode
 from fastapi import HTTPException
 
 from rpg_characters.core.mechanics import EDITION
+from rpg_characters.core.sso import SEAT_RETURN
 
 JOIN_KEYS = ('campaign_ref', 'universe_ref', 'edition_id', 'return_to')
 PATTERNS = {'campaign_ref': r'campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*',
             'universe_ref': r'codex:universe/[a-z0-9]+(?:[_-][a-z0-9]+)*',
             'edition_id': r'[a-z0-9]+(?:[-_.][a-z0-9]+)*'}
 LIMITS = {'campaign_ref': 128, 'universe_ref': 128, 'edition_id': 64}
-SEAT_RETURN = re.compile(r'/games/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/seat')
 
 
 def safe_return(value):

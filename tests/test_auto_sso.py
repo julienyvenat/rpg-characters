@@ -1,7 +1,7 @@
 """Automatic navigation retains private state/PKCE and only local UI destinations."""
 from time import time
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import pytest
 from fastapi import HTTPException
@@ -38,6 +38,12 @@ def test_plain_default_and_invalid_targets(tmp_path):
     assert destination('/',SERVICE)==DEFAULT
     target='/characters/0171ffdb-ecbf-46e4-b0e8-9f2ef981e1fd?lang=fr&portrait_offset=12'
     assert destination(target,SERVICE)==target
+    seat='/games/00000000-0000-4000-8000-000000000042/seat'
+    target='/characters/describe?campaign_ref=campaign%2Fc&edition_id=dnd5e-srd-5.2.1&return_to='+seat.replace('/','%2F')
+    assert destination(target,SERVICE)==target
+    for seat_target in ['https://evil.example'+seat,'//evil.example'+seat,seat+'?x=1','/games/42/seat','']:
+        with pytest.raises(HTTPException):destination('/characters/describe?'+urlencode({'return_to':seat_target}),SERVICE)
+    with pytest.raises(HTTPException):destination('/studio?'+urlencode({'return_to':seat}),'codex')
     for target in ['https://evil.example/path','//evil.example/path','/auth/login','/api/v1/me',DEFAULT+'#fragment',DEFAULT+'?next=https://evil.example',DEFAULT+'?lang=fr&lang=en',DEFAULT+'%2fmore','/\\evil.example']:
         with pytest.raises(HTTPException):destination(target,SERVICE)
 
