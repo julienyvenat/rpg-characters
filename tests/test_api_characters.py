@@ -63,6 +63,12 @@ class CurrentAccess:
             raise DependencyUnavailable()
         assert ref == 'codex:universe/test'
 
+    theme_value = None  # direction artistique, lot 6 : la charte par défaut
+
+    def theme(self, universe_ref, campaign_ref, request_id):
+        self.calls.append(('theme', universe_ref, campaign_ref))
+        return self.theme_value
+
 
 @pytest.fixture
 def api(identity, progression_snapshot):

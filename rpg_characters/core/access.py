@@ -3,6 +3,7 @@
 identity-check goes through ``rpg_kit.hub.HubClient`` and service token files through
 ``rpg_kit.secrets.read_token_file``; any failure is ``DependencyUnavailable`` (503) for clients."""
 import json
+from time import monotonic
 
 import httpx
 from rpg_kit.hub import HubClient
@@ -118,6 +119,7 @@ class AccessGateway:
         self.codex_origin = trusted_origin(settings.codex_origin, settings.development)
         self.hub_token_file = settings.hub_token_file
         self.codex_token_file = settings.codex_token_file
+        self.themes = {}
         self.transport = transport if transport is not None else KeepAlive()
         self.tokens = tokens if tokens is not None else service_tokens(settings, self.transport)
         self.hub = HubClient(self.hub_origin,
@@ -129,6 +131,28 @@ class AccessGateway:
 
     def _codex_token(self):
         return resolve_token(self.tokens, self.codex_token_file, CODEX, CODEX_READ)
+
+    def theme(self, universe_ref, campaign_ref, request_id):
+        """Thème de l'univers du personnage (direction artistique, lot 6), par la route du codex qui ne rend que le thème
+        (compte service/characters, sans grant). Gardé 5 minutes, 1 minute après un échec ; None : la charte."""
+        from rpg_characters.core.theme import UNIVERSE, clean_theme
+        if not isinstance(universe_ref, str) or not UNIVERSE.fullmatch(universe_ref):
+            return None
+        key = (universe_ref, campaign_ref or None)
+        cached = self.themes.get(key)
+        if cached and cached[0] > monotonic():
+            return cached[1]
+        try:
+            body = bounded_read(self.codex_origin, '/api/v1/universes/' + universe_ref.split('/')[-1] + '/art-direction/theme',
+                                self._codex_token(), request_id, self.transport,
+                                params={'campaign_ref': campaign_ref} if campaign_ref else None)
+            value, seconds = clean_theme(body.get('theme') if isinstance(body, dict) else None), 300
+        except DependencyUnavailable:  # DependencyNotFound compris
+            value, seconds = None, 60
+        self.themes[key] = monotonic() + seconds, value
+        while len(self.themes) > 256:
+            self.themes.pop(next(iter(self.themes)))
+        return value
 
     def check(self, principal, campaign, request_id):
         campaign = campaign or ''  # Exact hub04 contract; no campaign returns the empty string.

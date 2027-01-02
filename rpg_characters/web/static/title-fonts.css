@@ -1,0 +1,11 @@
+/* Polices de titres des univers — CDC « Direction artistique par univers », lot 6 (DAU-20).
+   Fichier identique dans rpg-table, rpg-hub et rpg-characters ; liste de rpg-codex (domain/interface_theme.py) : la modifier
+   dans les quatre dépôts. SIL Open Font License 1.1 sans nom réservé (voir fonts/OFL-*.txt), sous-ensemble latin ;
+   chargées seulement quand l'univers de la partie en choisit une. Cinzel est dans charte.css. */
+@font-face{font-family:'Cormorant SC';font-style:normal;font-weight:600;font-display:swap;src:url(./fonts/cormorant-sc-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'IM Fell English SC';font-style:normal;font-weight:400;font-display:swap;src:url(./fonts/im-fell-english-sc-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Grenze Gotisch';font-style:normal;font-weight:600;font-display:swap;src:url(./fonts/grenze-gotisch-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'Texturina';font-style:normal;font-weight:600;font-display:swap;src:url(./fonts/texturina-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'Sancreek';font-style:normal;font-weight:400;font-display:swap;src:url(./fonts/sancreek-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Tektur';font-style:normal;font-weight:600;font-display:swap;src:url(./fonts/tektur-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'Exo 2';font-style:normal;font-weight:600;font-display:swap;src:url(./fonts/exo-2-latin-600-normal.woff2) format('woff2')}
