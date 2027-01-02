@@ -37,8 +37,10 @@ class Media:
                                   headers={'Content-Type': 'image/png'})
         if path.endswith('/restyle') and self.refuse:
             return httpx.Response(self.refuse, json={'error': {'code': 'validation_error'}})
-        job = {'id': 'job/' + self.job, 'status': self.status,
-               'asset_ids': ['asset/' + self.restyled] if self.status == 'done' else []}
+        # Vue réelle d'un job media : toujours `priority` (et `regenerated_by` pour un job regénéré).
+        job = {'id': 'job/' + self.job, 'status': self.status, 'error_code': None, 'regenerated_by': None,
+               'asset_ids': ['asset/' + self.restyled] if self.status == 'done' else [],
+               'priority': 'background' if path.endswith('/restyle') else 'normal'}
         return httpx.Response(202 if path.endswith(('/restyle', '/jobs')) else 200, json=job)
 
 

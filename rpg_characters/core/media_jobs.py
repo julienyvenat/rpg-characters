@@ -50,8 +50,10 @@ class CharacterPortraitMedia:
                 if not raw: raise DependencyUnavailable()
                 return bytes(raw), media_type
             result = json.loads(raw)
+            # `priority` et `regenerated_by` : champs que la vue d'un job media rend toujours (rpg-media, JobView).
             if (not isinstance(result, dict) or set(result) - {'id', 'status', 'asset_ids', 'error_code',
-                    'created_at', 'updated_at', 'provider', 'model', 'cost_estimate', 'segments'}
+                    'created_at', 'updated_at', 'provider', 'model', 'cost_estimate', 'segments', 'priority',
+                    'regenerated_by'}
                     or not isinstance(result.get('id'), str)
                     or result.get('id') != 'job/' + str(UUID(result['id'].removeprefix('job/')))
                     or result.get('status') not in ('queued', 'running', 'done', 'failed')
