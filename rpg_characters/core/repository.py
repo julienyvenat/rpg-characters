@@ -846,13 +846,15 @@ class CharacterRepository(StateHistory, TableFlow):
             session.commit()
             return result
 
-    def portrait_owner_context(self, principal, character_id, *, write=False):
+    def portrait_owner_context(self, principal, character_id, *, write=False, universe=False):
         """Fresh character authority for media operations; never trust browser owner fields."""
         with Session(self.engine) as session:
             character, actor, source = self._state_owned(
                 session, character_id, principal, 'characters:write' if write else 'characters:read')
             if source != 'player' or actor != character.owner_sub:
                 raise PermissionError('Forbidden')
+            if universe:
+                return actor, character.campaign_ref, character.universe_ref
             return actor, character.campaign_ref, character.portrait_asset
 
     def portrait_revealed_context(self, principal, character_id, request_id):
@@ -879,7 +881,9 @@ class CharacterRepository(StateHistory, TableFlow):
                 raise VersionConflict('Stale version')
             return actor, character.campaign_ref, character.adapter_version
 
-    def update_portrait(self, principal, character_id, value, catalog, context):
+    def update_portrait(self, principal, character_id, value, catalog, context, *, previous_portrait=None, close=None):
+        """`close` : clôture, dans la même transaction, d'une proposition de portrait du MJ (lot 5) ; si le portrait
+        n'est plus `previous_portrait`, rien n'est écrit et la proposition est close « déjà fait »."""
         operation = value.operation()
         request_hash = self._digest({'kind': 'portrait', **value.model_dump()})
         receipt_id = character_id + '/' + operation
@@ -901,6 +905,10 @@ class CharacterRepository(StateHistory, TableFlow):
                         or self._digest(receipt.result) != receipt.result_sha256):
                     raise VersionConflict('Conflicting operation')
                 return deepcopy(receipt.result)
+            if close is not None and character.portrait_asset != previous_portrait:
+                close(session, outcome='already_done')
+                session.commit()
+                return self.full(character)
             if character.version != value.expected_version:
                 raise VersionConflict('Stale version')
             changed = session.execute(update(Character).where(Character.id == character_id,
@@ -917,6 +925,8 @@ class CharacterRepository(StateHistory, TableFlow):
             result = self.full(character)
             session.add(PortraitReceipt(id=receipt_id, request_sha256=request_hash,
                                         result=result, result_sha256=self._digest(result)))
+            if close is not None:
+                close(session, character.version)
             session.commit()
             return result
 

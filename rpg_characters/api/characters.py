@@ -568,7 +568,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
 
     @app.get('/api/v1/characters/{ident}/proposals')
     def proposals(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en',
-                  status: Literal['pending', 'applied', 'already_done', 'rejected'] | None = None,
+                  status: Literal['pending', 'applied', 'already_done', 'rejected', 'failed'] | None = None,
                   limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), principal=Depends(read_principal)):
         return repository.proposals(principal, 'character/' + str(ident), request.state.request_id,
                                     status=status, limit=limit, offset=offset)
@@ -576,6 +576,18 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
     @app.post('/api/v1/characters/{ident}/proposals/{proposal}/decision')
     def decide(request: Request, ident: UUID, proposal: UUID, value: DecideProposal,
                lang: Literal['en', 'fr'] = 'en', principal=Depends(mutation)):
+        character_id, proposal_id = 'character/' + str(ident), 'proposal/' + str(proposal)
+        asset = repository.portrait_acceptance(principal, character_id, proposal_id) \
+            if value.decision == 'accept' else None
+        if asset is not None:
+            # Nouveau portrait proposé par le MJ (direction artistique, lot 5) : chemin ordinaire du portrait, attesté
+            # par media pour le propriétaire et la campagne de la fiche.
+            update = UpdatePortrait(operation_id=value.operation_id, expected_version=value.expected_version,
+                                    asset_ref=asset)
+            context = repository.portrait_context(principal, character_id, update)
+            media.verify(asset, context[0], context[1], request.state.request_id)
+            return repository.decide(principal, character_id, proposal_id, value,
+                                     sheet_snapshot(request, lang, context[2]), portrait=(update, context))
         version = authorize(request, principal, ident, 'characters:state')
         return repository.decide(principal, 'character/' + str(ident), 'proposal/' + str(proposal), value,
                                  snapshot(request, lang, version))
