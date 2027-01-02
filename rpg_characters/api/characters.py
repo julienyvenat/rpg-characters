@@ -214,7 +214,7 @@ def register_characters(app, settings, rules, *, access=None, media_transport=No
         return repository.visible(principal, 'character/' + str(ident), request.state.request_id)
 
     @app.get('/api/v1/characters/{ident}/theme')
-    def theme(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
+    def character_theme(request: Request, ident: UUID, lang: Literal['en', 'fr'] = 'en', principal=Depends(read_principal)):
         """Thème de l'univers du personnage (CDC Direction artistique par univers, lot 6) : accent et police des titres lus
         au codex, mêmes droits que la fiche ; `null` : la charte (sans univers, sans fiche ou codex injoignable)."""
         character = repository.visible(principal, 'character/' + str(ident), request.state.request_id)
