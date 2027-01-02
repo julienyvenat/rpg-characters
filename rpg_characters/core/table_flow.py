@@ -331,8 +331,9 @@ class TableFlow:
             for old in session.exec(select(Proposal).where(Proposal.character_id == character_id,
                                                            Proposal.status == 'pending')).all():
                 if old.change.get('kind') == 'portrait':
-                    old.status, old.decided_at, old.decided_by = 'rejected', now, actor
-                    session.add(old)
+                    # Conditionnel, comme la clôture : une réponse du joueur au même moment garde son issue.
+                    session.execute(update(Proposal).where(Proposal.id == old.id, Proposal.status == 'pending')
+                                    .values(status='rejected', decided_at=now, decided_by=actor))
             row = Proposal(id='proposal/' + str(uuid4()), character_id=character_id,
                            campaign_ref=character.campaign_ref, proposer_sub=actor, proposer_source=source,
                            operation_id=value.operation_id, request_sha256=request_hash,
@@ -347,7 +348,9 @@ class TableFlow:
         """Le propriétaire seul : sa proposition de portrait en attente, avec le contexte media de sa fiche."""
         owner, campaign, _ = self.portrait_owner_context(principal, character_id)
         with Session(self.engine) as session:
+            # Une proposition d'une campagne quittée depuis ne se montre plus : son portrait appartient à l'autre.
             rows = session.exec(select(Proposal).where(Proposal.character_id == character_id,
+                                                       Proposal.campaign_ref == campaign,
                                                        Proposal.status == 'pending')
                                 .order_by(Proposal.created_at.desc(), Proposal.id)).all()
             row = next((row for row in rows if row.change.get('kind') == 'portrait'), None)

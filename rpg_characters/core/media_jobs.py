@@ -34,8 +34,9 @@ class CharacterPortraitMedia:
                                             'Accept': 'image/png, image/jpeg' if binary else 'application/json',
                                             'Accept-Encoding': 'identity'}) as response:
                     expected = (200,) if binary else ((202,) if image is not None or extra else (200,))
-                    # Restyle (lot 5) : 422 quand l'univers n'a pas de fiche de style lisible.
-                    refused = response.status_code == 422 and path.endswith('/restyle')
+                    # Restyle (lot 5) : 422 quand l'univers n'a pas de fiche de style lisible, 404 quand le portrait
+                    # n'a pas de demande d'origine chez media : un refus, pas une panne.
+                    refused = response.status_code in (404, 422) and path.endswith('/restyle')
                     media_type = response.headers.get('content-type', '').split(';')[0]
                     if (response.status_code not in expected or
                             response.headers.get('content-encoding', 'identity') != 'identity' or
@@ -62,7 +63,7 @@ class CharacterPortraitMedia:
             return result
         except Exception:
             if refused:
-                raise ValueError('No art direction for this universe') from None
+                raise ValueError('Portrait cannot be restyled') from None
             raise DependencyUnavailable() from None
 
     def create(self, owner, campaign, prompt, lang, request_id, universe=None):

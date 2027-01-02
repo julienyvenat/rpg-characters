@@ -412,9 +412,9 @@ def create_mcp(app, *, transport='http'):
     async def get_character_load(ident: UUID, ctx: Context, lang: Literal['en', 'fr'] = 'en') -> CallToolResult:
         return await bridge.invoke(ctx, 'get_character_load', 'GET', '/api/v1/characters/' + str(ident) + '/load', lang=lang)
 
-    @server.tool(description='Lire les propositions du MJ sur une fiche (propriétaire/MJ, characters:read), filtrables par statut pending/applied/already_done/rejected.')
+    @server.tool(description='Lire les propositions du MJ sur une fiche (propriétaire/MJ, characters:read), filtrables par statut pending/applied/already_done/rejected/failed ; un nouveau portrait proposé n’est détaillé qu’au propriétaire.')
     async def list_proposals(ident: UUID, ctx: Context,
-                             status: Literal['pending', 'applied', 'already_done', 'rejected'] | None = None,
+                             status: Literal['pending', 'applied', 'already_done', 'rejected', 'failed'] | None = None,
                              limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
                              offset: Annotated[int, Field(strict=True, ge=0)] = 0,
                              lang: Literal['en', 'fr'] = 'en') -> CallToolResult:

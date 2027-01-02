@@ -7,8 +7,10 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from rpg_characters.api.app import create_app
+from rpg_characters.core.character import Character
 from test_api_characters import CatalogTransport, CurrentAccess, create, headers
 from test_campaign_operations import CAMPAIGN, gm
 from test_skeleton import identity  # noqa: F401
@@ -195,6 +197,8 @@ def test_nothing_to_propose_and_refusals(proposals):
     # Univers sans fiche de style lisible.
     media.refuse = 422
     assert propose(client, path, gm(token)).status_code == 422
+    media.refuse = 404  # portrait sans demande d'origine chez media : refus, pas panne
+    assert propose(client, path, gm(token)).status_code == 422
     media.refuse = 503
     assert propose(client, path, gm(token)).status_code == 503
     media.refuse = None
@@ -234,3 +238,21 @@ def test_gm_proposes_to_every_player_of_the_campaign(proposals, game_snapshot):
     assert card(client, path, owner).json()['proposal']['id'] == done.json()['proposed'][0]
     assert client.post('/api/v1/campaigns/Bad%20Slug/portrait-proposals', headers=gm(token),
                        json={'operation_id': operation}).status_code == 422
+
+
+def test_card_disappears_once_the_character_left_the_campaign(proposals):
+    client, token, media, access, path, owner = proposals
+    media.status = 'done'
+    propose(client, path, gm(token))
+    assert card(client, path, owner).json()['proposal'] is not None
+    # La fiche passe dans une autre campagne (détachement puis nouveau rattachement, simulé en base).
+    store = client.app.state.characters
+    with Session(store.engine) as session:
+        row = session.get(Character, 'character/' + path.rsplit('/', 1)[1])
+        row.campaign_ref = 'campaign/second'
+        session.add(row)
+        session.commit()
+    access.roles['user/alice', 'campaign/second'] = 'player'
+    moved = headers(token, campaigns={'campaign/second': 'player'})
+    assert card(client, path, moved).json() == {'proposal': None}
+    assert client.get(path + '/portrait-proposal/image', headers=moved).status_code == 404
