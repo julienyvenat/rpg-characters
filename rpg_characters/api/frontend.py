@@ -526,6 +526,20 @@ def register_frontend(app, settings):
         if status != 201: return failure(request, status, actor)
         return join_target(request, character, join)
 
+    @app.get('/characters/{ident}/theme.css', include_in_schema=False)
+    async def theme_css(request: Request, ident: UUID):
+        """Accent et police de titres de l'univers du personnage (direction artistique, lot 6) ; vide : la charte."""
+        from fastapi.responses import Response
+        from rpg_characters.core.theme import stylesheet
+        css = ''
+        if actor_or_login(request) is not None:
+            try:
+                status, body = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/theme')
+                css = stylesheet(body.get('theme')) if status == 200 and isinstance(body, dict) else ''
+            except ValueError:  # réponse non JSON : la charte
+                css = ''
+        return Response(css, media_type='text/css', headers=HEADERS | {'Cache-Control': 'private, max-age=300'})
+
     @app.get('/characters/{ident}', include_in_schema=False)
     async def sheet(request: Request, ident: UUID, portrait_offset: int = Query(0, ge=0)):
         actor = actor_or_login(request)

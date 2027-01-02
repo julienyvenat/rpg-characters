@@ -100,6 +100,14 @@ conditions non modélisés sont signalés. `GET .../check-bonuses` renvoie tous 
 checks d'un coup. Propositions du MJ, informations d'histoire et jets de d20 :
 voir [flux de table](character-table-flow.md).
 
+Thème de l'univers (CDC Direction artistique par univers, lot 6) : `GET /api/v1/characters/{id}/theme` (mêmes droits
+que la fiche) renvoie `{"theme": {"accent", "accent_strong", "accent_soft", "on_accent", "title_font"}}` ou
+`{"theme": null}`. Il est lu au codex (`GET …/art-direction/theme`, compte `service/characters`, scope `codex:read`,
+sans grant) et gardé 5 minutes ; sans univers, sans fiche ou codex injoignable, c'est `null`, donc la charte. Les écrans
+d'un personnage rattaché à un univers lient `/characters/{id}/theme.css`, qui pose ces valeurs sur les variables de la
+charte (`--da-gold…`, `--da-font-title`). La CSP interdit le style en ligne, d'où cette feuille à part, vide pour la
+charte. Les polices de titres sont servies par l'application (`web/static/title-fonts.css`).
+
 Moteur de règles (lot 9) : `GET /api/v1/characters/{id}/rules-context` renvoie l'extrait de fiche envoyé
 à rpg-rules, et `POST .../rules-effects` applique les briques `resource.spend`, `item.consume` (après
 confirmation du joueur) et les dégâts ou soins résolus. Voir [contexte de règles](rules-context.md).
