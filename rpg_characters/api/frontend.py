@@ -211,7 +211,16 @@ def register_frontend(app, settings):
             return None
         status, page = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/proposals',
                                   params={'status': 'pending', 'limit': 20})
-        return page['items'] if status == 200 else None
+        if status != 200:
+            return None
+        items = page['items']
+        if any('job_ref' in item['change'] for item in items if item['change'].get('kind') == 'portrait'):
+            # Vue du propriétaire : la carte du nouveau portrait n'apparaît qu'une fois media l'a produit (lot 5).
+            status, card = await rest(request, 'GET', '/api/v1/characters/' + str(ident) + '/portrait-proposal')
+            ready = card['proposal'] if status == 200 else None
+            items = [ready if item['change'].get('kind') == 'portrait' else item for item in items
+                     if item['change'].get('kind') != 'portrait' or ready and item['id'] == ready['id']]
+        return items
 
     async def progress(request, ident, character):
         """XP et montée en attente (XP-8) ; une campagne absente ou un service indisponible laisse « non suivie »."""
@@ -942,6 +951,26 @@ def register_frontend(app, settings):
         status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/proposals', body=body, form=form)
         if status != 201: return failure(request, status, actor)
         return back(request, ident, one(form, 'tab') if 'tab' in form else 'stats')
+
+    @app.post('/characters/{ident}/portrait-proposals', include_in_schema=False)
+    async def propose_portrait(request: Request, ident: UUID):
+        actor = principal(request)
+        form = await form_data(request)
+        if set(form) - {'csrf_token', 'operation_id'}: return failure(request, 422, actor)
+        try:
+            body = {'operation_id': one(form, 'operation_id')}
+        except ValueError: return failure(request, 422, actor)
+        status, _ = await rest(request, 'POST', '/api/v1/characters/' + str(ident) + '/portrait-proposals',
+                               body=body, form=form)
+        if status in (409, 422):
+            fr = language(request) == 'fr'
+            message = (('Le portrait est déjà au style actuel de l’univers : rien de nouveau à proposer.' if fr else
+                        'The portrait already has the current universe style: nothing new to propose.') if status == 409
+                       else ('L’univers n’a pas de fiche de style lisible : rien à proposer.' if fr else
+                             'The universe has no readable style sheet: nothing to propose.'))
+            return render(request, 'error.html', status=status, actor=actor, error=message)
+        if status != 201: return failure(request, status, actor)
+        return back(request, ident, 'stats')
 
     @app.post('/characters/{ident}/proposals/{proposal}', include_in_schema=False)
     async def decide(request: Request, ident: UUID, proposal: UUID):

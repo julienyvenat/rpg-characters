@@ -33,7 +33,11 @@ TEXT = {
            'background_known': 'Known background', 'gm_information': 'From the GM', 'private_only': 'Visible to you only',
            'party_info': 'Shared with the party', 'add_note': 'Give information', 'title': 'Title', 'body': 'Text',
            'visibility': 'Visibility', 'private': 'This player only', 'party': 'Whole party', 'journal': 'Revision log',
-           'no_notes': 'No information from the GM yet.', 'portrait': 'Portrait', 'quantity_short': '×'},
+           'no_notes': 'No information from the GM yet.', 'portrait': 'Portrait', 'quantity_short': '×',
+           'portrait_proposal': 'New portrait in the universe style', 'portrait_old': 'Current portrait',
+           'portrait_new': 'New portrait', 'portrait_keep': 'Keep the old one', 'portrait_take': 'Take the new one',
+           'portrait_propose': 'Propose a new portrait in the universe style',
+           'portrait_propose_note': 'The player sees both portraits and chooses.'},
     'fr': {'stats': 'Stats', 'spells_tab': 'Sorts', 'story': 'Histoire', 'xp': 'XP', 'xp_untracked': 'non suivie',
            'ac': 'CA', 'initiative': 'Init.', 'speed': 'Vitesse', 'ft': 'pi', 'modifier': 'Modificateur', 'score': 'Valeur',
            'saves': 'Jets de sauvegarde', 'skills': 'Compétences maîtrisées', 'other_skills': 'Autres compétences', 'roll': 'Lancer',
@@ -51,7 +55,11 @@ TEXT = {
            'background_known': 'Background connu', 'gm_information': 'Donné par le MJ', 'private_only': 'Visible par toi seul',
            'party_info': 'Connu du groupe', 'add_note': 'Donner une information', 'title': 'Titre', 'body': 'Texte',
            'visibility': 'Visibilité', 'private': 'Ce joueur seul', 'party': 'Tout le groupe', 'journal': 'Journal des révisions',
-           'no_notes': 'Aucune information du MJ pour l’instant.', 'portrait': 'Portrait', 'quantity_short': '×'},
+           'no_notes': 'Aucune information du MJ pour l’instant.', 'portrait': 'Portrait', 'quantity_short': '×',
+           'portrait_proposal': 'Nouveau portrait au style de l’univers', 'portrait_old': 'Portrait actuel',
+           'portrait_new': 'Nouveau portrait', 'portrait_keep': 'Garder l’ancien', 'portrait_take': 'Prendre le nouveau',
+           'portrait_propose': 'Proposer un nouveau portrait au style de l’univers',
+           'portrait_propose_note': 'Le joueur voit les deux portraits et choisit.'},
 }
 
 

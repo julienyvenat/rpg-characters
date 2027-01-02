@@ -400,7 +400,10 @@ revocation/exclusion/retry, concurrence optimiste, CSRF/Origin, bornes/erreurs.
 ## Génération et lecture privées de portrait pour l'UI
 
 `POST /api/v1/characters/{uuid}/portrait-jobs` accepte un prompt borné du
-propriétaire humain sous `characters:write` et retourne le job Media (202).
+propriétaire humain sous `characters:write` et retourne le job Media (202). Un personnage
+rattaché à un univers transmet son `universe_ref` : media applique la fiche de style de
+l'univers (direction artistique, lot 5, DAU-6). Propositions d'un nouveau portrait au style
+de l'univers : voir [flux de table](character-table-flow.md).
 `GET /api/v1/characters/{uuid}/portrait-jobs/{job_uuid}` suit le job pour ce
 propriétaire. `GET /api/v1/characters/{uuid}/portrait-image` sert l'image déjà
 associée sous `characters:read`, au propriétaire seulement, avec no-store et

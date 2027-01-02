@@ -20,6 +20,7 @@ button.primary{font-weight:650}button.big{width:100%;font-size:1.2rem}
 form.inline{display:inline;margin:0}.roll{min-width:5rem;text-align:center}
 .dice-mode{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;margin:.6rem 0}.toggle{background:transparent;color:var(--ink);border:1px solid #4a4955}.toggle.on{background:var(--accent);color:var(--da-on-gold);border-color:var(--accent)}
 .proposals{display:grid;gap:.5rem;margin:.6rem 0}
+.portrait-choice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}.portrait-choice figure.portrait{margin:.5rem 0;max-width:none}
 .private,.note.private,.private-note{background:var(--private-bg);border:1px solid var(--private);border-left:.35rem solid var(--private)}
 .lock{color:var(--private);font-weight:650;font-size:.85rem;margin:0 0 .3rem}.note:not(.private) .lock{color:var(--muted)}
 .private-note{display:block;padding:.8rem;border-radius:.6rem}.private-note .lock{display:block}

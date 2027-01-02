@@ -17,11 +17,12 @@ class CharacterPortraitMedia:
         self.transport = transport
         self.tokens = tokens if tokens is not None else service_tokens(settings)
 
-    def _request(self, path, owner, campaign, request_id, *, image=None, binary=False, scopes=MEDIA_READ):
+    def _request(self, path, owner, campaign, request_id, *, image=None, extra=None, binary=False, scopes=MEDIA_READ):
         token = resolve_token(self.tokens, self.token_file, MEDIA, scopes, campaign)
-        body = {'owner_sub': owner, 'campaign_ref': campaign}
+        body = {'owner_sub': owner, 'campaign_ref': campaign, **(extra or {})}
         if image is not None:
             body['image'] = image
+        refused = False
         deadline = monotonic() + 10
         limit = 20 * 1024 * 1024 if binary else 8192
         try:
@@ -32,7 +33,10 @@ class CharacterPortraitMedia:
                                             'X-Request-ID': request_id,
                                             'Accept': 'image/png, image/jpeg' if binary else 'application/json',
                                             'Accept-Encoding': 'identity'}) as response:
-                    expected = (200,) if binary else ((202,) if image is not None else (200,))
+                    expected = (200,) if binary else ((202,) if image is not None or extra else (200,))
+                    # Restyle (lot 5) : 422 quand l'univers n'a pas de fiche de style lisible, 404 quand le portrait
+                    # n'a pas de demande d'origine chez media : un refus, pas une panne.
+                    refused = response.status_code in (404, 422) and path.endswith('/restyle')
                     media_type = response.headers.get('content-type', '').split(';')[0]
                     if (response.status_code not in expected or
                             response.headers.get('content-encoding', 'identity') != 'identity' or
@@ -47,8 +51,10 @@ class CharacterPortraitMedia:
                 if not raw: raise DependencyUnavailable()
                 return bytes(raw), media_type
             result = json.loads(raw)
+            # `priority` et `regenerated_by` : champs que la vue d'un job media rend toujours (rpg-media, JobView).
             if (not isinstance(result, dict) or set(result) - {'id', 'status', 'asset_ids', 'error_code',
-                    'created_at', 'updated_at', 'provider', 'model', 'cost_estimate', 'segments'}
+                    'created_at', 'updated_at', 'provider', 'model', 'cost_estimate', 'segments', 'priority',
+                    'regenerated_by'}
                     or not isinstance(result.get('id'), str)
                     or result.get('id') != 'job/' + str(UUID(result['id'].removeprefix('job/')))
                     or result.get('status') not in ('queued', 'running', 'done', 'failed')
@@ -56,12 +62,24 @@ class CharacterPortraitMedia:
                 raise DependencyUnavailable()
             return result
         except Exception:
+            if refused:
+                raise ValueError('Portrait cannot be restyled') from None
             raise DependencyUnavailable() from None
 
-    def create(self, owner, campaign, prompt, lang, request_id):
+    def create(self, owner, campaign, prompt, lang, request_id, universe=None):
+        # Lot 5 (DAU-6) : l'univers du personnage, pour que media applique sa fiche de style.
         return self._request('/api/v1/character-portraits/jobs', owner, campaign, request_id,
                              image={'type': 'portrait', 'prompt': prompt, 'width': 1024,
-                                    'height': 1024, 'lang': lang}, scopes=MEDIA_GENERATE)
+                                    'height': 1024, 'lang': lang},
+                             extra={'universe_ref': universe} if universe else None, scopes=MEDIA_GENERATE)
+
+    def restyle(self, owner, campaign, universe, asset_ref, request_id):
+        """Lot 5 (DAU-16) : le même portrait refait par media au style courant de l'univers."""
+        asset_id = asset_ref.removeprefix('media:asset/')
+        if asset_ref != 'media:asset/' + str(UUID(asset_id)) or not campaign or not universe:
+            raise ValueError('Invalid portrait reference')
+        return self._request('/api/v1/character-portraits/restyle', owner, campaign, request_id,
+                             extra={'universe_ref': universe, 'asset_ref': asset_ref}, scopes=MEDIA_GENERATE)
 
     def status(self, owner, campaign, job_id, request_id):
         canonical = str(UUID(job_id))

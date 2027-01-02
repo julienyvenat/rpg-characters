@@ -44,6 +44,47 @@ sans réappliquer ; toute autre décision sur une proposition close donne 409. L
 MJ ne peut pas décider à la place du joueur (403). MCP : `propose_change`,
 `list_proposals`, `decide_proposal`.
 
+## Nouveau portrait au style de l'univers (direction artistique, lot 5, DAU-16)
+
+Le MJ de la campagne propose au joueur son portrait refait au style courant de l'univers
+(fiche de direction artistique du codex). Le personnage doit avoir une campagne, un univers
+et un portrait ; media refait ce portrait depuis sa demande d'origine
+(`/api/v1/character-portraits/restyle`, voir rpg-media `docs/character-portrait-ownership.md`).
+
+```http
+POST /api/v1/characters/{id}/portrait-proposals        {"operation_id": "<uuid>"}
+POST /api/v1/campaigns/{slug}/portrait-proposals       {"operation_id": "<uuid>"}
+```
+
+La première route vise une fiche (201, proposition) ; la seconde tous les personnages de
+joueurs de la campagne qui ont un portrait et un univers (200,
+`{"proposed": [ids], "skipped": [ids]}` ; l'`operation_id` de chaque fiche est dérivé de
+celui de la demande, qui se rejoue sans doublon). 409 : portrait déjà au style actuel (media
+rend le même portrait) ; 422 : pas de portrait ou d'univers, ou univers sans fiche de style
+lisible ; 503 : media indisponible. Une seule proposition de portrait en attente par fiche :
+la nouvelle passe l'ancienne à `rejected`.
+
+La proposition a `change = {"kind": "portrait", "previous_asset", "job_ref", "asset"}`
+(`asset` vaut `null` tant que le job media n'est pas fini). Elle n'est **visible que du
+propriétaire** : pour le MJ, la liste des propositions réduit `change` à `{"kind": "portrait"}`
+(il voit « en attente » ou la réponse). Le propriétaire lit :
+
+- `GET /api/v1/characters/{id}/portrait-proposal` : `{"proposal": …}` une fois le nouveau
+  portrait prêt (le statut du job est relu chez media), sinon `{"proposal": null}` ; un job
+  en échec clôt la proposition (`failed`), un portrait identique à l'actuel aussi
+  (`already_done`) ;
+- `GET /api/v1/characters/{id}/portrait-proposal/image` : l'image du nouveau portrait
+  (`no-store`).
+
+Réponse par la route ordinaire des décisions : `reject` (« Garder l'ancien ») ne change rien ;
+`accept` (« Prendre le nouveau », `expected_version` requise) passe par le chemin du portrait
+(`PATCH …/portrait` : preuve media, compare-and-swap, journal `portrait`) et clôt la
+proposition `applied` dans la même transaction. Si le portrait a changé depuis la
+proposition, rien n'est écrasé : la proposition est close `already_done`. `already_done`
+envoyé par le client est refusé (422) ; une proposition remplacée répond 409. Sans réponse,
+rien ne change. Dans l'interface, le MJ propose depuis les outils MJ de la fiche ; le joueur
+voit sur sa fiche l'ancien et le nouveau portrait côte à côte.
+
 ## Informations d'histoire (FP-6)
 
 `POST /api/v1/characters/{id}/notes` (MJ, `characters:state`) :
